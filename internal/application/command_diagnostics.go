@@ -31,10 +31,11 @@ func (s *Records) ValidateServerCommand(ctx context.Context, serverID, detail st
 	if err := s.validateServerReference(ctx, item); err != nil {
 		return err
 	}
-	if err := ValidateCommandRecord(item); err != nil {
+	command, err := ParseCommandDefinition(detail)
+	if err != nil {
 		return err
 	}
-	return s.validateCommandIdentity(ctx, item)
+	return s.ValidateCommandReferences(ctx, serverID, command)
 }
 func (s *Commands) SimulateDraft(ctx context.Context, item Record, e types.Event) (CommandDecision, error) {
 	return s.SimulateDraftForServer(ctx, "", item, e)

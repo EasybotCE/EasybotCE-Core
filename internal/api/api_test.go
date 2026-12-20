@@ -628,3 +628,32 @@ func TestPluginFailureLogsStayScoped(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitPluginLogScope(t *testing.T) {
+	logs := runtime.NewLogs(10, nil)
+	for _, src := range []string{"plugin/demo/", "plugin/demo/a", "plugin/demo/b", "plugin/demo/a/extra", "plugin/other/a"} {
+		logs.New(src).Error("event")
+	}
+	s := &server{logs: logs}
+	for query, want := range map[string]int{"scope=install": 1, "scope=server": 2, "scope=server&serverId=b": 1, "scope=install&serverId=a": -1, "scope=unknown": -1} {
+		req := httptest.NewRequest("GET", "/api/v1/plugins/demo/logs?"+query, nil)
+		req.SetPathValue("pluginId", "demo")
+		w := httptest.NewRecorder()
+		s.pluginLogs(w, req)
+		if want < 0 {
+			if w.Code != 400 {
+				t.Fatal(query, w.Code)
+			}
+			continue
+		}
+		var rows []pluginLogEntry
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || w.Code != 200 || len(rows) != want {
+			t.Fatal(query, w.Body.String(), err)
+		}
+		for _, row := range rows {
+			if row.Scope != req.URL.Query().Get("scope") || row.Source != "plugin/demo/"+row.ServerID || (row.Scope == "install") != (row.ServerID == "") || (req.URL.Query().Has("serverId") && row.ServerID != "b") {
+				t.Fatal(query, row)
+			}
+		}
+	}
+}

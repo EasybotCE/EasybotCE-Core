@@ -3,7 +3,6 @@ package api
 import (
 	"easybot/internal/application"
 	"easybot/internal/store"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -29,17 +28,31 @@ func (s *server) listUnassignedCommands(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if sid := q.Get("serverId"); sid != "" {
+		// Reuse results only within this request. Assignment revalidates in its
+		// transaction and a subsequent preview always reloads the target's links.
+		reasons := make(map[string]string)
+		commands := make(map[string]application.TextCommand)
 		var ids []string
 		needLinks := false
 		for _, item := range items {
-			var command application.TextCommand
-			if json.Unmarshal([]byte(item.Detail), &command) != nil {
+			if _, seen := reasons[item.Detail]; seen {
 				continue
 			}
-			if command.Permission == "custom" && command.IdentityID != "" {
+			command, err := application.ParseCommandDefinition(item.Detail)
+			if err != nil {
+				reasons[item.Detail] = err.Error()
+				continue
+			}
+			reasons[item.Detail] = ""
+			if command.Permission == "custom" {
 				ids = append(ids, command.IdentityID)
 			}
-			needLinks = needLinks || len(command.Conversations) > 0
+			if len(command.Conversations) > 0 {
+				needLinks = true
+			}
+			if command.Permission == "custom" || len(command.Conversations) > 0 {
+				commands[item.Detail] = command
+			}
 		}
 		view, err := s.store.CommandPreview(r.Context(), sid, ids, needLinks)
 		if err != nil {
@@ -47,17 +60,18 @@ func (s *server) listUnassignedCommands(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		validator := application.NewRecords(view)
+		for detail, command := range commands {
+			if err := validator.ValidateCommandReferences(r.Context(), sid, command); err != nil {
+				reasons[detail] = err.Error()
+			}
+		}
 		type preview struct {
 			store.Record
 			Reason string `json:"reason,omitempty"`
 		}
 		result := make([]preview, 0, len(items))
 		for _, item := range items {
-			p := preview{Record: item}
-			if err := validator.ValidateServerCommand(r.Context(), sid, item.Detail); err != nil {
-				p.Reason = err.Error()
-			}
-			result = append(result, p)
+			result = append(result, preview{Record: item, Reason: reasons[item.Detail]})
 		}
 		writeJSON(w, 200, result)
 		return

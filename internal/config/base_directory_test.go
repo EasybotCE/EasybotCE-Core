@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"easybot/internal/store"
 )
 
 func TestConfigPathUsesExecutableDirectory(t *testing.T) {
@@ -190,7 +192,7 @@ func TestConfirmedSQLiteRequiresExistingReadableFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(base, "typo.db")
-	if _, _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "typo.db") {
+	if _, _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "typo.db") || !strings.Contains(err.Error(), "database.create=true") {
 		t.Fatal("missing confirmed path", err)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -205,5 +207,74 @@ func TestConfirmedSQLiteRequiresExistingReadableFile(t *testing.T) {
 	t.Setenv("EASYBOT_SQLITE_PATH", "override.db")
 	if settings, _, err := LoadFile(path); err != nil || settings.SQLitePath != filepath.Join(base, "override.db") {
 		t.Fatal(settings.SQLitePath, err)
+	}
+}
+
+func TestSQLiteCreateIsExplicitAndNonDestructive(t *testing.T) {
+	t.Setenv("EASYBOT_SQLITE_PATH", "")
+	t.Setenv("EASYBOT_DATABASE", "")
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	target := filepath.Join(base, "data", "new.db")
+	if err := os.WriteFile(path, []byte(`{"database":{"sqlitePath":"data/new.db","confirmed":true,"create":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, generated, err := LoadFile(path)
+	if err != nil || !generated || settings.SQLitePath != target {
+		t.Fatal(settings.SQLitePath, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyFixture(t, target)
+	before, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings, _, err = LoadFile(path); err != nil || settings.SQLitePath != target {
+		t.Fatal(settings.SQLitePath, err)
+	}
+	after, err := os.ReadFile(target)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("existing database was changed", err)
+	}
+	for _, invalid := range []string{"data", "", "   "} {
+		if err := os.WriteFile(path, []byte(`{"database":{"sqlitePath":"`+invalid+`","create":true}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := LoadFile(path); err == nil {
+			t.Fatal("invalid target accepted", invalid)
+		}
+	}
+}
+
+func TestSQLiteCreateOpensCustomPathAndPreservesItOnRestart(t *testing.T) {
+	t.Setenv("EASYBOT_SQLITE_PATH", "")
+	t.Setenv("EASYBOT_DATABASE", "")
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	target := filepath.Join(base, "custom", "core.db")
+	for i, create := range []string{"true", "false"} {
+		t.Setenv("EASYBOT_SQLITE_PATH", "")
+		if err := os.WriteFile(path, []byte(`{"auth":{"password":"preset"},"database":{"sqlitePath":"custom/core.db","confirmed":true,"create":`+create+`}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		settings, _, err := LoadFile(path)
+		if err != nil || settings.SQLitePath != target {
+			t.Fatal(settings.SQLitePath, err)
+		}
+		t.Setenv("EASYBOT_SQLITE_PATH", settings.SQLitePath)
+		db, err := store.Open(settings.Database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			_, err = db.Save(t.Context(), store.Record{Name: "persistent", Kind: "servers", Detail: "{}"})
+		}
+		count, countErr := db.Count(t.Context(), "servers")
+		closeErr := db.Close()
+		if err != nil || countErr != nil || count != 1 || closeErr != nil {
+			t.Fatal(err, countErr, count, closeErr)
+		}
 	}
 }

@@ -372,10 +372,11 @@ function PluginLogs({
   serverId?: string
 }) {
   const t = useText()
-  const [scope, setScope] = useState(serverId || '')
+  const [query, setQuery] = useState(serverId ? '?serverId=' + id(serverId) : '')
   const installation = t('安装日志', 'Installation logs')
-  const query = scope && scope !== 'install' ? '?serverId=' + id(scope) : ''
-  const logs = useData<{ time: string; source: string; message: string }[]>(path + '/logs' + query)
+  const logs = useData<{ time: string; scope: 'install' | 'server'; serverId?: string; message: string }[]>(
+    path + '/logs' + query,
+  )
   return (
     <>
       <div className="row">
@@ -384,35 +385,38 @@ function PluginLogs({
           <Select
             aria-label={t('日志范围', 'Log scope')}
             style={{ minWidth: 180 }}
-            value={scope}
-            onChange={setScope}
+            value={query}
+            onChange={setQuery}
             options={[
               { value: '', label: t('全部日志', 'All logs') },
-              { value: 'install', label: installation },
-              ...servers.map((s) => ({ value: s.id, label: s.name })),
+              { value: '?scope=install', label: installation },
+              { value: '?scope=server', label: t('全部服务器实例', 'All server instances') },
+              ...servers.map((s) => ({ value: '?serverId=' + id(s.id), label: s.name })),
             ]}
           />
         )}
         <Button onClick={logs.reload}>{t('刷新', 'Refresh')}</Button>
       </div>
       <Load query={logs}>
-        {(rows) => {
-          const visible = scope === 'install' ? rows.filter((v) => v.source.endsWith('/')) : rows
-          return visible.length ? (
-            visible.map((v, i) => {
-              const sid = v.source.split('/').at(-1)
-              return (
-                <div key={i}>
-                  <small>{date(v.time)}</small>{' '}
-                  {!scope && <Tag>{sid ? servers?.find((s) => s.id === sid)?.name || sid : installation}</Tag>}
-                  {v.message}
-                </div>
-              )
-            })
+        {(rows) =>
+          rows.length ? (
+            rows.map((v, i) => (
+              <div key={i}>
+                <small>{date(v.time)}</small>{' '}
+                {(!query || query === '?scope=server') && (
+                  <Tag>
+                    {v.scope === 'install'
+                      ? installation
+                      : servers?.find((s) => s.id === v.serverId)?.name || v.serverId || '—'}
+                  </Tag>
+                )}
+                {v.message}
+              </div>
+            ))
           ) : (
             <Blank />
           )
-        }}
+        }
       </Load>
     </>
   )

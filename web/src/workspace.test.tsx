@@ -21,12 +21,12 @@ const group = {
   serverIds: ['srvA'],
 }
 function mock(data: Record<string, unknown>) {
-  const fetcher = vi.fn(
-    async (url: string) =>
-      new Response(JSON.stringify(data[url.replace('/api/v1/', '').split('?')[0]] ?? []), {
-        headers: { 'Content-Type': 'application/json' },
-      }),
-  )
+  const fetcher = vi.fn(async (url: string) => {
+    const path = url.replace('/api/v1/', '')
+    return new Response(JSON.stringify(data[path] ?? data[path.split('?')[0]] ?? []), {
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
   vi.stubGlobal('fetch', fetcher)
   return fetcher
 }
@@ -314,7 +314,7 @@ test('edited legacy command leaves the pending list and appears disabled on the 
 test('server plugin logs request only the active server', async () => {
   const fetcher = mock({
     plugins: [{ id: 'demo', name: 'Demo' }],
-    'plugins/demo/logs': [{ source: 'plugin/demo/srvA', message: 'started' }],
+    'plugins/demo/logs': [{ scope: 'server', serverId: 'srvA', message: 'started' }],
   })
   render(<App><ScopedAssets server={server} plugins /></App>)
   fireEvent.click(await screen.findByRole('button', { name: /Logs|日\s*志/ }))
@@ -326,13 +326,15 @@ test('server plugin logs request only the active server', async () => {
 
 test('installation log scope excludes server events', async () => {
   const resource = { id: 'demo', name: 'Demo' }
-  mock({
+  const fetcher = mock({
     plugins: [resource],
     'plugins/demo': resource,
     'plugins/demo/logs': [
-      { source: 'plugin/demo/srvA', message: 'started' },
-      { source: 'plugin/demo/', message: 'install failed' },
+      { scope: 'server', serverId: 'srvA', message: 'started' },
+      { scope: 'install', message: 'install failed' },
     ],
+    'plugins/demo/logs?scope=install': [{ scope: 'install', message: 'install failed' }],
+    'plugins/demo/logs?scope=server': [{ scope: 'server', serverId: 'srvA', message: 'instance only' }],
   })
   render(<App><Assets servers={servers} plugins /></App>)
   fireEvent.click(await screen.findByRole('button', { name: /Details|详\s*情/ }))
@@ -341,5 +343,12 @@ test('installation log scope excludes server events', async () => {
   const options = await screen.findAllByText(/Installation logs|安装日志/)
   fireEvent.click(options.find((o) => o.closest('.ant-select-item'))!)
   await waitFor(() => expect(screen.queryByText('started')).toBeNull())
-  expect(screen.getByText('install failed')).toBeTruthy()
+  expect(await screen.findByText('install failed')).toBeTruthy()
+  expect(fetcher.mock.calls.some(([url]) => url === '/api/v1/plugins/demo/logs?scope=install')).toBe(true)
+  fireEvent.mouseDown(screen.getByLabelText(/Log scope|日志范围/))
+  const instances = await screen.findAllByText(/All server instances|全部服务器实例/)
+  fireEvent.click(instances.find((o) => o.closest('.ant-select-item'))!)
+  const row = await screen.findByText('instance only')
+  expect(screen.queryByText('install failed')).toBeNull()
+  expect(row.textContent).toContain('Alpha')
 })

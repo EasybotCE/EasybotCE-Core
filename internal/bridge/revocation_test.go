@@ -199,20 +199,103 @@ func TestSuspendedQueueDropAndShutdownTimeout(t *testing.T) {
 	m.sessions["s"] = s
 	s.suspended.Store(true)
 	m.enqueueSocial(s, func() { t.Error("suspended event ran") })
-	m.workers.Wait()
-	if m.statuses["s"].DroppedEvents != 1 {
-		t.Fatal(m.statuses)
+	deadline := time.Now().Add(time.Second)
+	for {
+		m.mu.RLock()
+		_, running := m.queues["s"]
+		status := m.statuses["s"]
+		m.mu.RUnlock()
+		if !running {
+			if status.DroppedEvents != 1 {
+				t.Fatal(status)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("suspended queue did not drain")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	s.suspended.Store(false)
 	started, release := make(chan struct{}), make(chan struct{})
 	m.enqueueSocial(s, func() { close(started); <-release })
 	<-started
-	defer close(release)
 	done := make(chan struct{})
 	go func() { m.shutdown(10 * time.Millisecond); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
+		close(release)
 		t.Fatal("shutdown blocked on callback")
+	}
+	select {
+	case <-m.drained:
+		close(release)
+		t.Fatal("reported drained with callback still running")
+	default:
+	}
+	close(release)
+	select {
+	case <-m.drained:
+	case <-time.After(time.Second):
+		t.Fatal("callback did not signal completion")
+	}
+}
+
+type blockedSender struct{ started chan struct{} }
+
+func (b blockedSender) Send(ctx context.Context, _, _, _, _ string) (string, error) {
+	close(b.started)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestCloseCancelsSocialSend(t *testing.T) {
+	_, m, r, _, id, _ := newTestStack(t)
+	b := blockedSender{make(chan struct{})}
+	r.social = b
+	dialPlugin(t, m, testToken)
+	m.enqueueSocial(m.session(id), func() { r.OnMinecraftChat(id, SyncMessagePacket{Message: "hello"}) })
+	select {
+	case <-b.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("send did not start")
+	}
+	m.Close()
+	m.Close()
+	select {
+	case <-m.drained:
+	default:
+		t.Fatal("active worker survived shutdown")
+	}
+}
+
+type changingRepository struct {
+	*countingRepository
+	save   func(context.Context, model.Record) (model.Record, error)
+	change atomic.Bool
+}
+
+func (r *changingRepository) Get(ctx context.Context, kind, id string) (model.Record, error) {
+	record, err := r.countingRepository.Get(ctx, kind, id)
+	if err == nil && r.change.Swap(false) {
+		disabled := record
+		disabled.Enabled = false
+		_, err = r.save(ctx, disabled)
+	}
+	return record, err
+}
+
+func TestAuthorizationDiscardsReadRacingWithDisable(t *testing.T) {
+	db, m, _, _, id, _ := newTestStack(t)
+	repo := &changingRepository{countingRepository: &countingRepository{Repository: db}, save: db.Save}
+	m.db = repo
+	dialPlugin(t, m, testToken)
+	repo.change.Store(true)
+	if m.sessionAuthorized(m.session(id)) {
+		t.Fatal("accepted stale authorization")
+	}
+	if err := m.SendToChat(id, "after disable"); !errors.Is(err, ErrServerOffline) {
+		t.Fatal(err)
 	}
 }

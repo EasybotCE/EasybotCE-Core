@@ -15,7 +15,7 @@ func (m *Manager) authenticateIdentify(token string) (model.Record, error) {
 	if strings.TrimSpace(token) == "" {
 		return model.Record{}, ErrUnknownServer
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
 	defer cancel()
 	servers, err := m.db.List(ctx, "servers")
 	if err != nil {

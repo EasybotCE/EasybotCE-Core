@@ -22,7 +22,8 @@ type SocialSender interface {
 //	{"serverId":"...","adapterId":"...","groupId":"...","direction":"both",
 //	 "mcFormat":"[{server}] {player}: {content}","socialFormat":"[{group}] {sender}: {content}"}
 type Route struct {
-	ID              string   `json:"-"`
+	ID              string `json:"-"`
+	serverName      string
 	ServerID        string   `json:"serverId"`
 	AdapterID       string   `json:"adapterId"`
 	GroupID         string   `json:"groupId"`
@@ -71,19 +72,24 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 	if r.consumeEcho(serverID, content) {
 		return
 	}
-	serverName := r.serverName(serverID)
 	for _, route := range r.routes() {
 		if route.ServerID != serverID || !route.allowsMCToSocial() || route.excludes(content) {
 			continue
 		}
 		text := render(route.MinecraftFmt, defaultMinecraft, map[string]string{
-			"server":  serverName,
+			"server":  route.serverName,
 			"player":  packet.Player.PlayerName,
 			"content": content,
 		})
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if r.bridge.ctx.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.bridge.ctx, 10*time.Second)
 		_, err := r.social.Send(ctx, route.AdapterID, "group", route.GroupID, text)
 		cancel()
+		if err != nil && r.bridge.ctx.Err() != nil {
+			return
+		}
 		r.report(route.ID, DirectionMCToChat, err)
 		if err != nil {
 			r.logger.Warn("forward minecraft chat to social failed",
@@ -252,8 +258,11 @@ func segmentText(segments []adaptertypes.Segment, fallback string) string {
 // routes loads enabled sync rules. Configuration errors are skipped instead of
 // guessing a target.
 func (r *Router) routes() []Route {
-	records, err := r.db.List(context.Background(), "sync-rules")
+	records, err := r.db.List(r.bridge.ctx, "sync-rules")
 	if err != nil {
+		if r.bridge.ctx.Err() != nil {
+			return nil
+		}
 		r.logger.Warn("sync rules unavailable", "error", err)
 		return nil
 	}
@@ -269,11 +278,11 @@ func (r *Router) routes() []Route {
 		if route.ServerID == "" || route.AdapterID == "" || route.GroupID == "" {
 			continue
 		}
-		server, err := r.db.Get(context.Background(), "servers", route.ServerID)
+		server, err := r.db.Get(r.bridge.ctx, "servers", route.ServerID)
 		if err != nil || !server.Enabled {
 			continue
 		}
-		group, err := r.db.ServerSocialGroup(context.Background(), route.ServerID, route.AdapterID, "group", route.GroupID)
+		group, err := r.db.ServerSocialGroup(r.bridge.ctx, route.ServerID, route.AdapterID, "group", route.GroupID)
 		if err != nil || !group.Enabled {
 			continue
 		}
@@ -281,17 +290,13 @@ func (r *Router) routes() []Route {
 			route.Direction = DirectionBoth
 		}
 		route.ID = record.ID
+		route.serverName = server.Name
+		if route.serverName == "" {
+			route.serverName = "Minecraft"
+		}
 		routes = append(routes, route)
 	}
 	return routes
-}
-
-func (r *Router) serverName(serverID string) string {
-	status, err := r.bridge.Status(serverID)
-	if err != nil || status.ServerName == "" {
-		return "Minecraft"
-	}
-	return status.ServerName
 }
 
 func (route Route) excludes(content string) bool {

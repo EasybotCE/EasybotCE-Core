@@ -194,13 +194,25 @@ func ValidateCommandRecord(item Record) error {
 	if item.Kind != "commands" {
 		return nil
 	}
-	if IsPreviewCommandConfig(item.Detail) {
-		return bad("旧版预览配置不参与运行，请按文本命令格式重新配置")
+	_, err := ParseCommandDefinition(item.Detail)
+	return err
+}
+
+// ParseCommandDefinition validates the static definition. Server-scoped
+// references must still be checked against the current repository.
+func ParseCommandDefinition(detail string) (TextCommand, error) {
+	if IsPreviewCommandConfig(detail) {
+		return TextCommand{}, &ValidationError{Message: "旧版预览配置不参与运行，请按文本命令格式重新配置"}
 	}
 	var c TextCommand
-	if json.Unmarshal([]byte(item.Detail), &c) != nil {
-		return bad("命令配置必须为 JSON")
+	if json.Unmarshal([]byte(detail), &c) != nil {
+		return TextCommand{}, &ValidationError{Message: "命令配置必须为 JSON"}
 	}
+	return c, validateTextCommand(c)
+}
+
+func validateTextCommand(c TextCommand) error {
+	bad := func(message string) error { return &ValidationError{Message: message} }
 	if c.Action != nil {
 		if c.Action.Type != "text" && c.Action.Type != "image-template" {
 			return bad("命令动作类型无效")

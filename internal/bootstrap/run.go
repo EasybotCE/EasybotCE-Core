@@ -163,7 +163,7 @@ func Run() (code int) {
 		if err != nil {
 			return plugin.Host{InitError: err}
 		}
-		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin/" + pluginID + "/" + serverID)}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
+		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New(runtime.PluginLogSource(pluginID, serverID))}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
 	}
 	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), hostFactory, db)
 	if err != nil {
@@ -176,10 +176,10 @@ func Run() (code int) {
 			return
 		}
 		if serverID == "" {
-			logs.New("plugin/"+pluginID+"/").Error("插件安装失败", "error", err)
+			logs.New(runtime.PluginLogSource(pluginID, "")).Error("插件安装失败", "error", err)
 			return
 		}
-		logs.New("plugin/"+pluginID+"/"+serverID).Error("插件实例运行失败", "error", err)
+		logs.New(runtime.PluginLogSource(pluginID, serverID)).Error("插件实例运行失败", "error", err)
 	})
 	defer pluginManager.Close()
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
