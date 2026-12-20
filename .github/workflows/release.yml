@@ -1,0 +1,161 @@
+name: 合并后自动发布
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: release-${{ github.event.pull_request.base.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      skip: ${{ steps.release.outputs.skip }}
+      notes: ${{ steps.release.outputs.notes }}
+    steps:
+      - name: 计算版本并整理发布说明
+        id: release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const labels = new Set((pr.labels || []).map(x => x.name.toLowerCase()));
+            const priorReleases = await github.paginate(github.rest.repos.listReleases, {
+              ...context.repo, per_page: 100,
+            });
+            const marker = `<!-- source-pr:${pr.number} -->`;
+            if (priorReleases.some(r => (r.body || '').includes(marker))) {
+              core.info(`PR #${pr.number} 已发布，跳过重复运行`);
+              core.setOutput('skip', 'true');
+              return;
+            }
+
+            const tags = await github.paginate(github.rest.repos.listTags, {
+              ...context.repo, per_page: 100,
+            });
+            const parse = value => {
+              const m = value.match(/^v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$/);
+              return m && { major: +m[1], minor: +m[2], patch: +m[3], channel: m[4] || '', sequence: +(m[5] || 0) };
+            };
+            const compare = (a, b) => a.major - b.major || a.minor - b.minor || a.patch - b.patch ||
+              (a.channel ? (b.channel ? a.sequence - b.sequence : -1) : (b.channel ? 1 : 0));
+            const versions = tags.map(t => ({ tag: t.name, value: parse(t.name) })).filter(t => t.value).sort((a, b) => compare(a.value, b.value));
+            const fallback = { major: 0, minor: 1, patch: 0, channel: '', sequence: 0 };
+            const latestStable = versions.filter(t => !t.value.channel).at(-1)?.value || fallback;
+
+            const title = pr.title || '';
+            const breaking = labels.has('major') || /!:/u.test(title) || /BREAKING CHANGE:/u.test(pr.body || '');
+            const minor = labels.has('minor') || /^feat(?:\([^)]*\))?:/iu.test(title);
+            let base;
+            if (breaking) base = { major: latestStable.major + 1, minor: 0, patch: 0 };
+            else if (minor) base = { major: latestStable.major, minor: latestStable.minor + 1, patch: 0 };
+            else base = { major: latestStable.major, minor: latestStable.minor, patch: latestStable.patch + 1 };
+
+            const channel = ['release', 'rc', 'beta', 'alpha'].find(name => labels.has(name)) || '';
+            let version = `v${base.major}.${base.minor}.${base.patch}`;
+            if (channel) {
+              const sequence = versions
+                .filter(t => t.value.channel === channel && t.value.major === base.major && t.value.minor === base.minor && t.value.patch === base.patch)
+                .reduce((max, t) => Math.max(max, t.value.sequence), 0) + 1;
+              version += `-${channel}.${sequence}`;
+            }
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              ...context.repo, pull_number: pr.number, per_page: 100,
+            });
+            const sections = { '新功能': [], '修复': [], '其他变更': [] };
+            const contributors = new Set();
+            if (pr.user?.login) contributors.add(`@${pr.user.login}`);
+            for (const item of commits) {
+              const message = item.commit.message.split('\n')[0].trim();
+              if (!message || /^merge\b/iu.test(message)) continue;
+              if (item.author?.login) contributors.add(`@${item.author.login}`);
+              else if (item.commit.author?.name) contributors.add(item.commit.author.name);
+              if (/^feat(?:\([^)]*\))?!?:/iu.test(message)) sections['新功能'].push(message.replace(/^feat(?:\([^)]*\))?!?:\s*/iu, ''));
+              else if (/^(fix|bugfix|perf)(?:\([^)]*\))?!?:/iu.test(message)) sections['修复'].push(message.replace(/^(fix|bugfix|perf)(?:\([^)]*\))?!?:\s*/iu, ''));
+              else sections['其他变更'].push(message);
+            }
+            if (sections['新功能'].length === 0 && /^feat(?:\([^)]*\))?:/iu.test(title)) sections['新功能'].push(title);
+            if (Object.values(sections).every(items => items.length === 0)) sections['其他变更'].push(title);
+            const lines = [`<!-- source-pr:${pr.number} -->`, `## ${version}`, ''];
+            for (const [heading, items] of Object.entries(sections)) {
+              if (items.length) lines.push(`### ${heading}`, ...[...new Set(items)].map(item => `- ${item}`), '');
+            }
+            lines.push(`### 贡献者`, `- ${[...contributors].sort().join(', ') || '未知'}`, '', `合并自 #${pr.number}`);
+            core.setOutput('version', version);
+            core.setOutput('prerelease', channel ? 'true' : 'false');
+            core.setOutput('skip', 'false');
+            core.setOutput('notes', lines.join('\n'));
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 安装前端依赖
+        run: npm ci --prefix web --prefer-offline --no-audit --no-fund
+      - name: 构建发布包
+        env:
+          EASYBOT_SKIP_NPM_CI: '1'
+          GOFLAGS: -ldflags=-X=easybot/internal/api.Version=${{ needs.prepare.outputs.version }}
+        run: node build.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: easybotce-${{ matrix.platform }}
+          path: release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: easybotce-*
+          path: release
+          merge-multiple: true
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.event.pull_request.merge_commit_sha }}
+          name: EasybotCE ${{ needs.prepare.outputs.version }}
+          body: ${{ needs.prepare.outputs.notes }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          files: release/*

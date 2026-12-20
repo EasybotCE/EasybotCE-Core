@@ -1,28 +1,38 @@
+# Private Services repository (independent git checkout)
+/server/
+
 # Local runtime data and secrets
-/dev/appdata/
+/appdata/
+config.json
 appsettings.json
 token.txt
 .env
 .env.*
 !.env.example
+/Easybot
 
 # Go outputs
-/dev/bin/
-/dev/obj/
+/bin/
+/obj/
 /release/
+/build/
+.cache
 
 # Frontend outputs and local tooling state
-/dev/web/node_modules/
-/dev/web/dist/
-/dev/web/.vscode/
-/dev/web/.idea/
+/web/node_modules/
+/web/dist/
+/internal/webui/dist/*
+!/internal/webui/dist/placeholder.txt
+/web/.vscode/
+/web/.idea/
+/.idea/
 
 # Decompiled reference exports and bundled legacy releases
 /decompiled/
 /private-repo-export/
 /private-repo-export-windows/
 /easybot-dev-*/
-/dev/old/
+/old/
 *.zip
 *.db
 *.db-shm
@@ -31,3 +41,8 @@ token.txt
 
 # CodeBuddy 
 .codebuddy/
+
+# Python test/build artifacts (reference tooling only)
+__pycache__/
+*.py[cod]
+!/internal/webui/dist/placeholder.txt

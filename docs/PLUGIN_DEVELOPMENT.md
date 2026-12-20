@@ -1,0 +1,178 @@
+# 插件开发指南
+
+本文面向插件作者，说明 EasyBot Core 插件包结构、宿主 API、权限模型与调试方式。契约字段以 [ASSET_RUNTIME.md](ASSET_RUNTIME.md) 为准。
+
+## 插件包结构
+
+插件可以是目录、ZIP，或带清单元数据的单个 `.js` 文件。
+
+```
+my-plugin/
+  manifest.json
+  main.js
+  lib/helper.js
+```
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "welcome_bot",
+  "name": "入服欢迎",
+  "version": "1.0.0",
+  "author": "your-name",
+  "entry": "main.js",
+  "apiVersion": 1,
+  "permissions": ["log", "events", "storage", "command"],
+  "dependencies": [
+    { "id": "core_utils", "version": "^1.2.0", "required": true }
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": { "template": { "type": "string", "title": "欢迎语" } }
+  }
+}
+```
+
+单文件插件在文件头部声明清单：
+
+```js
+// easybot-manifest: {"schemaVersion":1,"id":"single","name":"单文件插件","version":"1.0.0"}
+module.exports = { loaded: true }
+```
+
+约束：
+
+- `id` 仅小写英文字母、数字与下划线，且需以字母开头。
+- `apiVersion` 必须为 `1`，其他值安装时拒绝。
+- 依赖必须已安装且满足版本约束，否则安装被拒绝；支持 `=`、`>`、`>=`、`<`、`<=`、`^`、`~`。
+- 同一 ID 重复安装默认拒绝，升级必须显式声明升级意图且版本必须更高。
+- 升级不会自动新增权限：新权限需要管理员在服务器绑定中重新授予。
+
+## 运行模型
+
+- 每个「插件 + 服务器」组合拥有一个独立 Goja VM；同一插件在两个服务器上是两个隔离实例。
+- 入口以 CommonJS 模块加载，支持 `module.exports`、`__dirname` 与相对 `require`。
+- `require` 被限制在安装目录内，`..`、绝对路径与目录逃逸会被拒绝。
+- 每次进入脚本（入口、事件、页面加载、页面动作、命令）都受统一执行超时约束，并且对同一实例串行。
+- 连续失败达到阈值会触发熔断，该服务器绑定被撤销；管理员可在服务器工作台重新授权启动。
+- 这是同进程隔离，不是操作系统级沙箱，也不提供 OS 级内存限制。不要执行不受信任的第三方代码。
+
+## 权限
+
+清单 `permissions` 只是声明。实际能力取决于该服务器绑定授予的子集——声明与授予的交集才会暴露给脚本。
+
+| 权限 | 接口 | 说明 |
+| --- | --- | --- |
+| `log` | `logger.debug/info/warn/error` | 每分钟最多 100 条，每条最多 8192 字节 |
+| `events` | `on(event, callback, priority)`, `off(id)` | 订阅服务器事件，必须有服务器身份 |
+| `config` | `config.get(key)`, `config.set(key, value)` | 绑定配置命名空间，`configSchema` 提供默认值 |
+| `storage` | `storage.get/set/delete` | 插件+服务器私有存储，原子写入，配额受限 |
+| `http` | `http.get(url)`, `http.request(method, url, body)` | 默认全部拒绝，仅放行绑定授予的主机 |
+| `ui` | `registerPage(id, title, schema, options)` | 注册控制台页面，按服务器隔离 |
+| `command` | `registerCommand(id, keyword, options)` | 注册聊天命令 |
+| `player` | `player.online()`, `player.trigger(platform, account)` | 只读在线玩家与绑定玩家 |
+| `binding` | `binding.isBound(platform, account)` | 只读绑定状态 |
+| `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers` |
+
+未授予的接口以惰性桩安装：调用不会抛错也不会产生效果，因此探测可选能力的插件不会在加载期崩溃。
+
+插件只能访问自己所在服务器的数据和配置。所有查询使用运行时注入的服务器身份，脚本不能指定其他服务器。
+
+## 事件
+
+```js
+on('server.player.join', function (event) {
+  logger.info('玩家进入', event.payload.playerName)
+  return true          // 返回 true 表示取消后续处理器
+}, 10)                 // 可选优先级，越大越先执行
+```
+
+事件信封包含 `id`、`type`、`serverId`、`occurredAt`、`source`、`actor`、`payload`、`requestId`。
+
+当前发布的事件：`bridge.connected`、`bridge.disconnected`、`server.chat`、`server.player.join`、`server.player.leave`、`adapter.message.received`、`command.before_execute`、`command.after_execute`。
+
+- 投递要求事件带可信服务器身份；无服务器身份的事件不会投递给插件。
+- 每个插件+服务器最多 128 个订阅。
+- 处理器抛错会被隔离并计入熔断计数，不影响其他插件。
+
+## 命令
+
+```js
+registerCommand('ping', 'ping', {
+  match: 'exact',            // exact 或 regex
+  prefix: '/',               // 命令前缀，留空表示匹配整条消息
+  permission: 'all',         // all、admin、owner
+  alias: ['pong'], // 最多 16 个别名，单个不超过 64 个 UTF-8 字节
+  handler: function (input) {
+    return 'pong: ' + input.args.join(' ')
+  }
+})
+```
+
+- `prefix` 会在匹配前剥离，缺省为空表示不需要前缀；与数据库命令使用同一前缀语义。
+- 命令在数据库命令之前匹配；同一服务器上第一个匹配的插件命令会执行。
+- 返回字符串会作为回复发送；返回其他类型只记录在事件与日志中，不会进入聊天。
+- 每个插件+服务器最多 32 个命令。
+- 插件停用或禁用后，命令注册同时撤销。
+
+## 页面
+
+```js
+registerPage('status', '运行状态', {
+  type: 'object',
+  fields: [
+    { name: 'note', type: 'string', label: '备注', default: 'hello' }
+  ]
+}, {
+  menu: '扩展',
+  load: function (req) {
+    return { serverId: req.serverId, note: storage.get('note') }
+  },
+  actions: {
+    save: function (req) {
+      storage.set('note', req.input)
+      return { saved: req.input }
+    }
+  }
+})
+```
+
+- 页面按服务器隔离，只有该服务器实例运行时才可访问。
+- `schema` 用 `fields` 数组或 JSON Schema `properties` 描述表单，支持 `string`、`boolean`、`number`、`integer`、`select`。
+- `load` 与 `actions` 都受执行超时约束，返回值必须是可 JSON 序列化的值且不超过 1 MiB。
+- 页面动作的 `input` 是前端提交的 JSON；`serverId` 由宿主注入，脚本不能改写。
+
+## 网络
+
+```js
+var response = http.get('https://api.example.com/status')
+logger.info(response.status, response.body)
+```
+
+- 即使授予了 `http` 权限，也必须由管理员在绑定中填写主机白名单；空白名单等于全部拒绝。
+- 只允许 `http`/`https`，拒绝带凭据的 URL、私网与回环地址、非公网 DNS 解析结果。
+- 仅允许默认端口 HTTP 80 和 HTTPS 443。重定向目标也必须命中白名单，禁止 HTTPS 降级到 HTTP，第三次重定向会被拒绝。
+- 响应体上限 2 MiB，请求超时 10 秒。
+
+## 配置与存储
+
+- `config` 读取绑定配置与 `configSchema` 默认值，写入落在绑定命名空间。
+- `storage` 是插件私有数据，按「插件 + 服务器」分开存储，原子写入。
+- 存储键最多 128 字节，单值最多 64 KiB，键数量上限 256，总配额 1 MiB。
+- 卸载插件时其数据目录一并删除。
+
+## 调试
+
+1. 导入插件后，在服务器工作台选中该插件，勾选所需权限、填写网络白名单与配置，点击「保存授权并启用」。
+2. 在插件详情查看声明的权限、依赖、配置 schema、当前事件订阅与最近日志。
+3. 触发对应事件或命令后，回到详情核对日志与订阅。
+4. 出现故障隔离时，详情与服务器工作台会显示失败次数与原因；确认修复后点击「重新授权启动」。
+
+日志会脱敏常见凭据，默认不记录消息正文。
+
+## 已知限制
+
+- 不兼容 V8 私有宿主对象与 ES Module 动态导入语义。
+- 不支持 `.ezbot` 加密归档；格式与密钥来源未确认。
+- 不支持未经验证的远程插件市场。
+- 同进程运行时不能防御恶意代码的 CPU 或内存耗尽，仅能强制超时、限制数据配额并熔断；生产环境不要加载来源不明的插件。
