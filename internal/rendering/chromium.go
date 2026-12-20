@@ -156,9 +156,25 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 		return nil, fmt.Errorf("start Chromium browser: %w", err)
 	}
 	r.allocCtx = browser
-	r.cancelAlloc = func() { cancelBrowser(); cancel() }
+	r.cancelAlloc = func() {
+		closeChromium(browser, cancelBrowser)
+		cancel()
+	}
 	return browser, nil
 }
+
+// Ask a live browser to flush its profile and stop its children before the
+// allocator reaps it. Always fall back to cancellation on timeout or crash.
+func closeChromium(browser context.Context, cancelBrowser context.CancelFunc) {
+	defer cancelBrowser()
+	if browser.Err() != nil || chromedp.FromContext(browser).Browser == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(browser, 2*time.Second)
+	defer cancel()
+	_ = chromedp.Cancel(ctx)
+}
+
 func (r *ChromiumRenderer) Close() {
 	r.mu.Lock()
 	if r.cancelAlloc != nil {
@@ -462,7 +478,7 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 		r.setStatus(st)
 		return st
 	}
-	defer os.RemoveAll(profile)
+	defer removeProbeProfile(profile)
 	opts, err := r.execOptionsWithProfile(path, profile)
 	if err != nil {
 		st.Error = err.Error()
@@ -472,7 +488,7 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	alloc, cancelAlloc := chromedp.NewExecAllocator(probeCtx, opts...)
 	defer cancelAlloc()
 	page, cancelPage := chromedp.NewContext(alloc)
-	defer cancelPage()
+	defer closeChromium(page, cancelPage)
 	if err := chromedp.Run(page, chromedp.Navigate("about:blank")); err != nil {
 		st.Error = err.Error()
 		r.setStatus(st)
@@ -504,6 +520,23 @@ func newProbeProfile(base string) (string, error) {
 		return "", err
 	}
 	return os.MkdirTemp(base, ".easybot-chromium-probe-")
+}
+
+// Only for private directories returned by newProbeProfile. After Chrome
+// exits, child processes can briefly create files or hold Windows file locks.
+func removeProbeProfile(profile string) error {
+	for delay := 10 * time.Millisecond; ; delay *= 2 {
+		err := os.RemoveAll(profile)
+		if err == nil || delay > time.Second {
+			return err
+		}
+		// Go maps ENOTEMPTY to os.ErrExist. Windows also reports access
+		// denied or sharing violations while Crashpad releases its files.
+		if !errors.Is(err, os.ErrExist) && runtime.GOOS != "windows" {
+			return err
+		}
+		time.Sleep(delay)
+	}
 }
 
 func detectChromium() string {

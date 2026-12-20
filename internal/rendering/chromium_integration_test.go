@@ -3,21 +3,21 @@ package rendering
 import (
 	"bytes"
 	"context"
-	"github.com/chromedp/chromedp"
 	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/chromedp/chromedp"
 )
 
 // TestChromiumRenderIntegration is enabled by setting EASYBOT_CHROMIUM to a
 // locally installed Chrome or Edge executable. CI without a browser skips it.
 //
-// EASYBOT_CHROMIUM_PROFILE optionally points Chromium at a writable profile
-// directory, which is required on hosts whose system temp directory is not
-// writable for the browser process.
+// EASYBOT_CHROMIUM_PROFILE optionally sets the parent of the test's private
+// profile on hosts whose system temp is not writable by the browser.
 //
 // EASYBOT_CHROMIUM_NO_SANDBOX=1 disables the browser sandbox for hosts where the
 // sandboxed renderer cannot start and the DevTools socket never becomes
@@ -32,10 +32,19 @@ func TestChromiumRenderIntegration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(page), 0600); err != nil {
 		t.Fatal(err)
 	}
-	profile := os.Getenv("EASYBOT_CHROMIUM_PROFILE")
-	if profile == "" {
-		profile = filepath.Join(root, "profile")
+	base := os.Getenv("EASYBOT_CHROMIUM_PROFILE")
+	if base == "" {
+		base = root
 	}
+	profile, err := newProbeProfile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := removeProbeProfile(profile); err != nil {
+			t.Errorf("remove Chromium test profile: %v", err)
+		}
+	})
 	renderer := NewChromiumRenderer(ChromiumConfig{
 		Executable:     executable,
 		MaxConcurrent:  1,
@@ -127,7 +136,11 @@ func TestChromiumRenderIntegration(t *testing.T) {
 	if g < 0xf000 || r > 0x1000 || b > 0x1000 {
 		t.Fatal("template failed to recover")
 	}
-
+	restarted := renderer.allocCtx
+	renderer.Close()
+	if restarted.Err() == nil {
+		t.Fatal("restarted browser context still active after Close")
+	}
 }
 
 func TestTemplateServerServesIndexWithoutRedirect(t *testing.T) {
