@@ -159,3 +159,60 @@ func TestAuthorizationSuspendedDuringStorageFailure(t *testing.T) {
 		t.Fatal("socket survived shutdown")
 	}
 }
+
+type countingRepository struct {
+	Repository
+	reads atomic.Int32
+}
+
+func (r *countingRepository) ServerRevision() uint64 {
+	return r.Repository.(revisionSource).ServerRevision()
+}
+
+func (r *countingRepository) Get(ctx context.Context, kind, id string) (model.Record, error) {
+	r.reads.Add(1)
+	return r.Repository.Get(ctx, kind, id)
+}
+
+func TestBridgeCachedAuthorization(t *testing.T) {
+	db, m, _, _, id, _ := newTestStack(t)
+	repo := &countingRepository{Repository: db}
+	m.db = repo
+	dialPlugin(t, m, testToken)
+	before := repo.reads.Load()
+	for range 10 {
+		if err := m.SendToChat(id, "hello"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := repo.reads.Load() - before; got != 0 {
+		t.Fatalf("%d extra reads", got)
+	}
+	if !m.sessionAuthorized(m.session(id)) || repo.reads.Load() != before+1 {
+		t.Fatal("refresh did not revalidate")
+	}
+}
+
+func TestSuspendedQueueDropAndShutdownTimeout(t *testing.T) {
+	m := NewManager(nil, nil, Callbacks{})
+	s := &session{serverID: "s"}
+	m.sessions["s"] = s
+	s.suspended.Store(true)
+	m.enqueueSocial(s, func() { t.Error("suspended event ran") })
+	m.workers.Wait()
+	if m.statuses["s"].DroppedEvents != 1 {
+		t.Fatal(m.statuses)
+	}
+	s.suspended.Store(false)
+	started, release := make(chan struct{}), make(chan struct{})
+	m.enqueueSocial(s, func() { close(started); <-release })
+	<-started
+	defer close(release)
+	done := make(chan struct{})
+	go func() { m.shutdown(10 * time.Millisecond); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown blocked on callback")
+	}
+}

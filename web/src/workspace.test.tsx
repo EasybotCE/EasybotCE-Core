@@ -7,6 +7,7 @@ import Directory from './Directory'
 import Sync from './Sync'
 import { BindingForm } from './Policy'
 import Chats from './Chats'
+import Assets, { ScopedAssets } from './Assets'
 const server = { id: 'srvA', name: 'Alpha', enabled: true, detail: '{}' }
 const adapter = { ...server, id: 'bot', name: 'Bot', detail: JSON.stringify({ adapterType: 'Onebot11' }) }
 const servers = { data: [server], reload: vi.fn() }
@@ -299,7 +300,9 @@ test('edited legacy command leaves the pending list and appears disabled on the 
   fireEvent.click(await screen.findByText(/Review and assign|查看并迁入/))
   expect(((await screen.findByDisplayValue(legacy.detail)) as HTMLTextAreaElement).readOnly).toBe(true)
   const editor = screen.getByLabelText(/Configuration to assign|迁入配置/)
-  const detail = JSON.stringify({ ...JSON.parse((editor as HTMLTextAreaElement).value), reply: 'updated' })
+  const draft = JSON.parse((editor as HTMLTextAreaElement).value)
+  expect(draft).toEqual(JSON.parse(legacy.detail))
+  const detail = JSON.stringify({ ...draft, reply: 'updated', match: 'exact', permission: 'owner', perMinute: 5 })
   fireEvent.change(editor, { target: { value: detail } })
   fireEvent.click(screen.getByText(/Assign disabled|确认迁入并停用/))
   const tag = await screen.findByText(/Disabled|停用/)
@@ -307,3 +310,36 @@ test('edited legacy command leaves the pending list and appears disabled on the 
   expect(assigned).toEqual({ detail, serverId: 'a b' })
   expect(screen.queryByText(/Review and assign|查看并迁入/)).toBeNull()
 }, 15000)
+
+test('server plugin logs request only the active server', async () => {
+  const fetcher = mock({
+    plugins: [{ id: 'demo', name: 'Demo' }],
+    'plugins/demo/logs': [{ source: 'plugin/demo/srvA', message: 'started' }],
+  })
+  render(<App><ScopedAssets server={server} plugins /></App>)
+  fireEvent.click(await screen.findByRole('button', { name: /Logs|日\s*志/ }))
+  expect(await screen.findByText('started')).toBeTruthy()
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('/logs'))).toEqual([
+    ['/api/v1/plugins/demo/logs?serverId=srvA', expect.anything()],
+  ])
+})
+
+test('installation log scope excludes server events', async () => {
+  const resource = { id: 'demo', name: 'Demo' }
+  mock({
+    plugins: [resource],
+    'plugins/demo': resource,
+    'plugins/demo/logs': [
+      { source: 'plugin/demo/srvA', message: 'started' },
+      { source: 'plugin/demo/', message: 'install failed' },
+    ],
+  })
+  render(<App><Assets servers={servers} plugins /></App>)
+  fireEvent.click(await screen.findByRole('button', { name: /Details|详\s*情/ }))
+  expect(await screen.findByText('started')).toBeTruthy()
+  fireEvent.mouseDown(screen.getByLabelText(/Log scope|日志范围/))
+  const options = await screen.findAllByText(/Installation logs|安装日志/)
+  fireEvent.click(options.find((o) => o.closest('.ant-select-item'))!)
+  await waitFor(() => expect(screen.queryByText('started')).toBeNull())
+  expect(screen.getByText('install failed')).toBeTruthy()
+})

@@ -61,7 +61,11 @@ func Run() (code int) {
 		}
 	}
 	databaseLogger := logger.WithGroup("DataBase")
-	databaseLogger.Info("正在初始化数据库...")
+	if settings.Database == "" {
+		databaseLogger.Info("正在初始化 SQLite 数据库", "path", settings.SQLitePath)
+	} else {
+		databaseLogger.Info("正在初始化数据库...")
+	}
 	db, err := store.Open(settings.Database)
 	if err != nil {
 		databaseLogger.Error("数据库初始化失败", "error", err)

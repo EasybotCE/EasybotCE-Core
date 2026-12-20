@@ -573,9 +573,7 @@ type LegacyCommand = { id: string; name: string; detail: string; reason?: string
 
 function migrationDraft(raw: string) {
   try {
-    const data = JSON.parse(raw)
-    if (data && typeof data === 'object' && !Array.isArray(data))
-      return pretty({ match: 'exact', permission: 'admin', perMinute: 30, ...data })
+    return pretty(JSON.parse(raw))
   } catch {
     // Keep malformed definitions available for manual repair.
   }

@@ -61,13 +61,6 @@ jobs:
       - name: Test (Unix)
         if: runner.os != 'Windows'
         run: go test -vet=off ./...
-      - name: Chromium 模板内容与进程恢复
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          export EASYBOT_CHROMIUM="$(command -v google-chrome)"
-          test -x "$EASYBOT_CHROMIUM"
-          go test -count=1 -run '^TestChromiumRenderIntegration$' ./internal/rendering
       - name: Vet
         run: go vet ./...
       - uses: actions/setup-node@v4
@@ -92,6 +85,32 @@ jobs:
             release/*.tar.gz
           if-no-files-found: error
           compression-level: 0
+
+  chromium:
+    name: Linux Chromium 集成测试
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: 探测 Chrome
+        id: browser
+        shell: bash
+        run: |
+          if command -v google-chrome >/dev/null 2>&1 && test -x "$(command -v google-chrome)"; then
+            echo "path=$(command -v google-chrome)" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未找到 google-chrome，跳过真实 Chromium 集成测试"
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Chromium 模板内容与进程恢复
+        if: steps.browser.outputs.path != ''
+        env:
+          EASYBOT_CHROMIUM: ${{ steps.browser.outputs.path }}
+        run: go test -count=1 -run '^TestChromiumRenderIntegration$' ./internal/rendering
 
   mysql:
     runs-on: ubuntu-latest

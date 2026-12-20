@@ -840,6 +840,9 @@ func TestBridgeQueueBoundAndClamp(t *testing.T) {
 	if got := clampChatLine("a\u2028b\u2029c\u202ed\u200b"); got != "a b cd" {
 		t.Fatal(got)
 	}
+	if got := clampChatLine("👩‍💻\u2066👨‍👩‍👧\ufeff"); got != "👩‍💻👨‍👩‍👧" {
+		t.Fatal(got)
+	}
 	if got := clampChatLine(strings.Repeat("中", 700)); len(got) != 1998 {
 		t.Fatal(len(got))
 	}

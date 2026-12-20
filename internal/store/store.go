@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -17,8 +18,9 @@ import (
 )
 
 type Store struct {
-	db      *sql.DB
-	dialect string
+	db             *sql.DB
+	dialect        string
+	serverRevision atomic.Uint64
 }
 
 func Open(dsn string) (*Store, error) {

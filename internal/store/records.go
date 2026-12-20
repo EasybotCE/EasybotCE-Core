@@ -81,6 +81,81 @@ func (s *Store) AssignUnassignedCommand(ctx context.Context, id, serverID string
 	return err
 }
 
+// CommandPreview is a request-local lookup for legacy command validation.
+// Only the referenced identity owners and target server links are needed.
+// Actual assignment always uses a fresh transactional CommandSnapshot.
+type CommandPreview struct {
+	*Store
+	server Record
+	owners map[string]string
+	links  map[[3]string]bool
+}
+
+func (s *Store) CommandPreview(ctx context.Context, serverID string, ids []string, needLinks bool) (*CommandPreview, error) {
+	server, err := s.Get(ctx, "servers", serverID)
+	if err != nil {
+		return nil, err
+	}
+	view := &CommandPreview{Store: s, server: server, owners: make(map[string]string), links: make(map[[3]string]bool)}
+	// The legacy API also supports unpaginated reads.
+	for len(ids) > 0 {
+		n := min(500, len(ids))
+		args := make([]any, n)
+		for i, id := range ids[:n] {
+			args[i] = id
+		}
+		ids = ids[n:]
+		marks := strings.TrimSuffix(strings.Repeat("?,", n), ",")
+		rows, err := s.db.QueryContext(ctx, s.query("SELECT id,server_id FROM records WHERE kind='command-identities' AND id IN ("+marks+")"), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, owner string
+			if err := rows.Scan(&id, &owner); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			view.owners[id] = owner
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if needLinks {
+		rows, err := s.db.QueryContext(ctx, s.query("SELECT adapter_id,peer_type,peer_id FROM server_social_groups WHERE server_id=?"), serverID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key [3]string
+			if err := rows.Scan(&key[0], &key[1], &key[2]); err != nil {
+				return nil, err
+			}
+			view.links[key] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return view, nil
+}
+
+func (v *CommandPreview) Get(_ context.Context, kind, id string) (Record, error) {
+	if kind == "servers" && id == v.server.ID {
+		return v.server, nil
+	}
+	if owner, ok := v.owners[id]; kind == "command-identities" && ok {
+		return Record{ID: id, Kind: kind, ServerID: owner}, nil
+	}
+	return Record{}, sql.ErrNoRows
+}
+
+func (v *CommandPreview) ServerHasConversation(_ context.Context, serverID, adapterID, peerType, peerID string) (bool, error) {
+	return serverID == v.server.ID && v.links[[3]string{adapterID, peerType, peerID}], nil
+}
+
 // CommandSnapshot keeps ownership, identity and conversation checks on the
 // same transaction as the conditional write.
 type CommandSnapshot struct {
@@ -156,8 +231,16 @@ func (s *Store) ResolveLegacyCommand(ctx context.Context, id, serverID string, d
 	return item, tx.Commit()
 }
 
+// ServerRevision invalidates Bridge authorization after a local server change.
+// The periodic check also covers changes made by other database clients.
+func (s *Store) ServerRevision() uint64 { return s.serverRevision.Load() }
+
 func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
-	return s.saveRecord(ctx, s.db, item)
+	saved, err := s.saveRecord(ctx, s.db, item)
+	if err == nil && item.Kind == "servers" && item.ID != "" {
+		s.serverRevision.Add(1)
+	}
+	return saved, err
 }
 
 func (s *Store) saveRecord(ctx context.Context, db executor, item Record) (Record, error) {
@@ -239,7 +322,13 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 				return err
 			}
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if kind == "servers" {
+			s.serverRevision.Add(1)
+		}
+		return nil
 	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
 	if err != nil {

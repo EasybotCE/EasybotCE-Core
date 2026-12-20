@@ -217,7 +217,9 @@ func clampChatLine(value string) string {
 		if r == '\r' || r == '\n' || r == '\t' || r == '\u2028' || r == '\u2029' {
 			r = ' '
 		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || r == '\u200b' || r == '\ufeff' ||
+			r == '\u061c' || r == '\u200e' || r == '\u200f' ||
+			(r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
 			continue
 		}
 		if out.Len()+len(string(r)) > 2000 {
