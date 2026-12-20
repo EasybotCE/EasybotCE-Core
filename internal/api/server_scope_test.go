@@ -152,6 +152,38 @@ func TestServerScopeAPIContract(t *testing.T) {
 		check(one.ID, "")
 		check(two.ID, "命令身份不属于当前服务器")
 	})
+	t.Run("preview matches validation across a full page of repeated commands", func(t *testing.T) {
+		details := []string{
+			`{"keyword":"hi.*","reply":"ok","match":"regex","permission":"admin","perMinute":1}`,
+			`{"keyword":"[","reply":"ok","match":"regex","permission":"admin","perMinute":1}`,
+			`{"schemaVersion":1}`,
+			`{`,
+		}
+		for i := range 21 {
+			cmd, err := db.Save(ctx, model.Record{Kind: "commands", Name: "old", Detail: details[i%len(details)]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Delete(ctx, cmd.Kind, cmd.ID)
+		}
+		var rows []struct {
+			Detail string `json:"detail"`
+			Reason string `json:"reason"`
+		}
+		path := "/api/v1/commands/unassigned?serverId=" + one.ID + "&limit=21"
+		if err := json.Unmarshal(invoke("GET", path, nil, 200, true).Body.Bytes(), &rows); err != nil || len(rows) != 21 {
+			t.Fatal(len(rows), err)
+		}
+		for _, row := range rows {
+			want := ""
+			if err := records.ValidateServerCommand(ctx, one.ID, row.Detail); err != nil {
+				want = err.Error()
+			}
+			if row.Reason != want {
+				t.Fatalf("%s: got %q, want %q", row.Detail, row.Reason, want)
+			}
+		}
+	})
 	var views []serverView
 	w := invoke("GET", "/api/v1/servers", nil, 200, true)
 	if err = json.Unmarshal(w.Body.Bytes(), &views); err != nil || len(views) != 2 {

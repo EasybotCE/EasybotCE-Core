@@ -38,6 +38,7 @@ type fileConfig struct {
 		URL        string `json:"url"`
 		SQLitePath string `json:"sqlitePath"`
 		Confirmed  bool   `json:"confirmed,omitempty"`
+		Create     bool   `json:"create,omitempty"`
 	} `json:"database"`
 	Auth struct {
 		Password string `json:"password"`
@@ -133,17 +134,25 @@ func LoadFile(path string) (Settings, bool, error) {
 		}
 		return filepath.Join(base, name)
 	}
-	if value.Database.Confirmed && value.Database.URL == "" && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
+	fileSQLite := value.Database.URL == "" && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == ""
+	if fileSQLite && (value.Database.Confirmed || value.Database.Create) {
 		target := resolve(value.Database.SQLitePath)
-		if err := checkSQLiteFile(target); err != nil {
+		if strings.TrimSpace(value.Database.SQLitePath) == "" {
+			return Settings{}, false, fmt.Errorf("%s: database.sqlitePath 不能为空", path)
+		}
+		if err := checkSQLiteFile(target); err != nil && !(value.Database.Create && os.IsNotExist(err)) {
 			candidates, _ := defaultSQLiteCandidates(base)
-			return Settings{}, false, fmt.Errorf("%s: 已确认的 SQLite 数据库 %q 不可用: %w。默认位置候选库: %q，请核对 database.sqlitePath", path, target, err, candidates)
+			hint := ""
+			if os.IsNotExist(err) {
+				hint = "。如确需新建空库，请先备份数据并设置 database.create=true"
+			}
+			return Settings{}, false, fmt.Errorf("%s: SQLite 数据库 %q 不可用: %w。默认位置候选库: %q，请核对 database.sqlitePath%s", path, target, err, candidates, hint)
 		}
 	}
 	// A packaged config can already have a user-supplied password. Never
 	// infer database selection from authentication state.
 	selected := false
-	if value.Database == defaults().Database && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
+	if fileSQLite && value.Database == defaults().Database {
 		legacy, detectErr := detectLegacySQLitePath(base)
 		if detectErr != nil {
 			return Settings{}, false, fmt.Errorf("%s: %w", path, detectErr)
@@ -210,6 +219,9 @@ func LoadFile(path string) (Settings, bool, error) {
 		"EASYBOT_TLS_KEY": &privateKey, "EASYBOT_ALLOWED_HOSTS": &value.Server.AllowedHosts,
 	} {
 		if env, ok := os.LookupEnv(name); ok {
+			if env == "" && (name == "EASYBOT_DATABASE" || name == "EASYBOT_SQLITE_PATH") {
+				continue
+			}
 			*target = env
 		}
 	}

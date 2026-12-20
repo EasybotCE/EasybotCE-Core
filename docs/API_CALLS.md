@@ -212,7 +212,7 @@ Core 只接受能唯一匹配到一条已启用记录的令牌。多条记录共
 
 Core 在 Hello 中通告 `interval: 120` 秒。插件应保持连接并定期发心跳，建议不超过该间隔。Core 读超时约为 270 秒。连接意外关闭后，插件应退避重连并重新执行令牌鉴权。
 
-握手期间最多允许 64 个并发连接，每个来源 IP 最多同时 8 个，10 秒窗口内失败 16 次将受限。限流时返回 429 或 503 并带 Retry-After。认证通过即释放握手名额。已认证服务器上限由 `bridge.maxConnections` 独立控制。每 5 秒复核授权，发送侧读取最近一次已验证状态，查询超时 3 秒。存储异常时暂停业务，连续不可用满 15 秒后在复核时断开。聊天、进退服和死亡消息按服排队，每服最多等待 64 条，队列满时丢弃新事件并增加状态中的 `droppedEvents`。
+握手期间最多允许 64 个并发连接，每个来源 IP 最多同时 8 个，10 秒窗口内失败 16 次将受限。限流时返回 429 或 503 并带 Retry-After。认证通过即释放握手名额。已认证服务器上限由 `bridge.maxConnections` 独立控制。生产部署要求单进程独占数据库。发送侧读取授权缓存，本进程更新或删除服务器后立即使缓存失效。若其他实例或外部工具直接改库，最长需等待 5 秒才开始下一次复核，另加查询耗时（超时 3 秒）。存储异常时暂停业务，连续不可用满 15 秒后在复核时断开。聊天、进退服和死亡消息按服排队，每服最多等待 64 条，队列满时丢弃新事件，授权暂停时丢弃的排队事件也计入 `droppedEvents`。关停时取消社交转发，等待最多 2 秒，超时日志记录未退出的连接和转发任务数量。
 
 ## 6. Minecraft 插件到 Core 的操作
 
@@ -525,7 +525,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 | `POST /api/v1/plugins/import` | 上传插件（ZIP 或 JS），`multipart/form-data` 字段 `file`；可选 `upgrade=true` 表示升级安装 |
 | `DELETE /api/v1/plugins/{pluginId}` | 删除插件；仍被服务器绑定时返回错误 |
 | `POST /api/v1/plugins/{pluginId}/enable`、`disable`、`reload` | 全局资源状态与重载 |
-| `GET /api/v1/plugins/{pluginId}/logs` | 该插件最近日志。可用 `serverId` 过滤单服实例，未指定时包含该插件的安装错误。 |
+| `GET /api/v1/plugins/{pluginId}/logs` | 该插件最近日志。省略筛选时返回全部，`scope=install` 仅查安装事件，`scope=server` 仅查实例事件。可单独传 `serverId` 或搭配 `scope=server` 查询单服。未知范围或安装范围同时指定服务器返回 400。每条记录返回 `scope`，实例事件另有 `serverId`。 |
 | `GET /api/v1/plugins/{pluginId}/events` | 当前事件订阅，不含处理器实现 |
 | `GET /api/v1/plugins/{pluginId}/permissions` | 插件声明的权限 |
 

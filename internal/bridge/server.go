@@ -96,7 +96,9 @@ type Manager struct {
 	queues         map[string][]socialEvent
 	pending        map[string]*handshakeWindow
 	connections    map[*websocket.Conn]struct{}
-	workers        sync.WaitGroup
+	drained        chan struct{}
+	ctx            context.Context
+	cancel         context.CancelFunc
 	closeOnce      sync.Once
 	handshakes     chan struct{}
 	maxConnections int
@@ -106,7 +108,9 @@ func NewManager(db Repository, logger *slog.Logger, callbacks Callbacks) *Manage
 	if logger == nil {
 		logger = slog.Default()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{
+		ctx: ctx, cancel: cancel, drained: make(chan struct{}),
 		db: db, logger: logger, call: callbacks, sessions: make(map[string]*session), statuses: make(map[string]Status),
 		upgrade: websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }},
 		queues:  make(map[string][]socialEvent), pending: make(map[string]*handshakeWindow),
@@ -142,18 +146,17 @@ func (m *Manager) enqueueSocial(s *session, work func()) {
 	}
 	m.queues[id] = append(queue, socialEvent{s, work})
 	if !running {
-		m.workers.Add(1)
 		go m.runSocial(id)
 	}
 	m.mu.Unlock()
 }
 func (m *Manager) runSocial(id string) {
-	defer m.workers.Done()
 	for {
 		m.mu.Lock()
 		queue := m.queues[id]
 		if m.closed || len(queue) == 0 {
 			delete(m.queues, id)
+			m.signalDrainedLocked()
 			m.mu.Unlock()
 			return
 		}
@@ -254,13 +257,12 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.connections[conn] = struct{}{}
-	m.workers.Add(1)
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		delete(m.connections, conn)
+		m.signalDrainedLocked()
 		m.mu.Unlock()
-		m.workers.Done()
 	}()
 	m.serve(conn, r.RemoteAddr, release)
 }
@@ -337,6 +339,8 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string, release func(bo
 		defer ticker.Stop()
 		for {
 			select {
+			case <-m.ctx.Done():
+				return
 			case <-stop:
 				return
 			case <-ticker.C:
@@ -489,14 +493,14 @@ func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 			RequireBinding bool   `json:"requireBinding"`
 			KickMessage    string `json:"kickMessage"`
 		}
-		server, err := m.db.Get(context.Background(), "servers", s.serverID)
+		server, err := m.db.Get(m.ctx, "servers", s.serverID)
 		if err != nil || !server.Enabled || json.Unmarshal([]byte(server.Detail), &config) != nil {
 			s.reply(header, map[string]any{"kick": true, "kick_message": "服务器绑定配置暂时不可用，请稍后重试。"})
 			return
 		}
 		if db, ok := m.db.(accessReader); ok {
 			var a model.Access
-			err := db.State(context.Background(), "access", s.serverID, "policy", &a)
+			err := db.State(m.ctx, "access", s.serverID, "policy", &a)
 			reason := a.Denied(packet.Player.PlayerUUID, packet.Player.PlayerName, time.Now())
 			if err != nil {
 				reason = "访问控制暂时不可用，请稍后重试。"
@@ -515,7 +519,7 @@ func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 				result.KickMessage = "绑定校验暂时不可用，请稍后重试。"
 			}
 		} else if config.RequireBinding {
-			bound, err := m.db.IsPlayerBoundForServer(context.Background(), s.serverID, packet.Player.PlayerUUID)
+			bound, err := m.db.IsPlayerBoundForServer(m.ctx, s.serverID, packet.Player.PlayerUUID)
 			if err != nil || !bound {
 				result.Kick = true
 				result.KickMessage = config.KickMessage
@@ -568,7 +572,7 @@ func (m *Manager) replyBinding(s *session, header PacketHeader, name string) {
 	case ExecGetBindInfo:
 		var names []string
 		if bound {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
 			defer cancel()
 			var err error
 			names, err = m.db.BoundPlayerNames(ctx, s.serverID, binding.PlatformType, binding.AccountID)
@@ -665,26 +669,38 @@ func (m *Manager) Close() {
 	m.closeOnce.Do(func() { m.shutdown(2 * time.Second) })
 }
 
+// Each connection and per-server queue owns one worker. Once closed, no new
+// workers can start. The final worker signals shutdown without a waiter goroutine.
+func (m *Manager) signalDrainedLocked() {
+	if m.closed && len(m.connections) == 0 && len(m.queues) == 0 {
+		close(m.drained)
+	}
+}
+
 func (m *Manager) shutdown(timeout time.Duration) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	m.closed = true
+	m.signalDrainedLocked()
 	connections := make([]*websocket.Conn, 0, len(m.connections))
 	for conn := range m.connections {
 		connections = append(connections, conn)
 	}
 	m.mu.Unlock()
+	m.cancel()
 	for _, conn := range connections {
 		_ = conn.Close()
 	}
-	done := make(chan struct{})
-	go func() {
-		m.workers.Wait()
-		close(done)
-	}()
 	select {
-	case <-done:
+	case <-m.drained:
 	case <-time.After(timeout):
-		m.logger.Warn("Bridge 关闭等待超时，仍有回调未退出")
+		m.mu.RLock()
+		active, queues := len(m.connections), len(m.queues)
+		m.mu.RUnlock()
+		m.logger.Warn("Bridge 关闭等待超时，仍有回调未退出", "connections", active, "social_workers", queues)
 	}
 }
 
@@ -809,13 +825,25 @@ func (m *Manager) DisconnectServer(serverID string) {
 	m.closeWith(s, "服务器配置或令牌已变更，请重新连接")
 }
 
+// Discard a stale read if a local server write completed during the query.
+// Both reads share a deadline. Repeated concurrent changes fail closed.
+func (m *Manager) authorizationRecord(id string) (model.Record, uint64, error) {
+	ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
+	defer cancel()
+	for range 2 {
+		revision := m.serverRevision()
+		record, err := m.db.Get(ctx, "servers", id)
+		if err != nil || revision == m.serverRevision() {
+			return record, revision, err
+		}
+	}
+	return model.Record{}, 0, errors.New("server configuration changed during authorization")
+}
+
 // Recheck persisted authorization so an in-flight handshake cannot restore a
 // session revoked by a concurrent configuration update or deletion.
 func (m *Manager) authorized(s *session) bool {
-	revision := m.serverRevision()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	record, err := m.db.Get(ctx, "servers", s.serverID)
+	record, revision, err := m.authorizationRecord(s.serverID)
 	if err != nil || !record.Enabled || !tokensEqual(ServerToken(record), s.token) || m.session(s.serverID) != s {
 		return false
 	}
@@ -840,10 +868,11 @@ func (s *session) rememberAuthorization(revision uint64) {
 	s.verified.Store(&authorization{revision})
 }
 
-// The ticker refreshes authorization independently of chat traffic. Recheck
-// synchronously only after local writes, expiry or without invalidation support.
+// A single Core process owns the database. Local writes invalidate immediately.
+// External changes (including unsupported multi-instance writes) wait up to
+// one 5s poll interval before revalidation, plus the query time (up to 3s).
 func (m *Manager) canSend(s *session) bool {
-	if s.suspended.Load() {
+	if s.suspended.Load() || m.ctx.Err() != nil {
 		return false
 	}
 	cached := s.verified.Load()
@@ -861,10 +890,10 @@ func (m *Manager) canSend(s *session) bool {
 func (m *Manager) sessionAuthorized(s *session) bool {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	revision := m.serverRevision()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	record, err := m.db.Get(ctx, "servers", s.serverID)
+	record, revision, err := m.authorizationRecord(s.serverID)
+	if m.ctx.Err() != nil {
+		return false
+	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			m.closeWith(s, "服务器授权已失效或暂时不可用")
@@ -895,6 +924,9 @@ func (m *Manager) sessionAuthorized(s *session) bool {
 func (m *Manager) session(serverID string) *session {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.closed {
+		return nil
+	}
 	return m.sessions[serverID]
 }
 

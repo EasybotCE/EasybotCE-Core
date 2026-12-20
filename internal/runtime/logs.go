@@ -36,6 +36,17 @@ func (l *Logs) New(module string) *slog.Logger {
 	return slog.New(&moduleHandler{logs: l, module: module, output: l.output.With("module", module)})
 }
 
+// PluginLogSource is shared by the plugin logger and the management API.
+// An empty server ID identifies installation events.
+func PluginLogSource(pluginID, serverID string) string {
+	return "plugin/" + pluginID + "/" + serverID
+}
+
+func PluginLogOwner(source, pluginID string) (string, bool) {
+	serverID, ok := strings.CutPrefix(source, PluginLogSource(pluginID, ""))
+	return serverID, ok && !strings.Contains(serverID, "/")
+}
+
 func (l *Logs) Recent(limit int) []LogEntry { return l.buffer.Recent(limit) }
 func (l *Logs) SetSink(sink func(LogEntry)) { l.buffer.SetSink(sink) }
 

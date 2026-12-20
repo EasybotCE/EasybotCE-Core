@@ -510,22 +510,40 @@ func (s *server) reloadServerPlugin(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"pluginId": id, "serverId": serverID, "status": "reloaded"})
 }
+
+type pluginLogEntry struct {
+	runtime.LogEntry
+	Scope    string `json:"scope"`
+	ServerID string `json:"serverId,omitempty"`
+}
+
 func (s *server) pluginLogs(w http.ResponseWriter, r *http.Request) {
-	if s.logs == nil {
-		writeJSON(w, http.StatusOK, []any{})
+	q := r.URL.Query()
+	scope, serverID := q.Get("scope"), q.Get("serverId")
+	if (scope != "" && scope != "install" && scope != "server") || (scope == "install" && serverID != "") {
+		http.Error(w, "invalid plugin log scope", http.StatusBadRequest)
 		return
 	}
-	id := r.PathValue("pluginId")
-	out := []runtime.LogEntry{}
-	serverID := r.URL.Query().Get("serverId")
-	for _, entry := range s.logs.Recent(500) {
-		source := strings.TrimPrefix(entry.Source, "plugin/"+id+"/")
-		if source != entry.Source && (serverID == "" || source == serverID) {
-			out = append(out, entry)
+	out := []pluginLogEntry{}
+	if s.logs != nil {
+		id := r.PathValue("pluginId")
+		for _, entry := range s.logs.Recent(500) {
+			owner, ok := runtime.PluginLogOwner(entry.Source, id)
+			if !ok || (serverID != "" && owner != serverID) {
+				continue
+			}
+			kind := "server"
+			if owner == "" {
+				kind = "install"
+			}
+			if scope == "" || scope == kind {
+				out = append(out, pluginLogEntry{LogEntry: entry, Scope: kind, ServerID: owner})
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
 func (s *server) pluginEvents(w http.ResponseWriter, r *http.Request) {
 	manager, ok := s.plugins.(interface{ Events() *plugin.EventBus })
 	if !ok {
