@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -201,7 +202,7 @@ func LoadFile(path string) (Settings, bool, error) {
 		if selected {
 			value.Database.Confirmed = true
 		}
-		encoded, marshalErr := json.MarshalIndent(value, "", "  ")
+		encoded, marshalErr := marshalConfig(data, value)
 		if marshalErr != nil {
 			return Settings{}, created, marshalErr
 		}
@@ -417,6 +418,105 @@ func normalizeAddress(address, name string) (string, error) {
 		return "", fmt.Errorf("%s address must be host:port: %w", name, err)
 	}
 	return address, nil
+}
+
+// managedConfigSchema mirrors fileConfig's JSON shape. Write-back needs it to
+// tell a managed field that this version omitted (such as create:false) apart
+// from an unknown key that must be preserved.
+var managedConfigSchema = configSchema(reflect.TypeOf(fileConfig{}))
+
+func configSchema(t reflect.Type) map[string]any {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	schema := map[string]any{}
+	if t.Kind() != reflect.Struct {
+		return schema
+	}
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		name := strings.Split(field.Tag.Get("json"), ",")[0]
+		if name == "" || name == "-" {
+			continue
+		}
+		fieldType := field.Type
+		for fieldType.Kind() == reflect.Pointer {
+			fieldType = fieldType.Elem()
+		}
+		if fieldType.Kind() == reflect.Struct {
+			schema[name] = configSchema(fieldType)
+		} else {
+			schema[name] = nil
+		}
+	}
+	return schema
+}
+
+// marshalConfig renders the managed fields while keeping keys this version
+// does not know. Creating the file, selecting a legacy database or clearing
+// database.create must not silently drop user additions or settings written by
+// a newer build.
+func marshalConfig(original []byte, value fileConfig) ([]byte, error) {
+	managed, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var known map[string]json.RawMessage
+	if err := json.Unmarshal(managed, &known); err != nil {
+		return nil, err
+	}
+	merged := known
+	if trimmed := bytes.TrimSpace(original); len(trimmed) > 0 {
+		var existing map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &existing); err != nil {
+			return nil, err
+		}
+		merged = mergeConfigObject(existing, known, managedConfigSchema)
+	}
+	return json.MarshalIndent(merged, "", "  ")
+}
+
+// mergeConfigObject keeps unknown keys from base and overlays the managed
+// values from update. Nested objects are merged so a future database or server
+// field survives too.
+func mergeConfigObject(base, update map[string]json.RawMessage, schema map[string]any) map[string]json.RawMessage {
+	merged := make(map[string]json.RawMessage, len(base)+len(update))
+	for key, raw := range base {
+		nested, managed := schema[key]
+		updateRaw, present := update[key]
+		if present {
+			if managed && nested != nil && isJSONObject(raw) && isJSONObject(updateRaw) {
+				var baseObject, updateObject map[string]json.RawMessage
+				if json.Unmarshal(raw, &baseObject) == nil && json.Unmarshal(updateRaw, &updateObject) == nil {
+					if child, ok := nested.(map[string]any); ok {
+						if encoded, err := json.Marshal(mergeConfigObject(baseObject, updateObject, child)); err == nil {
+							merged[key] = encoded
+							continue
+						}
+					}
+				}
+			}
+			merged[key] = updateRaw
+			continue
+		}
+		if managed {
+			// This version omitted the managed field (omitempty), so drop the
+			// stale value instead of resurrecting it.
+			continue
+		}
+		merged[key] = raw
+	}
+	for key, raw := range update {
+		if _, ok := merged[key]; !ok {
+			merged[key] = raw
+		}
+	}
+	return merged
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
 func writeConfig(path string, data []byte) error {

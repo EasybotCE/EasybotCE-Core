@@ -2,6 +2,7 @@ package config
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -368,5 +369,54 @@ func TestCreateOnlyKeepConfirmedGuardAfterAutoClear(t *testing.T) {
 	}
 	if _, _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "database.create=true") {
 		t.Fatalf("lost database was not rejected: %v", err)
+	}
+}
+
+func TestConfigWriteBackPreservesUnknownFields(t *testing.T) {
+	t.Setenv("EASYBOT_SQLITE_PATH", "")
+	t.Setenv("EASYBOT_DATABASE", "")
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	target := filepath.Join(base, "data", "core.db")
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyFixture(t, target)
+	config := `{"auth":{"password":"preset"},"database":{"sqlitePath":"data/core.db","confirmed":true,"create":true,"futureSwitch":"keep"},"server":{"address":"127.0.0.1:5001","allowedHosts":"*","extra":{"label":"keep"}},"customTop":{"count":3}}`
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, generated, err := LoadFile(path); err != nil || generated {
+		t.Fatalf("generated=%v err=%v", generated, err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(content, &doc); err != nil {
+		t.Fatalf("config is not valid JSON: %v\n%s", err, content)
+	}
+	database, _ := doc["database"].(map[string]any)
+	if database == nil || database["confirmed"] != true {
+		t.Fatalf("managed database fields missing: %s", content)
+	}
+	if _, exists := database["create"]; exists {
+		t.Fatalf("create was not cleared: %s", content)
+	}
+	if database["futureSwitch"] != "keep" {
+		t.Fatalf("unknown database field lost: %s", content)
+	}
+	server, _ := doc["server"].(map[string]any)
+	if server == nil || server["address"] != "127.0.0.1:5001" {
+		t.Fatalf("managed server field wrong: %s", content)
+	}
+	extra, _ := server["extra"].(map[string]any)
+	if extra == nil || extra["label"] != "keep" {
+		t.Fatalf("unknown server field lost: %s", content)
+	}
+	custom, _ := doc["customTop"].(map[string]any)
+	if custom == nil || custom["count"] != float64(3) {
+		t.Fatalf("unknown top-level field lost: %s", content)
 	}
 }
