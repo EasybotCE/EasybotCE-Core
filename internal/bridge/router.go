@@ -41,9 +41,9 @@ const (
 	defaultSocial     = "[{group}] {sender}: {content}"
 	echoWindow        = 5 * time.Second
 	maxSeenEvents     = 10000
-	// routeCacheTTL covers changes that do not bump the store revision (sync
-	// rules, group links) and keeps a burst of chat lines from re-reading every
-	// rule and server for each message.
+	// routeCacheTTL keeps a burst of chat lines from re-reading every rule and
+	// server for each message, and bounds staleness for direct database changes
+	// made by other processes (local Store writes invalidate immediately).
 	routeCacheTTL = 2 * time.Second
 )
 
