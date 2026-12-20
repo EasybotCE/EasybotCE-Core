@@ -41,6 +41,10 @@ const (
 	defaultSocial     = "[{group}] {sender}: {content}"
 	echoWindow        = 5 * time.Second
 	maxSeenEvents     = 10000
+	// routeCacheTTL covers changes that do not bump the store revision (sync
+	// rules, group links) and keeps a burst of chat lines from re-reading every
+	// rule and server for each message.
+	routeCacheTTL = 2 * time.Second
 )
 
 // Router moves chat between connected Minecraft servers and OneBot 11 groups.
@@ -55,6 +59,9 @@ type Router struct {
 	recent  map[string]time.Time
 	seen    map[string]time.Time
 	results map[string][]Delivery
+	cache   []Route
+	expires time.Time
+	rev     uint64
 }
 
 func NewRouter(db Repository, bridgeManager *Manager, social SocialSender, logger *slog.Logger) *Router {
@@ -258,6 +265,14 @@ func segmentText(segments []adaptertypes.Segment, fallback string) string {
 // routes loads enabled sync rules. Configuration errors are skipped instead of
 // guessing a target.
 func (r *Router) routes() []Route {
+	revision := r.configRevision()
+	r.mu.Lock()
+	if r.cache != nil && time.Now().Before(r.expires) && revision == r.rev {
+		cached := r.cache
+		r.mu.Unlock()
+		return cached
+	}
+	r.mu.Unlock()
 	records, err := r.db.List(r.bridge.ctx, "sync-rules")
 	if err != nil {
 		if r.bridge.ctx.Err() != nil {
@@ -296,7 +311,19 @@ func (r *Router) routes() []Route {
 		}
 		routes = append(routes, route)
 	}
+	r.mu.Lock()
+	r.cache, r.expires, r.rev = routes, time.Now().Add(routeCacheTTL), revision
+	r.mu.Unlock()
 	return routes
+}
+
+type configRevisionSource interface{ ConfigRevision() uint64 }
+
+func (r *Router) configRevision() uint64 {
+	if source, ok := r.db.(configRevisionSource); ok {
+		return source.ConfigRevision()
+	}
+	return 0
 }
 
 func (route Route) excludes(content string) bool {

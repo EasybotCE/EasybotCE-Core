@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -54,6 +55,9 @@ type Settings struct {
 	BridgeAddress, Password                                                    string
 	BridgeCertificate, BridgePrivateKey                                        string
 	LogLevel                                                                   slog.Level
+	// Create reports that the configured SQLite file is missing and
+	// database.create=true allows Core to initialize it on this launch.
+	Create bool
 }
 
 func defaults() fileConfig {
@@ -135,12 +139,22 @@ func LoadFile(path string) (Settings, bool, error) {
 		return filepath.Join(base, name)
 	}
 	fileSQLite := value.Database.URL == "" && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == ""
+	clearedCreate := false
 	if fileSQLite && (value.Database.Confirmed || value.Database.Create) {
 		target := resolve(value.Database.SQLitePath)
 		if strings.TrimSpace(value.Database.SQLitePath) == "" {
 			return Settings{}, false, fmt.Errorf("%s: database.sqlitePath 不能为空", path)
 		}
-		if err := checkSQLiteFile(target); err != nil && !(value.Database.Create && os.IsNotExist(err)) {
+		if value.Database.Create {
+			// Once the file exists the explicit creation switch has done its job.
+			// Clearing it keeps a later accidental loss from silently creating an
+			// empty database.
+			if info, statErr := os.Stat(target); statErr == nil && info.Mode().IsRegular() {
+				value.Database.Create = false
+				clearedCreate = true
+			}
+		}
+		if err := checkSQLiteTarget(target, value.Database.Create); err != nil {
 			candidates, _ := defaultSQLiteCandidates(base)
 			hint := ""
 			if os.IsNotExist(err) {
@@ -176,7 +190,7 @@ func LoadFile(path string) (Settings, bool, error) {
 		}
 		generatedPassword = true
 	}
-	if selected || generatedPassword {
+	if selected || generatedPassword || clearedCreate {
 		// Generating a password precedes database creation on a fresh install.
 		if selected {
 			value.Database.Confirmed = true
@@ -234,7 +248,7 @@ func LoadFile(path string) (Settings, bool, error) {
 		Certificate: certificate, PrivateKey: privateKey,
 		BridgeCertificate: bridgeCertificate, BridgePrivateKey: bridgePrivateKey,
 		Database: database, SQLitePath: sqlitePath, AllowedHosts: value.Server.AllowedHosts,
-		Password: value.Auth.Password, LogLevel: level,
+		Password: value.Auth.Password, LogLevel: level, Create: fileSQLite && value.Database.Create,
 	}, created || generatedPassword, nil
 }
 
@@ -251,6 +265,70 @@ func checkSQLiteFile(path string) error {
 		return err
 	}
 	return file.Close()
+}
+
+// checkSQLiteTarget validates a SQLite target before the store opens it. When
+// create is allowed the missing file is acceptable if its parent directory can
+// be written, and an existing non-empty file must already be a SQLite database
+// so a typo cannot silently reuse an unrelated file.
+func checkSQLiteTarget(path string, create bool) error {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		if !create {
+			return err
+		}
+		return writableDirectory(filepath.Dir(path))
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("需要普通文件")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if !create || info.Size() == 0 {
+		return nil
+	}
+	header := make([]byte, 16)
+	if _, err := io.ReadFull(file, header); err != nil {
+		return fmt.Errorf("读取 SQLite 文件头失败: %w", err)
+	}
+	if string(header) != "SQLite format 3\x00" {
+		return fmt.Errorf("已存在的文件不是 SQLite 数据库")
+	}
+	return nil
+}
+
+// writableDirectory checks the nearest existing ancestor so a missing parent
+// directory is accepted only when Core can create it later.
+func writableDirectory(path string) error {
+	dir := path
+	for {
+		if info, err := os.Stat(dir); err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%q 不是目录", dir)
+			}
+			probe, err := os.CreateTemp(dir, ".easybot-write-check-*")
+			if err != nil {
+				return fmt.Errorf("目录 %q 不可写: %w", dir, err)
+			}
+			name := probe.Name()
+			_ = probe.Close()
+			_ = os.Remove(name)
+			return nil
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return fmt.Errorf("无法定位可写目录: %q", path)
+		}
+		dir = parent
+	}
 }
 
 func defaultSQLiteCandidates(base string) ([]string, error) {

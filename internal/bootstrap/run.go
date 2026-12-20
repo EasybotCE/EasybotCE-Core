@@ -50,6 +50,9 @@ func Run() (code int) {
 	} else {
 		configLogger.Info("已加载守护进程配置", "path", settings.Path)
 	}
+	if settings.Create {
+		configLogger.Warn("database.create=true 且 SQLite 文件不存在，本次启动将创建空数据库；确认数据无误后请把 create 改为 false", "path", settings.SQLitePath)
+	}
 	for name, value := range map[string]string{
 		"EASYBOT_ADDR":          settings.Address,
 		"EASYBOT_SQLITE_PATH":   settings.SQLitePath,

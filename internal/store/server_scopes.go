@@ -148,7 +148,11 @@ func (s *Store) SetServerSocialGroup(ctx context.Context, serverID string, g mod
 		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM server_social_groups WHERE server_id=? AND adapter_id=? AND peer_type=? AND peer_id=?`), serverID, g.AdapterID, g.PeerType, g.PeerID); err != nil {
 			return err
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		s.configRevision.Add(1)
+		return nil
 	}
 	if g.AllowedCommands == nil {
 		g.AllowedCommands = []string{}
@@ -178,7 +182,11 @@ func (s *Store) SetServerSocialGroup(ctx context.Context, serverID string, g mod
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.configRevision.Add(1)
+	return nil
 }
 
 // ServerConversationPolicy distinguishes an unassociated discovery row from a

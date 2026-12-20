@@ -235,10 +235,18 @@ func (s *Store) ResolveLegacyCommand(ctx context.Context, id, serverID string, d
 // The periodic check also covers changes made by other database clients.
 func (s *Store) ServerRevision() uint64 { return s.serverRevision.Load() }
 
+// ConfigRevision invalidates derived routing state after any local record or
+// server/group link change. It is separate from ServerRevision because Bridge
+// authorization only depends on server records.
+func (s *Store) ConfigRevision() uint64 { return s.configRevision.Load() }
+
 func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 	saved, err := s.saveRecord(ctx, s.db, item)
-	if err == nil && item.Kind == "servers" && item.ID != "" {
-		s.serverRevision.Add(1)
+	if err == nil {
+		s.configRevision.Add(1)
+		if item.Kind == "servers" && item.ID != "" {
+			s.serverRevision.Add(1)
+		}
 	}
 	return saved, err
 }
@@ -325,6 +333,7 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		s.configRevision.Add(1)
 		if kind == "servers" {
 			s.serverRevision.Add(1)
 		}
@@ -335,10 +344,14 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 		return err
 	}
 	count, err := result.RowsAffected()
-	if err == nil && count == 0 {
+	if err != nil {
+		return err
+	}
+	if count == 0 {
 		return sql.ErrNoRows
 	}
-	return err
+	s.configRevision.Add(1)
+	return nil
 }
 
 func (s *Store) Count(ctx context.Context, kind string) (int, error) {
