@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -102,9 +103,25 @@ func mysqlDSN(raw string) (string, error) {
 	config.DBName = strings.TrimPrefix(parsed.Path, "/")
 	config.ParseTime = true
 	config.Params = map[string]string{"charset": "utf8mb4"}
-	for key, values := range parsed.Query() {
-		if len(values) > 0 {
-			config.Params[key] = values[len(values)-1]
+	params, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return "", errors.New("invalid MySQL URL parameters")
+	}
+	for key, values := range params {
+		if len(values) != 1 {
+			return "", fmt.Errorf("duplicate MySQL parameter %q", key)
+		}
+		switch strings.ToLower(key) {
+		case "parsetime":
+			if !strings.EqualFold(values[0], "true") {
+				return "", errors.New("MySQL requires parseTime=true")
+			}
+		case "charset":
+			if !strings.EqualFold(values[0], "utf8mb4") {
+				return "", errors.New("MySQL requires charset=utf8mb4")
+			}
+		default:
+			config.Params[key] = values[0]
 		}
 	}
 	return config.FormatDSN(), nil
@@ -112,7 +129,7 @@ func mysqlDSN(raw string) (string, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 20
+const SchemaVersion = 21
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -294,8 +311,17 @@ func (s *Store) migrate(ctx context.Context) error {
 					if _, err := s.db.ExecContext(ctx, `DROP TABLE player_bindings_v6`); err != nil {
 						return err
 					}
-				} else if _, err := s.db.ExecContext(ctx, `ALTER TABLE player_bindings_v6 RENAME TO player_bindings`); err != nil {
-					return err
+				} else {
+					var count int
+					if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM player_bindings_v6").Scan(&count); err != nil {
+						return err
+					}
+					if count == 0 {
+						return errors.New("empty player_bindings_v6 without source table: verify the database backup before migration")
+					}
+					if _, err := s.db.ExecContext(ctx, `ALTER TABLE player_bindings_v6 RENAME TO player_bindings`); err != nil {
+						return err
+					}
 				}
 			}
 			hasServerID, err = s.tableColumn(ctx, "player_bindings", "server_id")
@@ -305,7 +331,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			if !hasServerID {
 				for _, statement := range []string{
 					`CREATE TABLE player_bindings_v6 (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(player_uuid, platform_type))`,
-					`INSERT INTO player_bindings_v6(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings`,
+					`INSERT INTO player_bindings_v6(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) SELECT id,player_uuid,'',platform_type,account_id,display_name,bound_at FROM player_bindings`,
 					`DROP TABLE player_bindings`,
 					`ALTER TABLE player_bindings_v6 RENAME TO player_bindings`,
 				} {
@@ -315,7 +341,7 @@ func (s *Store) migrate(ctx context.Context) error {
 				}
 			}
 		}
-		if exists, err := s.indexExists(ctx, "idx_binding_player"); err != nil {
+		if exists, err := s.indexExists(ctx, "player_bindings", "idx_binding_player"); err != nil {
 			return err
 		} else if !exists {
 			if _, err := s.db.ExecContext(ctx, `CREATE INDEX idx_binding_player ON player_bindings(player_uuid)`); err != nil {
@@ -517,6 +543,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		version = 18
 	}
+	upgradeAccountKey := version >= 19 && version < 21
 	if version < 19 {
 		if err := s.migrateBindingAccountMultiplicity(ctx); err != nil {
 			return err
@@ -528,30 +555,63 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if version < 20 {
 		for _, index := range []struct{ name, table, columns string }{
-			{"idx_records_kind_server", "records", "kind,server_id,enabled"},
-			{"idx_social_group_peer", "social_groups", "adapter_id,peer_type,peer_id"},
 			{"idx_server_social_peer", "server_social_groups", "adapter_id,peer_type,peer_id,enabled"},
 			{"idx_binding_challenge_player", "binding_challenges", "player_uuid,server_id,consumed_at"},
 			{"idx_binding_audit_server_time", "binding_audit", "server_id,occurred_at"},
 			{"idx_workspace_audit_owner_time", "workspace_audit", "owner_id,occurred_at"},
 		} {
-			exists, err := s.indexExists(ctx, index.name)
-			if err != nil {
-				return err
-			}
-			if exists {
-				continue
-			}
-			if _, err := s.db.ExecContext(ctx, "CREATE INDEX "+index.name+" ON "+index.table+"("+index.columns+")"); err != nil {
+			if err := s.ensureIndex(ctx, index.table, index.name, index.columns); err != nil {
 				return err
 			}
 		}
-		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 20, time.Now().UTC()); err != nil {
+		if err := s.markMigration(ctx, 20); err != nil {
+			return err
+		}
+	}
+	if version < 21 {
+		// A database already marked v19 or v20 may still have the v5 two-column key.
+		if upgradeAccountKey {
+			if err := s.migrateBindingAccountMultiplicity(ctx); err != nil {
+				return err
+			}
+		}
+		if err := s.ensureIndex(ctx, "records", "idx_records_server_updated", "kind,server_id,updated_at"); err != nil {
+			return err
+		}
+		if err := s.markMigration(ctx, 21); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+func (s *Store) markMigration(ctx context.Context, version int) error {
+	_, err := s.db.ExecContext(ctx, s.query("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)"), version, time.Now().UTC())
+	if err != nil {
+		var v int
+		if s.db.QueryRowContext(ctx, s.query("SELECT version FROM schema_migrations WHERE version=?"), version).Scan(&v) == nil {
+			return nil
+		}
+	}
+	return err
+}
+func (s *Store) ensureIndex(ctx context.Context, table, name, columns string) error {
+	prefix := "CREATE INDEX IF NOT EXISTS "
+	if s.dialect == "mysql" {
+		exists, err := s.indexExists(ctx, table, name)
+		if err != nil || exists {
+			return err
+		}
+		prefix = "CREATE INDEX "
+	}
+	_, err := s.db.ExecContext(ctx, prefix+name+" ON "+table+"("+columns+")")
+	if err != nil {
+		if exists, _ := s.indexExists(ctx, table, name); exists {
+			return nil
+		}
+	}
+	return err
+}
+
 func (s *Store) Dialect() string { return s.dialect }
 func (s *Store) Close() error    { return s.db.Close() }
 

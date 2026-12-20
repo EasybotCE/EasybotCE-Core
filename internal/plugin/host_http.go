@@ -37,7 +37,7 @@ func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []by
 		return 0, nil, errors.New("URL credentials are not allowed")
 	}
 	host := strings.ToLower(target.Hostname())
-	if !c.allowedHost(host) {
+	if !defaultHTTPPort(target) || !c.allowedHost(host) {
 		return 0, nil, errors.New("HTTP host is not granted for this server")
 	}
 	timeout := c.Timeout
@@ -81,21 +81,11 @@ func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []by
 			return nil, lastErr
 		},
 	}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
-		CheckRedirect: func(request *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			if request.URL.Scheme != "https" && request.URL.Scheme != "http" {
-				return errors.New("redirect scheme is not allowed")
-			}
-			if !c.allowedHost(strings.ToLower(request.URL.Hostname())) {
-				return errors.New("redirect host is not granted for this server")
-			}
-			return nil
-		},
+		Transport:     transport,
+		Timeout:       timeout,
+		CheckRedirect: c.checkRedirect,
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
 	if err != nil {
@@ -119,6 +109,23 @@ func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []by
 		return 0, nil, errors.New("HTTP response exceeds the body limit")
 	}
 	return response.StatusCode, payload, nil
+}
+
+func defaultHTTPPort(u *url.URL) bool {
+	port := u.Port()
+	return u.User == nil && ((u.Scheme == "http" && (port == "" || port == "80")) || (u.Scheme == "https" && (port == "" || port == "443")))
+}
+func (c SafeHTTPClient) checkRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return errors.New("too many redirects")
+	}
+	if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && request.URL.Scheme != "https" {
+		return errors.New("HTTPS downgrade is not allowed")
+	}
+	if !defaultHTTPPort(request.URL) || !c.allowedHost(request.URL.Hostname()) {
+		return errors.New("redirect destination not granted")
+	}
+	return nil
 }
 
 func (c SafeHTTPClient) allowedHost(host string) bool {

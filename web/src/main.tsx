@@ -40,7 +40,7 @@ import zh from 'antd/locale/zh_CN'
 import en from 'antd/locale/en_US'
 import { useTranslation } from 'react-i18next'
 import icon from '../../assets/icon.svg'
-import { api, go, id, Load, PagePath, PageBoundary, useData, useText, type Server } from './common'
+import { preference, api, go, id, Load, PagePath, PageBoundary, useData, useText, type Server } from './common'
 import Dashboard from './Dashboard'
 import './style.css'
 const Sync = lazy(() => import('./Sync'))
@@ -100,7 +100,7 @@ function Preferences({ mode, setMode }: { mode: string; setMode: (mode: string) 
           selectable: true,
           selectedKeys: [mode],
           onClick: ({ key }) => {
-            localStorage.setItem('mode', key)
+            preference('mode', key)
             setMode(key)
           },
         }}
@@ -117,7 +117,7 @@ function Preferences({ mode, setMode }: { mode: string; setMode: (mode: string) 
           selectable: true,
           selectedKeys: [i18n.language],
           onClick: ({ key }) => {
-            localStorage.setItem('language', key)
+            preference('language', key)
             void i18n.changeLanguage(key)
           },
         }}
@@ -318,7 +318,7 @@ function Shell({ logout }: { logout: () => void }) {
             await api('auth/logout', 'POST')
             logout()
           } catch (e) {
-            void message.error(String(e))
+            void message.error(e instanceof Error ? e.message : String(e))
           }
         }}
         icon={<LogoutOutlined />}
@@ -402,7 +402,7 @@ function Shell({ logout }: { logout: () => void }) {
 
 function Root() {
   const { i18n } = useTranslation()
-  const [mode, setMode] = useState(localStorage.getItem('mode') || 'system')
+  const [mode, setMode] = useState(preference('mode') || 'system')
   const darkSystem = useMedia('(prefers-color-scheme: dark)')
   const dark = mode === 'dark' || (mode === 'system' && darkSystem)
   const [signed, set] = useState<boolean>()

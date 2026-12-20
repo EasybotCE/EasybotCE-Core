@@ -318,3 +318,64 @@ func TestInitialAdminAndSessionLifecycle(t *testing.T) {
 		t.Fatalf("revoked session remained active: ok=%v error=%v", ok, err)
 	}
 }
+
+func TestMySQLReservedOptions(t *testing.T) {
+	const base = "mysql://user:p%40ss@db.test:3306/core?"
+	for _, q := range []string{"parseTime=false", "charset=latin1", "tls=true&tls=false", "parseTime=true&parseTime=false", "timeout=%ZZ"} {
+		if _, err := mysqlDSN(base + q); err == nil {
+			t.Fatal(q)
+		}
+	}
+	dsn, err := mysqlDSN(base + "parseTime=true&time_zone=%27%2B08%3A00%27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil || cfg.Passwd != "p@ss" || !cfg.ParseTime || cfg.Params["time_zone"] != "'+08:00'" {
+		t.Fatal("URL escaping", err)
+	}
+}
+
+func TestBindingMigrationPreservesSchemaObjects(t *testing.T) {
+	for _, version := range []int{18, 19, 20} {
+		db, err := Open(filepath.Join(t.TempDir(), "legacy.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		key := "platform_type,account_id"
+		if version == 18 {
+			key += ",server_id"
+		}
+		if _, err = db.db.Exec(`DROP TABLE player_bindings;
+ CREATE TABLE player_bindings(id TEXT PRIMARY KEY,player_uuid TEXT,server_id TEXT,platform_type TEXT,account_id TEXT,display_name TEXT,bound_at TIMESTAMP,UNIQUE(` + key + `));
+ INSERT INTO player_bindings VALUES('a','p','s','qq','1','Alice',CURRENT_TIMESTAMP);
+ CREATE INDEX retained ON player_bindings(display_name);
+ CREATE TABLE changes(id TEXT);
+ CREATE TRIGGER on_bound AFTER INSERT ON player_bindings BEGIN INSERT INTO changes VALUES(NEW.id); END;
+ DROP INDEX idx_records_server_updated;`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.db.Exec("DELETE FROM schema_migrations WHERE version>?", version); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.migrate(context.Background()); err != nil {
+			t.Fatal(version, err)
+		}
+		if _, err = db.db.Exec("INSERT INTO player_bindings VALUES('b','q','s','qq','1','Bob',CURRENT_TIMESTAMP)"); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err = db.db.QueryRow("SELECT COUNT(*) FROM player_bindings").Scan(&n); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+		if err = db.db.QueryRow("SELECT COUNT(*) FROM changes WHERE id='b'").Scan(&n); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		for table, index := range map[string]string{"player_bindings": "retained", "records": "idx_records_server_updated"} {
+			if ok, err := db.indexExists(context.Background(), table, index); err != nil || !ok {
+				t.Fatal(index, err)
+			}
+		}
+	}
+}

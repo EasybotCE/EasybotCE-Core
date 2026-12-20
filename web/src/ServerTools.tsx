@@ -1,6 +1,6 @@
 import { BindingForm } from './Policy'
 import { Studio, DecisionView, type Decision } from './Studio'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Button, Input, Modal, Select, Switch, Tag } from 'antd'
 import {
   api,
@@ -115,6 +115,7 @@ export function Bindings({ base }: Props) {
   const t = useText(),
     path = base + 'bindings',
     list = useData<Binding[]>(path)
+  const scrollToBinding = useCallback((el: HTMLDivElement | null) => el?.scrollIntoView?.({ block: 'center' }), [])
   const focus = new URLSearchParams(location.hash.split('?')[1]).get('focus')
 
   const [uuid, set] = useState(''),
@@ -173,9 +174,7 @@ export function Bindings({ base }: Props) {
                   <div
                     key={v.id}
                     className={v.id === focus ? 'line highlighted' : 'line'}
-                    ref={(el) => {
-                      if (el && v.id === focus) el.scrollIntoView?.({ block: 'center' })
-                    }}
+                    ref={v.id === focus ? scrollToBinding : undefined}
                   >
                     <div>
                       {v.playerName || v.playerUuid} · {v.platformType} {v.accountId}
@@ -406,7 +405,7 @@ function Simulation({ base, command, close }: Props & { command: Server; close: 
     </Modal>
   )
 }
-function Records({ base, identity = false }: Props & { identity?: boolean }) {
+function Records({ base, identity = false, serverName }: Props & { identity?: boolean; serverName?: string }) {
   const t = useText(),
     path = base + (identity ? 'records/command-identities' : 'commands'),
     rows = useData<Server[]>(path)
@@ -441,6 +440,7 @@ function Records({ base, identity = false }: Props & { identity?: boolean }) {
         </div>
       }
     >
+      {!identity && <UnassignedCommands key={base} base={base} serverName={serverName} refresh={rows.reload} />}
       <Load query={rows}>
         {(list) =>
           list?.length ? (
@@ -560,37 +560,147 @@ function Records({ base, identity = false }: Props & { identity?: boolean }) {
     </Panel>
   )
 }
-export function Commands(props: Props) {
+export function Commands(props: Props & { serverName?: string }) {
   return (
     <>
-      <UnassignedCommands base={props.base} />
       <Records {...props} />
       <Records {...props} identity />
     </>
   )
 }
 
-function UnassignedCommands({ base }: Props) {
+type LegacyCommand = { id: string; name: string; detail: string; reason?: string }
+
+function migrationDraft(raw: string) {
+  try {
+    const data = JSON.parse(raw)
+    if (data && typeof data === 'object' && !Array.isArray(data))
+      return pretty({ match: 'exact', permission: 'admin', perMinute: 30, ...data })
+  } catch {
+    // Keep malformed definitions available for manual repair.
+  }
+  return raw
+}
+
+function UnassignedCommands({
+  base,
+  serverName,
+  refresh,
+}: Props & { serverName?: string; refresh: () => void }) {
   const t = useText()
-  const rows = useData<{ id: string; name: string; detail: string }[]>('commands/unassigned')
+  const serverId = decodeURIComponent(base.split('/')[1])
+  const [offset, page] = useState(0)
+  const rows = useData<LegacyCommand[]>(
+    `commands/unassigned?serverId=${id(serverId)}&limit=21&offset=${offset}`,
+  )
   const { run, busy } = useAction()
-  const serverId = base.split('/')[1]
+  const [selected, select] = useState<LegacyCommand>()
+  const [detail, edit] = useState('')
+  function reload() {
+    if (offset && rows.data?.length === 1) page(offset - 20)
+    else rows.reload()
+    refresh()
+  }
   return (
-    <Load query={rows}>
-      {(items) => items.length ? (
-        <Panel title={t('待迁移的旧全局命令', 'Unassigned legacy commands')}>
-          <p>{t('选择迁入当前服务器。迁入后默认停用，并按当前命令规则校验。', 'Assign a legacy command to this server. It will remain disabled and be validated against current rules.')}</p>
-          {items.map((item) => (
-            <div className="line" key={item.id}>
-              <span>{item.name}</span>
-              <Button disabled={busy} onClick={() => run(
-                () => api(`commands/unassigned/${id(item.id)}/assign`, 'POST', { serverId }),
-                () => rows.reload(),
-              )}>{t('迁入当前服务器', 'Assign to this server')}</Button>
-            </div>
-          ))}
-        </Panel>
-      ) : null}
-    </Load>
+    <>
+      <Load query={rows}>
+        {(items) =>
+          items.length || offset ? (
+            <Panel title={t('待迁移的旧全局命令', 'Unassigned legacy commands')}>
+              {items.slice(0, 20).map((item) => (
+                <div className="line" key={item.id}>
+                  <div>
+                    {item.name}
+                    {item.reason && (
+                      <div>
+                        <small>{item.reason}</small>
+                      </div>
+                    )}
+                  </div>
+                  <div className="row">
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        select(item)
+                        edit(item.reason ? migrationDraft(item.detail) : item.detail)
+                      }}
+                    >
+                      {t('查看并迁入', 'Review and assign')}
+                    </Button>
+                    <Confirm
+                      label={t('放弃迁移', 'Discard')}
+                      disabled={busy}
+                      question={
+                        t(
+                          '从所有服务器的待迁移列表移除这条旧定义？',
+                          'Remove this legacy definition from all migration lists?',
+                        ) +
+                        ' ' +
+                        item.name
+                      }
+                      action={async () => {
+                        await api('commands/unassigned/' + id(item.id), 'DELETE', { confirm: true })
+                        reload()
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+              {offset > 0 && <Button onClick={() => page(offset - 20)}>{t('上一页', 'Previous')}</Button>}
+              {items.length > 20 && <Button onClick={() => page(offset + 20)}>{t('下一页', 'Next')}</Button>}
+            </Panel>
+          ) : null
+        }
+      </Load>
+      {selected && (
+        <Modal
+          open
+          title={selected.name}
+          confirmLoading={busy}
+          onCancel={() => !busy && select(undefined)}
+          okText={t('确认迁入并停用', 'Assign disabled')}
+          onOk={() =>
+            run(
+              async () => {
+                try {
+                  await api('commands/unassigned/' + id(selected.id) + '/assign', 'POST', {
+                    serverId,
+                    detail,
+                  })
+                } finally {
+                  reload()
+                }
+              },
+              () => select(undefined),
+            )
+          }
+        >
+          <p>
+            {t('目标服务器', 'Target server')} · {serverName || serverId} ({serverId})
+          </p>
+          {selected.reason && <p>{selected.reason}</p>}
+          <label>
+            {t('原始配置（可复制）', 'Original configuration')}
+            <Input.TextArea readOnly rows={4} value={selected.detail} onFocus={(e) => e.target.select()} />
+          </label>
+          <Button
+            disabled={busy || !navigator.clipboard}
+            onClick={() => run(() => navigator.clipboard.writeText(selected.detail))}
+          >
+            {t('复制原配置', 'Copy original')}
+          </Button>
+          <p>
+            {t(
+              '请核对匹配方式、权限和频率限制。迁入后需手动启用。',
+              'Check matching, permissions and rate limits. Enable manually after migration.',
+            )}
+          </p>
+          <label>
+            {t('迁入配置', 'Configuration to assign')}
+            <Input.TextArea disabled={busy} rows={10} value={detail} onChange={(e) => edit(e.target.value)} />
+          </label>
+        </Modal>
+      )}
+    </>
   )
 }

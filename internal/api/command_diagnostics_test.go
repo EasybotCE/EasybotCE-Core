@@ -31,6 +31,7 @@ func TestDiagnosticsUseRuntimeContractAndNeverExecute(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := httptest.NewRequest("POST", path, strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
 		if auth {
 			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		}

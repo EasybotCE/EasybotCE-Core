@@ -9,6 +9,7 @@
   },
   "bridge": {
     "address": "0.0.0.0:26991",
+    "maxConnections": 0,
     "tls": {
       "certificate": "",
       "privateKey": ""
@@ -16,7 +17,8 @@
   },
   "database": {
     "url": "",
-    "sqlitePath": "appdata/easybot.db"
+    "sqlitePath": "appdata/easybot.db",
+    "confirmed": false
   },
   "auth": {
     "password": ""

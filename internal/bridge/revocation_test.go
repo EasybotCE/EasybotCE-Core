@@ -132,3 +132,30 @@ func TestTemplatePreservesPlaceholderTextInUserValues(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizationSuspendedDuringStorageFailure(t *testing.T) {
+	db, m, _, _, id, _ := newTestStack(t)
+	repo := &failingRepository{Repository: db}
+	m.db = repo
+	dialPlugin(t, m, testToken)
+	s := m.session(id)
+	repo.fail.Store(true)
+	if err := m.SendToChat(id, "unverified"); !errors.Is(err, ErrServerOffline) || !s.suspended.Load() {
+		t.Fatal("unverified send permitted", err)
+	}
+	repo.fail.Store(false)
+	if !m.sessionAuthorized(s) || s.suspended.Load() {
+		t.Fatal("failed to resume")
+	}
+	repo.fail.Store(true)
+	s.authMu.Lock()
+	s.unavailableSince = time.Now().Add(-2 * authGrace)
+	s.authMu.Unlock()
+	if m.sessionAuthorized(s) {
+		t.Fatal("allowed stale authorization")
+	}
+	m.Close()
+	if m.Online(id) {
+		t.Fatal("socket survived shutdown")
+	}
+}

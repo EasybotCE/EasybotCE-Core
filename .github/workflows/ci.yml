@@ -61,6 +61,13 @@ jobs:
       - name: Test (Unix)
         if: runner.os != 'Windows'
         run: go test -vet=off ./...
+      - name: Chromium 模板内容与进程恢复
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export EASYBOT_CHROMIUM="$(command -v google-chrome)"
+          test -x "$EASYBOT_CHROMIUM"
+          go test -count=1 -run '^TestChromiumRenderIntegration$' ./internal/rendering
       - name: Vet
         run: go vet ./...
       - uses: actions/setup-node@v4

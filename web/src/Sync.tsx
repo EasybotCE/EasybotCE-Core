@@ -60,6 +60,7 @@ export default function Sync({ servers }: { servers: Servers }) {
     [focus, focusNode] = useState(new URLSearchParams(location.hash.split('?')[1]).get('chat') || ''),
     [link, enable] = useState(false),
     { run, busy } = useAction()
+  const recent = rules.data?.find((r) => r.id === draft?.id)?.recent ?? draft?.recent ?? []
   const pan = useRef<number[]>([]),
     drag = useRef(''),
     [wire, draw] = useState<number[]>()
@@ -486,11 +487,11 @@ export default function Sync({ servers }: { servers: Servers }) {
               )}
             </div>
             <h3>{t('最近发送记录', 'Recent dispatches')}</h3>
-            {(rules.data?.find((r) => r.id === draft.id)?.recent || draft.recent)?.map((v) => (
-              <p key={v.at}>
+            {recent.length ? recent.map((v, index) => (
+              <p key={v.at + "-" + index}>
                 {date(v.at)} · {v.direction} · {v.error || t('已发送', 'Sent')}
               </p>
-            )) || <Blank />}
+            )) : <Blank />}
           </div>
         </Drawer>
       )}

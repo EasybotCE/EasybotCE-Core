@@ -26,6 +26,7 @@ func TestWorkspaceThreeServers(t *testing.T) {
 		t.Helper()
 		b, _ := json.Marshal(data)
 		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(string(b)))
+		req.Header.Set("Content-Type", "application/json")
 		if status != 401 {
 			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		}

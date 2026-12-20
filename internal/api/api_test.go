@@ -52,6 +52,8 @@ func TestWriteSecurityRejectsCrossOriginAndSimpleContentTypes(t *testing.T) {
 		want                      int
 	}{
 		{"cross-origin JSON", "http://127.0.0.1:3000", "application/json", http.StatusForbidden},
+		{"missing content type", "", "", 415},
+		{"multipart JSON route", "", "multipart/form-data; boundary=a", 415},
 		{"simple text request", "", "text/plain;charset=UTF-8", http.StatusUnsupportedMediaType},
 	}
 	for _, test := range tests {
@@ -139,6 +141,7 @@ func TestBindingAPIChallengeConfirmAuditAndUnbind(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/servers/"+server.ID+"/bindings/challenges", strings.NewReader(`{"playerUuid":"player-api","groupId":"group-1"}`))
+	request.Header.Set("Content-Type", "application/json")
 	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -151,6 +154,7 @@ func TestBindingAPIChallengeConfirmAuditAndUnbind(t *testing.T) {
 	confirm := func(group string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]string{"code": challenge.Code, "platformType": "onebot11", "accountId": "account-1", "displayName": "Test", "groupId": group})
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/servers/"+server.ID+"/bindings/confirm", strings.NewReader(string(body)))
+		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
@@ -208,6 +212,7 @@ func TestGroupsAreNotManagedAsManualRecords(t *testing.T) {
 	for _, test := range requests {
 		t.Run(test.method+" "+test.path, func(t *testing.T) {
 			request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+			request.Header.Set("Content-Type", "application/json")
 			request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
@@ -390,18 +395,21 @@ func TestPasswordLoginAndSessionAuthorization(t *testing.T) {
 		return NewForListener(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(20, nil), nil, "0.0.0.0:5001", "123456789012", admin.ID)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
+	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	makeHandler().ServeHTTP(response, request)
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong password returned %d", response.Code)
 	}
 	request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"123456789012"}`))
+	request.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
 	makeHandler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("login returned %d: %s", response.Code, response.Body.String())
 	}
 	request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"token":"123456789012"}`))
+	request.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
 	makeHandler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -458,6 +466,7 @@ func TestLoginFailuresResetAfterSuccessfulAuthentication(t *testing.T) {
 	handler := NewForListener(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(20, nil), nil, "0.0.0.0:5001", "correct-password", admin.ID)
 	login := func(password string) int {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"`+password+`"}`))
+		request.Header.Set("Content-Type", "application/json")
 		request.RemoteAddr = "192.0.2.10:4321"
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -581,5 +590,41 @@ func TestDashboardReturnsLiveUptimeMetadata(t *testing.T) {
 	}
 	if _, err := time.Parse(time.RFC3339, payload.StartedAt); err != nil {
 		t.Fatalf("invalid startedAt %q: %v", payload.StartedAt, err)
+	}
+}
+
+func TestWriteOriginAndUpload(t *testing.T) {
+	r := httptest.NewRequest("POST", "https://example.org:443/api/v1/templates/abc/draft", strings.NewReader("data"))
+	r.Header.Set("Origin", "https://example.org")
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=abc")
+	if !validWriteOrigin(r, "") || !validWriteType(r) {
+		t.Fatal("default port or multipart rejected")
+	}
+	r.Host = "127.0.0.1:5001"
+	r.Header.Set("X-Forwarded-Host", "example.org")
+	if validWriteOrigin(r, "") || !validWriteOrigin(r, "https://example.org:443") {
+		t.Fatal("explicit proxy origin required")
+	}
+	r.Header.Set("Origin", "http://example.org")
+	if validWriteOrigin(r, "https://example.org") {
+		t.Fatal("scheme mismatch")
+	}
+}
+
+func TestPluginFailureLogsStayScoped(t *testing.T) {
+	logs := runtime.NewLogs(10, nil)
+	for _, source := range []string{"plugin/demo/", "plugin/demo/a", "plugin/demo/b", "plugin/demo2/a", "plugin"} {
+		logs.New(source).Error("fixture")
+	}
+	s := &server{logs: logs}
+	for scope, want := range map[string]int{"": 3, "a": 1, "missing": 0} {
+		req := httptest.NewRequest("GET", "/api/v1/plugins/demo/logs?serverId="+scope, nil)
+		req.SetPathValue("pluginId", "demo")
+		w := httptest.NewRecorder()
+		s.pluginLogs(w, req)
+		var rows []runtime.LogEntry
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != want {
+			t.Fatal(scope, w.Body.String(), err)
+		}
 	}
 }

@@ -141,3 +141,43 @@ func TestUnknownLegacyDatabaseRequiresSelection(t *testing.T) {
 		t.Fatal("unrecognized configuration silently replaced")
 	}
 }
+
+func TestPackagedPasswordDoesNotChooseDatabase(t *testing.T) {
+	base := t.TempDir()
+	legacy := filepath.Join(base, "keep.db")
+	legacyFixture(t, legacy)
+	if err := os.WriteFile(filepath.Join(base, "appsettings.json"), []byte(`{"database":{"sqlitePath":"keep.db"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(base, "config.json")
+	if err := os.WriteFile(path, []byte(`{"auth":{"password":"preset"},"database":{"sqlitePath":"appdata/easybot.db"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		s, generated, err := LoadFile(path)
+		if err != nil || generated || s.Password != "preset" || s.SQLitePath != legacy {
+			t.Fatalf("load %d: generated=%t path=%q err=%v", i, generated, s.SQLitePath, err)
+		}
+	}
+}
+
+func TestAmbiguousDatabaseSelectionRequiresExplicitChoice(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "appdata"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"easybot.db", "EasybotCE.db"} {
+		legacyFixture(t, filepath.Join(base, "appdata", name))
+	}
+	path := filepath.Join(base, "config.json")
+	if _, _, err := LoadFile(path); err == nil {
+		t.Fatal("ambiguous database chosen")
+	}
+	if err := os.WriteFile(path, []byte(`{"auth":{"password":"preset"},"database":{"confirmed":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := LoadFile(path)
+	if err != nil || s.SQLitePath != filepath.Join(base, "appdata", "easybot.db") {
+		t.Fatal(s.SQLitePath, err)
+	}
+}

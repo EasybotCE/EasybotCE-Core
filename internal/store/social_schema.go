@@ -54,10 +54,12 @@ func (s *Store) tableExists(ctx context.Context, table string) (bool, error) {
 	return count > 0, err
 }
 
-func (s *Store) indexExists(ctx context.Context, index string) (bool, error) {
+func (s *Store) indexExists(ctx context.Context, table, index string) (bool, error) {
 	query := `SELECT COUNT(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname=?`
 	if s.dialect == "mysql" {
-		query = `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND index_name=?`
+		var n int
+		err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?`, table, index).Scan(&n)
+		return n > 0, err
 	}
 	if s.dialect == "sqlite" {
 		query = `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`

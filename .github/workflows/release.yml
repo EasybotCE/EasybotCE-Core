@@ -129,7 +129,7 @@ jobs:
       - name: 构建发布包
         env:
           EASYBOT_SKIP_NPM_CI: '1'
-          GOFLAGS: -ldflags=-X=easybot/internal/bootstrap.version=${{ needs.prepare.outputs.version }} -X=easybot/internal/api.version=${{ needs.prepare.outputs.version }}
+          GOFLAGS: -ldflags=-X=easybot/internal/api.Version=${{ needs.prepare.outputs.version }}
         run: node build.mjs
       - uses: actions/upload-artifact@v4
         with:

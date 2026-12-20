@@ -136,11 +136,6 @@ func (r *UIRegistry) Get(pluginID, pageID string) (Page, error) {
 	if p, ok := r.pages[pageKey(pluginID, "", pageID)]; ok {
 		return p, nil
 	}
-	for _, p := range r.pages {
-		if p.PluginID == pluginID && p.ID == pageID {
-			return p, nil
-		}
-	}
 	return Page{}, errors.New("page not found")
 }
 

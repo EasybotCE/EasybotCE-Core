@@ -240,3 +240,27 @@ func quoteJS(value string) string {
 	data, _ := json.Marshal(value)
 	return string(data)
 }
+
+func TestInvalidConfigIsNotSilentlyReplaced(t *testing.T) {
+	good := json.RawMessage(`{"custom":42}`)
+	if string(mergeConfigSchemaDefaults(nil, good)) != string(good) {
+		t.Fatal("lost binding without schema")
+	}
+	bad := json.RawMessage(`[]`)
+	if string(mergeConfigSchemaDefaults(good, bad)) != string(bad) {
+		t.Fatal("corruption hidden")
+	}
+}
+func TestGojaRejectsOversizedAliasArray(t *testing.T) {
+	root := t.TempDir()
+	entry := writeRuntimePlugin(t, root, `registerCommand("echo","hello",{alias:new Array(17),handler:function(){}});`)
+	runtime := NewGojaRuntime(time.Second, nil)
+	commands := NewCommandRegistry()
+	stop, err := runtime.Start(context.Background(), Manifest{ID: "demo"}, entry, Host{Root: root, ServerID: "s", Permissions: map[string]bool{"command": true}, Commands: commands})
+	if stop != nil {
+		defer stop()
+	}
+	if err == nil || len(commands.ListForServer("s")) != 0 {
+		t.Fatal("oversized aliases accepted")
+	}
+}

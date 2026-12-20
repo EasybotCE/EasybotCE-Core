@@ -157,8 +157,7 @@ func Run() (code int) {
 	hostFactory := func(pluginID, serverID string, _ []string, config json.RawMessage) plugin.Host {
 		configAPI, storageAPI, err := plugin.NewHostData(pluginDataRoot, pluginID, serverID, config)
 		if err != nil {
-			logger.Error("插件数据目录初始化失败", "plugin", pluginID, "server", serverID, "error", err)
-			return plugin.Host{}
+			return plugin.Host{InitError: err}
 		}
 		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin/" + pluginID + "/" + serverID)}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
 	}
@@ -167,6 +166,17 @@ func Run() (code int) {
 		logger.Error("插件管理器初始化失败", "error", err)
 		return 1
 	}
+	pluginManager.SetFailureLogger(func(pluginID, serverID string, err error) {
+		if pluginID == "" {
+			logs.New("plugin").Error("插件安装失败", "error", err)
+			return
+		}
+		if serverID == "" {
+			logs.New("plugin/"+pluginID+"/").Error("插件安装失败", "error", err)
+			return
+		}
+		logs.New("plugin/"+pluginID+"/"+serverID).Error("插件实例运行失败", "error", err)
+	})
 	defer pluginManager.Close()
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
@@ -174,6 +184,7 @@ func Run() (code int) {
 	adapters := onebot11.NewManager(ctx, db, handlers.OnSocialEvent)
 	adapters.SetLogger(logs.New("adapter"))
 	bridges := bridge.NewManager(db, bridgeLogger, handlers.BridgeCallbacks())
+	bridges.SetMaxConnections(settings.BridgeMaxConnections)
 	defer bridges.Close()
 	bridgeInfo := application.NewBridgeListener(bridgeListener.Addr().String(), settings.BridgeCertificate != "")
 	// Render context reads the server name, the triggering account's binding and

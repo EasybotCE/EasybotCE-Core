@@ -36,6 +36,7 @@ func TestServerScopeAPIContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := httptest.NewRequest(method, path, strings.NewReader(string(encoded)))
+		r.Header.Set("Content-Type", "application/json")
 		if auth {
 			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		}
@@ -66,6 +67,52 @@ func TestServerScopeAPIContract(t *testing.T) {
 	base1, base2 := "/api/v1/servers/"+one.ID, "/api/v1/servers/"+two.ID
 
 	invoke("GET", base1, nil, 401, false)
+	t.Run("legacy command migration", func(t *testing.T) {
+		path := "/api/v1/commands/unassigned"
+		legacy, err := db.Save(ctx, model.Record{Kind: "commands", Name: "ping", Detail: `{"keyword":"ping","reply":"pong"}`, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assign := path + "/" + legacy.ID + "/assign"
+		body := map[string]string{"serverId": one.ID}
+		invoke("POST", assign, body, 401, false)
+		invoke("POST", assign, body, 400, true)
+		if !strings.Contains(invoke("GET", path+"?serverId="+one.ID+"&limit=10", nil, 200, true).Body.String(), "reason") {
+			t.Fatal("missing migration reason")
+		}
+		body["detail"] = `{"keyword":"ping","reply":"pong","match":"exact","permission":"admin","perMinute":30}`
+		invoke("POST", assign, map[string]string{"serverId": "missing"}, 404, true)
+		var got model.Record
+		if err = json.Unmarshal(invoke("POST", assign, body, 200, true).Body.Bytes(), &got); err != nil || got.Enabled || got.ServerID != one.ID || got.Detail != body["detail"] || got.ID != legacy.ID {
+			t.Fatal(got, err)
+		}
+		invoke("DELETE", path+"/"+legacy.ID, map[string]bool{"confirm": true}, 404, true)
+		if err = db.Delete(ctx, "commands", legacy.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, discard := range []bool{true, false} {
+			item, err := db.Save(ctx, model.Record{Kind: "commands", Name: "ping", Detail: body["detail"]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if discard {
+				invoke("DELETE", path+"/"+item.ID, map[string]bool{}, 400, true)
+				invoke("DELETE", path+"/"+item.ID, map[string]bool{"confirm": true}, 204, true)
+				log, err := db.History(ctx, "legacy-command", "", item.ID)
+				if err != nil || len(log) != 1 {
+					t.Fatal(log, err)
+				}
+			} else {
+				invoke("POST", path+"/"+item.ID+"/assign", map[string]string{"serverId": one.ID}, 200, true)
+				if err = db.Delete(ctx, "commands", item.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if rows, err := db.ListUnassignedCommands(ctx); err != nil || len(rows) != 0 {
+			t.Fatal(rows, err)
+		}
+	})
 	var views []serverView
 	w := invoke("GET", "/api/v1/servers", nil, 200, true)
 	if err = json.Unmarshal(w.Body.Bytes(), &views); err != nil || len(views) != 2 {
@@ -242,6 +289,7 @@ func TestServerScopeMissingAndLegacyRoutes(t *testing.T) {
 		{"GET", "/api/v1/bindings/settings"}, {"PUT", "/api/v1/bindings/settings"},
 	} {
 		r := httptest.NewRequest(entry.method, entry.path, strings.NewReader(`{}`))
+		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)

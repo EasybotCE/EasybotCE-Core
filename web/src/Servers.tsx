@@ -154,7 +154,7 @@ export function Console({ base, online }: { base: string; online: boolean }) {
       const v = await api<{ output: string }>(base + 'console', 'POST', { command })
       update([...lines.slice(0, -1), { command, output: v.output || t('已收到空回执', 'Empty response') }])
     } catch (e) {
-      update([...lines.slice(0, -1), { command, error: String(e) }])
+      update([...lines.slice(0, -1), { command, error: e instanceof Error ? e.message : String(e) }])
     } finally {
       pending(false)
     }
@@ -379,7 +379,7 @@ function Workspace({ record, servers }: { record: Server; servers: Servers }) {
       )}
       {section === 'bindings' && <Bindings base={base} />}
       {section === 'links' && <Links base={base} />}
-      {section === 'commands' && <Commands base={base} />}
+      {section === 'commands' && <Commands base={base} serverName={record.name} />}
       {(section === 'plugins' || section === 'templates') && (
         <ScopedAssets key={section} server={record} plugins={section === 'plugins'} />
       )}

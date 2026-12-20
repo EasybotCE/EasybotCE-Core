@@ -214,10 +214,10 @@ func decodeHeader(raw []byte) (PacketHeader, error) {
 func clampChatLine(value string) string {
 	var out strings.Builder
 	for _, r := range value {
-		if r == '\r' || r == '\n' || r == '\t' {
+		if r == '\r' || r == '\n' || r == '\t' || r == '\u2028' || r == '\u2029' {
 			r = ' '
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if out.Len()+len(string(r)) > 2000 {

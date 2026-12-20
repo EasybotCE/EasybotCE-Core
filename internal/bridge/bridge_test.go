@@ -84,6 +84,7 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	social := &captureSocial{}
 	manager := NewManager(db, logger, Callbacks{})
+	t.Cleanup(manager.Close)
 	router := NewRouter(db, manager, social, logger)
 	manager.call.OnChat = router.OnMinecraftChat
 	return db, manager, router, social, server.ID, rule.ID
@@ -782,4 +783,84 @@ func TestJavaRunCommandMatchesCallbackOnCurrentConnection(t *testing.T) {
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestOrderedCallbacksAndHandshakeRelease(t *testing.T) {
+	_, m, _, _, id, _ := newTestStack(t)
+	got := make(chan string, 3)
+	gate := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(gate) })
+	defer unblock()
+	m.call.OnChat = func(_ string, p SyncMessagePacket) { <-gate; got <- p.Message }
+	m.call.OnDeath = func(_ string, p SyncDeathMessagePacket) { got <- p.Raw }
+	m.call.OnEnterExit = func(_ string, p SyncEnterExitMessagePacket) { got <- p.Player.PlayerName }
+	conn := dialPlugin(t, m, testToken)
+	if len(m.handshakes) != 0 {
+		t.Fatal("active client occupies handshake")
+	}
+	for _, op := range []string{ExecSyncMessage, ExecSyncDeathMessage, ExecSyncEnterExitMessage} {
+		if err := conn.WriteJSON(map[string]any{"op": OpPacket, "exec_op": op, "message": "first", "raw": "second", "player": map[string]string{"player_name": "third"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-got:
+		t.Fatal("overtook chat")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	for _, want := range []string{"first", "second", "third"} {
+		select {
+		case v := <-got:
+			if v != want {
+				t.Fatal(v)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("event timed out", id)
+		}
+	}
+}
+func TestBridgeQueueBoundAndClamp(t *testing.T) {
+	_, m, _, _, id, _ := newTestStack(t)
+	dialPlugin(t, m, testToken)
+	s := m.session(id)
+	started := make(chan struct{})
+	gate := make(chan struct{})
+	unlock := sync.OnceFunc(func() { close(gate) })
+	defer unlock()
+	m.enqueueSocial(s, func() { close(started); <-gate })
+	<-started
+	for i := 0; i < 65; i++ {
+		m.enqueueSocial(s, func() {})
+	}
+	if status, err := m.Status(id); err != nil || status.DroppedEvents != 1 {
+		t.Fatal(status, err)
+	}
+	unlock()
+	if got := clampChatLine("a\u2028b\u2029c\u202ed\u200b"); got != "a b cd" {
+		t.Fatal(got)
+	}
+	if got := clampChatLine(strings.Repeat("中", 700)); len(got) != 1998 {
+		t.Fatal(len(got))
+	}
+}
+func TestHandshakePerIPLimit(t *testing.T) {
+	m := NewManager(nil, nil, Callbacks{})
+	for i := 0; i < 8; i++ {
+		m.handshakes <- struct{}{}
+		release := m.reserveHandshake("one")
+		if release == nil {
+			t.Fatal(i)
+		}
+		defer release(false)
+	}
+	if m.reserveHandshake("one") != nil {
+		t.Fatal("limit not enforced")
+	}
+	m.handshakes <- struct{}{}
+	release := m.reserveHandshake("two")
+	if release == nil {
+		t.Fatal("unrelated address blocked")
+	}
+	release(true)
 }

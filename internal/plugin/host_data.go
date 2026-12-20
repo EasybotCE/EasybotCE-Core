@@ -21,9 +21,12 @@ func mergeConfigSchemaDefaults(schema, configured json.RawMessage) json.RawMessa
 			Default json.RawMessage `json:"default"`
 		} `json:"properties"`
 	}
-	var values map[string]json.RawMessage
-	if json.Unmarshal(schema, &document) != nil || json.Unmarshal(configured, &values) != nil || values == nil {
-		values = map[string]json.RawMessage{}
+	values := map[string]json.RawMessage{}
+	if len(configured) > 0 && (json.Unmarshal(configured, &values) != nil || values == nil) {
+		return configured
+	}
+	if json.Unmarshal(schema, &document) != nil {
+		return configured
 	}
 	for key, property := range document.Properties {
 		if _, exists := values[key]; !exists && len(property.Default) > 0 && json.Valid(property.Default) {

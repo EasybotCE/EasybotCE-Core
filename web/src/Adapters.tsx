@@ -73,12 +73,13 @@ function Editor({ record, close, saved }: { record?: Server; close: () => void; 
       title={record ? t('编辑账号', 'Edit account') : t('添加账号', 'Add account')}
       onCancel={close}
       confirmLoading={busy}
+      okButtonProps={{ disabled: !name.trim() }}
       onOk={() =>
         run(
           () =>
             api(record ? 'adapter/' + id(record.id) : 'adapter/create', record ? 'PUT' : 'POST', {
               ...(!record && { adapterType: type }),
-              displayName: name,
+              displayName: name.trim(),
               configJson: JSON.stringify(qq ? retainedAdapterConfig(type, config, new Set()) : config),
             }),
           saved,

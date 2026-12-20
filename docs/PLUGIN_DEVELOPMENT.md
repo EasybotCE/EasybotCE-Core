@@ -102,7 +102,7 @@ registerCommand('ping', 'ping', {
   match: 'exact',            // exact 或 regex
   prefix: '/',               // 命令前缀，留空表示匹配整条消息
   permission: 'all',         // all、admin、owner
-  alias: ['pong'],
+  alias: ['pong'], // 最多 16 个别名，单个不超过 64 个 UTF-8 字节
   handler: function (input) {
     return 'pong: ' + input.args.join(' ')
   }
@@ -151,7 +151,7 @@ logger.info(response.status, response.body)
 
 - 即使授予了 `http` 权限，也必须由管理员在绑定中填写主机白名单；空白名单等于全部拒绝。
 - 只允许 `http`/`https`，拒绝带凭据的 URL、私网与回环地址、非公网 DNS 解析结果。
-- 最多 3 次重定向，重定向目标也必须命中白名单。
+- 仅允许默认端口 HTTP 80 和 HTTPS 443。重定向目标也必须命中白名单，禁止 HTTPS 降级到 HTTP，第三次重定向会被拒绝。
 - 响应体上限 2 MiB，请求超时 10 秒。
 
 ## 配置与存储
