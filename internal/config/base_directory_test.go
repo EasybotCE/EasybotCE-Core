@@ -278,3 +278,37 @@ func TestSQLiteCreateOpensCustomPathAndPreservesItOnRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateIsClearedOnceDatabaseExists(t *testing.T) {
+	t.Setenv("EASYBOT_SQLITE_PATH", "")
+	t.Setenv("EASYBOT_DATABASE", "")
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	target := filepath.Join(base, "data", "core.db")
+	config := `{"auth":{"password":"preset"},"database":{"sqlitePath":"data/core.db","confirmed":true,"create":true}}`
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, _, err := LoadFile(path)
+	if err != nil || !settings.Create {
+		t.Fatalf("create=%v err=%v", settings.Create, err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("database created before the store opened it")
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyFixture(t, target)
+	settings, _, err = LoadFile(path)
+	if err != nil || settings.Create {
+		t.Fatalf("create not cleared: create=%v err=%v", settings.Create, err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(content), `"create": true`) {
+		t.Fatalf("config still requests creation: %s err=%v", content, err)
+	}
+	if settings, _, err = LoadFile(path); err != nil || settings.Create {
+		t.Fatalf("reload create=%v err=%v", settings.Create, err)
+	}
+}

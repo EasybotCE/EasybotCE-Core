@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"easybot/internal/model"
+	"easybot/internal/store"
 	"encoding/json"
 	"errors"
 	"sync/atomic"
@@ -242,6 +243,20 @@ func TestSuspendedQueueDropAndShutdownTimeout(t *testing.T) {
 	}
 }
 
+func TestSignalDrainedIsIdempotent(t *testing.T) {
+	m := NewManager(nil, nil, Callbacks{})
+	m.mu.Lock()
+	m.closed = true
+	m.signalDrainedLocked()
+	m.signalDrainedLocked()
+	m.mu.Unlock()
+	select {
+	case <-m.drained:
+	default:
+		t.Fatal("drained was not signalled")
+	}
+}
+
 type blockedSender struct{ started chan struct{} }
 
 func (b blockedSender) Send(ctx context.Context, _, _, _, _ string) (string, error) {
@@ -296,6 +311,44 @@ func TestAuthorizationDiscardsReadRacingWithDisable(t *testing.T) {
 		t.Fatal("accepted stale authorization")
 	}
 	if err := m.SendToChat(id, "after disable"); !errors.Is(err, ErrServerOffline) {
+		t.Fatal(err)
+	}
+}
+
+type bumpingRepository struct {
+	*countingRepository
+	db       *store.Store
+	serverID string
+	left     atomic.Int32
+}
+
+func (r *bumpingRepository) Get(ctx context.Context, kind, id string) (model.Record, error) {
+	record, err := r.countingRepository.Get(ctx, kind, id)
+	if err == nil && kind == "servers" && id == r.serverID && r.left.Add(-1) >= 0 {
+		if current, getErr := r.db.Get(ctx, "servers", r.serverID); getErr == nil {
+			current.Name += "-edited"
+			_, _ = r.db.Save(ctx, current)
+		}
+	}
+	return record, err
+}
+
+// A concurrent configuration edit is retried on the next poll; it must not be
+// mistaken for a storage outage that suspends the session.
+func TestRevisionConflictDoesNotSuspendSession(t *testing.T) {
+	db, m, _, _, id, _ := newTestStack(t)
+	repo := &bumpingRepository{countingRepository: &countingRepository{Repository: db}, db: db, serverID: id}
+	m.db = repo
+	dialPlugin(t, m, testToken)
+	repo.left.Store(2)
+	s := m.session(id)
+	if m.sessionAuthorized(s) {
+		t.Fatal("accepted authorization racing with a configuration write")
+	}
+	if s.suspended.Load() {
+		t.Fatal("revision conflict suspended the session")
+	}
+	if err := m.SendToChat(id, "still connected"); err != nil {
 		t.Fatal(err)
 	}
 }

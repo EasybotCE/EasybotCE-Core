@@ -210,5 +210,9 @@ func (s *Store) SaveRelayWithLink(ctx context.Context, sid, adapter, group strin
 	if err != nil {
 		return item, err
 	}
-	return item, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return item, err
+	}
+	s.configRevision.Add(1)
+	return item, nil
 }

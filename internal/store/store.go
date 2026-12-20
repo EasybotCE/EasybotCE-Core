@@ -21,6 +21,7 @@ type Store struct {
 	db             *sql.DB
 	dialect        string
 	serverRevision atomic.Uint64
+	configRevision atomic.Uint64
 }
 
 func Open(dsn string) (*Store, error) {

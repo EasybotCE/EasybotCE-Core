@@ -44,6 +44,11 @@ type socialEvent struct {
 var (
 	ErrServerOffline = errors.New("minecraft server is not connected")
 	ErrUnknownServer = errors.New("minecraft server not found")
+
+	// errRevisionConflict means a local server write landed while authorization
+	// was being read. It is retried on the next poll instead of being treated as
+	// a storage failure, because batch edits otherwise suspend healthy sessions.
+	errRevisionConflict = errors.New("server configuration changed during authorization")
 )
 
 // Chat, enter/exit and death callbacks run in one bounded FIFO per server.
@@ -100,6 +105,7 @@ type Manager struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	closeOnce      sync.Once
+	drainedOnce    sync.Once
 	handshakes     chan struct{}
 	maxConnections int
 }
@@ -673,7 +679,7 @@ func (m *Manager) Close() {
 // workers can start. The final worker signals shutdown without a waiter goroutine.
 func (m *Manager) signalDrainedLocked() {
 	if m.closed && len(m.connections) == 0 && len(m.queues) == 0 {
-		close(m.drained)
+		m.drainedOnce.Do(func() { close(m.drained) })
 	}
 }
 
@@ -837,7 +843,7 @@ func (m *Manager) authorizationRecord(id string) (model.Record, uint64, error) {
 			return record, revision, err
 		}
 	}
-	return model.Record{}, 0, errors.New("server configuration changed during authorization")
+	return model.Record{}, 0, errRevisionConflict
 }
 
 // Recheck persisted authorization so an in-flight handshake cannot restore a
@@ -897,6 +903,14 @@ func (m *Manager) sessionAuthorized(s *session) bool {
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			m.closeWith(s, "服务器授权已失效或暂时不可用")
+			return false
+		}
+		if errors.Is(err, errRevisionConflict) {
+			// Configuration is being edited. Keep the session but make the next
+			// send or poll revalidate; do not enter the storage-failure grace path.
+			if m.logger != nil {
+				m.logger.Debug("bridge authorization deferred by concurrent configuration change", "server_id", s.serverID)
+			}
 			return false
 		}
 		if m.logger != nil {

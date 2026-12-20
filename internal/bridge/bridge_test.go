@@ -867,3 +867,31 @@ func TestHandshakePerIPLimit(t *testing.T) {
 	}
 	release(true)
 }
+
+func TestRouteCacheInvalidatesAfterConfigurationChange(t *testing.T) {
+	db, _, router, _, serverID, _ := newTestStack(t)
+	ctx := context.Background()
+	if got := len(router.routes()); got != 1 {
+		t.Fatalf("initial routes=%d", got)
+	}
+	rules, err := db.List(ctx, "sync-rules")
+	if err != nil || len(rules) != 1 {
+		t.Fatal(rules, err)
+	}
+	added, err := db.Save(ctx, store.Record{Kind: "sync-rules", Name: "第二条", Detail: rules[0].Detail, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(router.routes()); got != 2 {
+		t.Fatalf("routes after adding a rule=%d", got)
+	}
+	if err := db.Delete(ctx, "sync-rules", added.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(router.routes()); got != 1 {
+		t.Fatalf("routes after deleting a rule=%d", got)
+	}
+	if serverID == "" {
+		t.Fatal("missing server")
+	}
+}

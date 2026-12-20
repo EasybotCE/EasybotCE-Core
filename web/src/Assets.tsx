@@ -374,6 +374,7 @@ function PluginLogs({
   const t = useText()
   const [query, setQuery] = useState(serverId ? '?serverId=' + id(serverId) : '')
   const installation = t('安装日志', 'Installation logs')
+  const unknown = t('未知服务器', 'Unknown server')
   const logs = useData<{ time: string; scope: 'install' | 'server'; serverId?: string; message: string }[]>(
     path + '/logs' + query,
   )
@@ -397,6 +398,16 @@ function PluginLogs({
         )}
         <Button onClick={logs.reload}>{t('刷新', 'Refresh')}</Button>
       </div>
+      {servers && (
+        <p>
+          <small>
+            {t(
+              '「安装日志」与「单服务器」筛选互斥；每 5 秒复核，仅显示最近 500 条。',
+              'Installation and single-server scopes are mutually exclusive; the latest 500 entries are shown.',
+            )}
+          </small>
+        </p>
+      )}
       <Load query={logs}>
         {(rows) =>
           rows.length ? (
@@ -407,7 +418,8 @@ function PluginLogs({
                   <Tag>
                     {v.scope === 'install'
                       ? installation
-                      : servers?.find((s) => s.id === v.serverId)?.name || v.serverId || '—'}
+                      : servers?.find((s) => s.id === v.serverId)?.name ||
+                        (v.serverId ? unknown + ' (' + v.serverId + ')' : '—')}
                   </Tag>
                 )}
                 {v.message}
