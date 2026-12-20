@@ -7,6 +7,8 @@ import (
 	"os"
 )
 
+var version = "0.1.0-dev"
+
 func printBanner(logger *slog.Logger) {
 	// 使用与原版 FigletText 相同的字形，保留 CE 的产品名称。
 	logo := "  _____                         _               _      ____   _____ \n" +
@@ -16,7 +18,7 @@ func printBanner(logger *slog.Logger) {
 		" |_____|  \\__,_| |___/  \\__, | |_.__/   \\___/   \\__|  \\____| |_____|\n" +
 		"                        |___/                                       "
 	fmt.Fprintln(os.Stdout, colorize(logo, "96"))
-	logger.Info("EasybotCE v0.1.0-dev")
+	logger.Info("EasybotCE v" + version)
 }
 
 func printStartup(logger *slog.Logger, address string, tls bool, password string, initialPassword bool) {
