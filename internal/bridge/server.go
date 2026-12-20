@@ -97,6 +97,7 @@ type Manager struct {
 	pending        map[string]*handshakeWindow
 	connections    map[*websocket.Conn]struct{}
 	workers        sync.WaitGroup
+	closeOnce      sync.Once
 	handshakes     chan struct{}
 	maxConnections int
 }
@@ -160,8 +161,15 @@ func (m *Manager) runSocial(id string) {
 		queue[0] = socialEvent{}
 		m.queues[id] = queue[1:]
 		active := m.sessions[id] == event.session
+		if active && event.session.suspended.Load() {
+			status := m.statuses[id]
+			status.DroppedEvents++
+			status.LastError = "Bridge 授权暂停，已丢弃队列事件"
+			m.statuses[id] = status
+			active = false
+		}
 		m.mu.Unlock()
-		if active && !event.session.suspended.Load() {
+		if active {
 			event.run()
 		}
 	}
@@ -654,6 +662,10 @@ func (m *Manager) markError(s *session, message string) {
 
 // Close closes hijacked WebSockets, which http.Server.Shutdown does not close.
 func (m *Manager) Close() {
+	m.closeOnce.Do(func() { m.shutdown(2 * time.Second) })
+}
+
+func (m *Manager) shutdown(timeout time.Duration) {
 	m.mu.Lock()
 	m.closed = true
 	connections := make([]*websocket.Conn, 0, len(m.connections))
@@ -664,7 +676,16 @@ func (m *Manager) Close() {
 	for _, conn := range connections {
 		_ = conn.Close()
 	}
-	m.workers.Wait()
+	done := make(chan struct{})
+	go func() {
+		m.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		m.logger.Warn("Bridge 关闭等待超时，仍有回调未退出")
+	}
 }
 
 func (m *Manager) touch(s *session) bool {
@@ -744,7 +765,7 @@ func (m *Manager) SendToChat(serverID, text string) error {
 
 func (m *Manager) SendToChatSegments(serverID, text string, segments []adaptertypes.Segment) error {
 	s := m.session(serverID)
-	if s == nil || !m.sessionAuthorized(s) {
+	if s == nil || !m.canSend(s) {
 		return ErrServerOffline
 	}
 	return s.writeJSON(SendToChatPacket{
@@ -760,7 +781,7 @@ func (m *Manager) SendToChatSegments(serverID, text string, segments []adapterty
 // from the console.
 func (m *Manager) RunCommand(ctx context.Context, serverID, playerName, command string) ([]byte, error) {
 	s := m.session(serverID)
-	if s == nil || !m.sessionAuthorized(s) {
+	if s == nil || !m.canSend(s) {
 		return nil, ErrServerOffline
 	}
 	return s.call(ctx, RunCommandPacket{
@@ -791,15 +812,56 @@ func (m *Manager) DisconnectServer(serverID string) {
 // Recheck persisted authorization so an in-flight handshake cannot restore a
 // session revoked by a concurrent configuration update or deletion.
 func (m *Manager) authorized(s *session) bool {
+	revision := m.serverRevision()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	record, err := m.db.Get(ctx, "servers", s.serverID)
-	return err == nil && record.Enabled && tokensEqual(ServerToken(record), s.token) && m.session(s.serverID) == s
+	if err != nil || !record.Enabled || !tokensEqual(ServerToken(record), s.token) || m.session(s.serverID) != s {
+		return false
+	}
+	s.rememberAuthorization(revision)
+	return true
+}
+
+type authorization struct {
+	revision uint64
+}
+
+type revisionSource interface{ ServerRevision() uint64 }
+
+func (m *Manager) serverRevision() uint64 {
+	if source, ok := m.db.(revisionSource); ok {
+		return source.ServerRevision()
+	}
+	return 0
+}
+
+func (s *session) rememberAuthorization(revision uint64) {
+	s.verified.Store(&authorization{revision})
+}
+
+// The ticker refreshes authorization independently of chat traffic. Recheck
+// synchronously only after local writes, expiry or without invalidation support.
+func (m *Manager) canSend(s *session) bool {
+	if s.suspended.Load() {
+		return false
+	}
+	cached := s.verified.Load()
+	if cached == nil {
+		return false // Identify is still in progress.
+	}
+	if source, ok := m.db.(revisionSource); ok && cached.revision == source.ServerRevision() {
+		// The 5-second ticker refreshes this state and suspends on storage
+		// failures. Local Store writes change the revision immediately.
+		return true
+	}
+	return m.sessionAuthorized(s)
 }
 
 func (m *Manager) sessionAuthorized(s *session) bool {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	revision := m.serverRevision()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	record, err := m.db.Get(ctx, "servers", s.serverID)
@@ -821,6 +883,7 @@ func (m *Manager) sessionAuthorized(s *session) bool {
 		return false
 	}
 	if record.Enabled && tokensEqual(ServerToken(record), s.token) && m.session(s.serverID) == s {
+		s.rememberAuthorization(revision)
 		s.unavailableSince = time.Time{}
 		s.suspended.Store(false)
 		return true
@@ -867,6 +930,7 @@ type session struct {
 	pendingMu        sync.Mutex
 	pending          map[string]chan []byte
 	authMu           sync.Mutex
+	verified         atomic.Pointer[authorization]
 	unavailableSince time.Time
 	suspended        atomic.Bool
 }
@@ -1013,7 +1077,7 @@ func (m *Manager) Query(ctx context.Context, serverID, operation string) ([]byte
 		return nil, fmt.Errorf("unsupported observational operation: %s", operation)
 	}
 	s := m.session(serverID)
-	if s == nil || !m.sessionAuthorized(s) {
+	if s == nil || !m.canSend(s) {
 		return nil, ErrServerOffline
 	}
 	id := uuid.NewString()

@@ -113,6 +113,45 @@ func TestServerScopeAPIContract(t *testing.T) {
 			t.Fatal(rows, err)
 		}
 	})
+	t.Run("preview checks identity ownership and target links", func(t *testing.T) {
+		identity, err := db.Save(ctx, model.Record{Kind: "command-identities", ServerID: one.ID, Name: "ops", Detail: "{}"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Delete(ctx, identity.Kind, identity.ID)
+		detail := `{"keyword":"status","reply":"ok","match":"exact","permission":"custom","perMinute":1,"identityId":"` + identity.ID + `","conversations":[{"adapterId":"` + adapter.ID + `","peerType":"private","peerId":"x"}]}`
+		for range 2 {
+			cmd, err := db.Save(ctx, model.Record{Kind: "commands", Name: "old", Detail: detail})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Delete(ctx, cmd.Kind, cmd.ID)
+		}
+		check := func(sid, want string) {
+			t.Helper()
+			path := "/api/v1/commands/unassigned?serverId=" + sid + "&limit=21"
+			var rows []struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(invoke("GET", path, nil, 200, true).Body.Bytes(), &rows); err != nil || len(rows) != 2 {
+				t.Fatal(rows, err)
+			}
+			for _, row := range rows {
+				if row.Reason != want {
+					t.Fatal(row.Reason, want)
+				}
+			}
+		}
+		for _, sid := range []string{one.ID, two.ID} {
+			check(sid, "请重新选择当前服务器已关联的会话")
+			if err := db.SetServerPrivateAccount(ctx, sid, adapter.ID, "x", true); err != nil {
+				t.Fatal(err)
+			}
+			defer db.SetServerSocialGroup(ctx, sid, model.ServerSocialGroup{AdapterID: adapter.ID, PeerType: "private", PeerID: "x"})
+		}
+		check(one.ID, "")
+		check(two.ID, "命令身份不属于当前服务器")
+	})
 	var views []serverView
 	w := invoke("GET", "/api/v1/servers", nil, 200, true)
 	if err = json.Unmarshal(w.Body.Bytes(), &views); err != nil || len(views) != 2 {

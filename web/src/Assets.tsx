@@ -362,10 +362,75 @@ function PluginPages({ server }: { server: Server }) {
     </Panel>
   )
 }
-function Details({ path, plugins, servers }: { path: string; plugins: boolean; servers: Servers }) {
+function PluginLogs({
+  path,
+  servers,
+  serverId,
+}: {
+  path: string
+  servers?: Server[]
+  serverId?: string
+}) {
+  const t = useText()
+  const [scope, setScope] = useState(serverId || '')
+  const installation = t('安装日志', 'Installation logs')
+  const query = scope && scope !== 'install' ? '?serverId=' + id(scope) : ''
+  const logs = useData<{ time: string; source: string; message: string }[]>(path + '/logs' + query)
+  return (
+    <>
+      <div className="row">
+        <h3>{t('插件日志', 'Plugin logs')}</h3>
+        {servers && (
+          <Select
+            aria-label={t('日志范围', 'Log scope')}
+            style={{ minWidth: 180 }}
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: '', label: t('全部日志', 'All logs') },
+              { value: 'install', label: installation },
+              ...servers.map((s) => ({ value: s.id, label: s.name })),
+            ]}
+          />
+        )}
+        <Button onClick={logs.reload}>{t('刷新', 'Refresh')}</Button>
+      </div>
+      <Load query={logs}>
+        {(rows) => {
+          const visible = scope === 'install' ? rows.filter((v) => v.source.endsWith('/')) : rows
+          return visible.length ? (
+            visible.map((v, i) => {
+              const sid = v.source.split('/').at(-1)
+              return (
+                <div key={i}>
+                  <small>{date(v.time)}</small>{' '}
+                  {!scope && <Tag>{sid ? servers?.find((s) => s.id === sid)?.name || sid : installation}</Tag>}
+                  {v.message}
+                </div>
+              )
+            })
+          ) : (
+            <Blank />
+          )
+        }}
+      </Load>
+    </>
+  )
+}
+
+function Details({
+  path,
+  plugins,
+  servers,
+  serverId,
+}: {
+  path: string
+  plugins: boolean
+  servers: Servers
+  serverId?: string
+}) {
   const t = useText(),
-    detail = useData<Resource>(path),
-    logs = useData<{ time: string; message: string }[]>(plugins ? path + '/logs' : '')
+    detail = useData<Resource>(path)
   return (
     <Load query={detail}>
       {(r) => (
@@ -381,20 +446,7 @@ function Details({ path, plugins, servers }: { path: string; plugins: boolean; s
               <div className="row">
                 {r.permissions?.length ? r.permissions.map((p) => <Tag key={p}>{p}</Tag>) : '—'}
               </div>
-              <h3>{t('插件日志', 'Plugin logs')}</h3>
-              <Load query={logs}>
-                {(rows) =>
-                  rows?.length ? (
-                    rows.map((v, i) => (
-                      <div key={i}>
-                        <small>{date(v.time)}</small> {v.message}
-                      </div>
-                    ))
-                  ) : (
-                    <Blank />
-                  )
-                }
-              </Load>
+              <PluginLogs path={path} servers={servers.data ?? []} serverId={serverId} />
             </>
           ) : (
             <Preview resource={r} servers={servers} />
@@ -602,7 +654,8 @@ export function ScopedAssets({ server, plugins }: { server: Server; plugins: boo
     base = 'servers/' + id(server.id) + '/' + kind
   const resources = useData<Resource[]>(kind),
     bindings = useData<Binding[]>(base),
-    [edit, select] = useState<Resource>()
+    [edit, select] = useState<Resource>(),
+    [logResource, showLogs] = useState<Resource>()
   return (
     <>
       <Panel
@@ -635,6 +688,9 @@ export function ScopedAssets({ server, plugins }: { server: Server; plugins: boo
                               {v?.status} {v?.error}
                             </div>
                             <div className="row">
+                              {plugins && (
+                                <Button onClick={() => showLogs(r)}>{t('日志', 'Logs')}</Button>
+                              )}
                               {!plugins && v?.enabled && <ServerPreview server={server} resource={r} />}
                               <Button onClick={() => select(r)}>{t('配置', 'Configure')}</Button>
                               {v && plugins && (
@@ -689,6 +745,11 @@ export function ScopedAssets({ server, plugins }: { server: Server; plugins: boo
           )}
         </Load>
       </Panel>
+      {plugins && logResource && (
+        <Modal open footer={null} title={server.name + ' · ' + logResource.name} onCancel={() => showLogs(undefined)}>
+          <PluginLogs key={server.id} path={'plugins/' + id(logResource.id)} serverId={server.id} />
+        </Modal>
+      )}
       {plugins && <PluginPages server={server} />}
     </>
   )
@@ -792,7 +853,7 @@ export default function Assets({ plugins, servers }: { plugins: boolean; servers
       )}
       {selected && (
         <Modal open width={720} footer={null} title={selected.name} onCancel={() => select(undefined)}>
-          <Details path={kind + '/' + id(selected.id)} plugins={plugins} servers={servers} />
+          <Details path={kind + '/' + id(selected.id)} plugins={plugins} servers={servers} serverId={server?.id} />
         </Modal>
       )}
       {file && (

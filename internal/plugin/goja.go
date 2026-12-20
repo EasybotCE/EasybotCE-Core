@@ -77,8 +77,10 @@ func (g *GojaRuntime) Start(ctx context.Context, manifest Manifest, entry string
 	host.PluginID = manifest.ID
 	// Network access is derived from the server binding's granted host list, not
 	// from a shared process-wide client.
+	var network *SafeHTTPClient
 	if host.HTTP == nil && host.Permissions["http"] {
-		host.HTTP = SafeHTTPClient{AllowedHosts: append([]string(nil), host.AllowedHosts...)}
+		network = &SafeHTTPClient{AllowedHosts: append([]string(nil), host.AllowedHosts...)}
+		host.HTTP = network
 	}
 	key := pluginRunKey(manifest.ID, host.ServerID)
 	g.mu.Lock()
@@ -95,6 +97,9 @@ func (g *GojaRuntime) Start(ctx context.Context, manifest Manifest, entry string
 			vm.Interrupt("plugin stopped")
 			<-instance.gate
 			defer func() { instance.gate <- struct{}{} }()
+			if network != nil && network.client != nil {
+				network.client.CloseIdleConnections()
+			}
 			if host.Events != nil {
 				host.Events.UnsubscribePluginServer(host.PluginID, host.ServerID)
 			}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -170,8 +171,8 @@ func TestAmbiguousDatabaseSelectionRequiresExplicitChoice(t *testing.T) {
 		legacyFixture(t, filepath.Join(base, "appdata", name))
 	}
 	path := filepath.Join(base, "config.json")
-	if _, _, err := LoadFile(path); err == nil {
-		t.Fatal("ambiguous database chosen")
+	if _, _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "easybot.db") || !strings.Contains(err.Error(), "EasybotCE.db") {
+		t.Fatal("ambiguous database chosen or missing candidates", err)
 	}
 	if err := os.WriteFile(path, []byte(`{"auth":{"password":"preset"},"database":{"confirmed":true}}`), 0600); err != nil {
 		t.Fatal(err)
@@ -179,5 +180,30 @@ func TestAmbiguousDatabaseSelectionRequiresExplicitChoice(t *testing.T) {
 	s, _, err := LoadFile(path)
 	if err != nil || s.SQLitePath != filepath.Join(base, "appdata", "easybot.db") {
 		t.Fatal(s.SQLitePath, err)
+	}
+}
+
+func TestConfirmedSQLiteRequiresExistingReadableFile(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	if err := os.WriteFile(path, []byte(`{"database":{"confirmed":true,"sqlitePath":"typo.db"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "typo.db")
+	if _, _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "typo.db") {
+		t.Fatal("missing confirmed path", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("unexpected database", err)
+	}
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadFile(path); err == nil {
+		t.Fatal("directory accepted")
+	}
+	t.Setenv("EASYBOT_SQLITE_PATH", "override.db")
+	if settings, _, err := LoadFile(path); err != nil || settings.SQLitePath != filepath.Join(base, "override.db") {
+		t.Fatal(settings.SQLitePath, err)
 	}
 }

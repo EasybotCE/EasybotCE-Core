@@ -2,6 +2,8 @@
 
 管理台位于 `web/`，使用 React、严格模式 TypeScript、Ant Design 6 和 i18next。浏览器通过同源 `/api/v1/` 与 Core 通信，沿用本地 `easybot_session`。语言和主题偏好保存在浏览器中。
 
+web/go.mod 是用于隔离 node_modules 遍历的嵌套 Go 模块，不参与仓库根模块的 Go 构建。
+
 ## 构建并运行
 
 需要仓库要求的 Go 环境和 Node.js 22.18+。在仓库根目录执行以下 PowerShell 命令。

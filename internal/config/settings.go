@@ -126,11 +126,24 @@ func LoadFile(path string) (Settings, bool, error) {
 	if err := json.Unmarshal(data, &value); err != nil {
 		return Settings{}, created, fmt.Errorf("config.json 格式错误: %w", err)
 	}
+	base := filepath.Dir(path)
+	resolve := func(name string) string {
+		if name == "" || filepath.IsAbs(name) {
+			return name
+		}
+		return filepath.Join(base, name)
+	}
+	if value.Database.Confirmed && value.Database.URL == "" && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
+		target := resolve(value.Database.SQLitePath)
+		if err := checkSQLiteFile(target); err != nil {
+			candidates, _ := defaultSQLiteCandidates(base)
+			return Settings{}, false, fmt.Errorf("%s: 已确认的 SQLite 数据库 %q 不可用: %w。默认位置候选库: %q，请核对 database.sqlitePath", path, target, err, candidates)
+		}
+	}
 	// A packaged config can already have a user-supplied password. Never
 	// infer database selection from authentication state.
 	selected := false
 	if value.Database == defaults().Database && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
-		base := filepath.Dir(path)
 		legacy, detectErr := detectLegacySQLitePath(base)
 		if detectErr != nil {
 			return Settings{}, false, fmt.Errorf("%s: %w", path, detectErr)
@@ -142,8 +155,8 @@ func LoadFile(path string) (Settings, bool, error) {
 					return Settings{}, false, fmt.Errorf("%s: 检测到多个数据库，请备份后选择 %q 或 %q，设置 database.sqlitePath 和 database.confirmed=true", path, current, legacy)
 				}
 				value.Database.SQLitePath = legacy
-				selected = true
 			}
+			selected = true
 		}
 	}
 	generatedPassword := false
@@ -155,7 +168,8 @@ func LoadFile(path string) (Settings, bool, error) {
 		generatedPassword = true
 	}
 	if selected || generatedPassword {
-		if os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
+		// Generating a password precedes database creation on a fresh install.
+		if selected {
 			value.Database.Confirmed = true
 		}
 		encoded, marshalErr := json.MarshalIndent(value, "", "  ")
@@ -176,13 +190,6 @@ func LoadFile(path string) (Settings, bool, error) {
 	bridgeAddress, err := normalizeAddress(value.Bridge.Address, "Bridge")
 	if err != nil {
 		return Settings{}, created || generatedPassword, err
-	}
-	base := filepath.Dir(path)
-	resolve := func(name string) string {
-		if name == "" || filepath.IsAbs(name) {
-			return name
-		}
-		return filepath.Join(base, name)
 	}
 	certificate, privateKey := resolve(value.Server.TLS.Certificate), resolve(value.Server.TLS.PrivateKey)
 	if err := ValidateListener(address, certificate, privateKey); err != nil {
@@ -219,6 +226,34 @@ func LoadFile(path string) (Settings, bool, error) {
 	}, created || generatedPassword, nil
 }
 
+func checkSQLiteFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("需要普通文件")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
+func defaultSQLiteCandidates(base string) ([]string, error) {
+	var candidates []string
+	for _, name := range []string{"easybot.db", "EasybotCE.db"} {
+		path := filepath.Join(base, "appdata", name)
+		if _, err := os.Stat(path); err == nil {
+			candidates = append(candidates, path)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	return candidates, nil
+}
+
 // detectLegacySQLitePath avoids silently creating an empty database beside a
 // legacy EasybotCE installation. It only selects a path when the existing
 // legacy config or the documented legacy default identifies an existing file.
@@ -234,13 +269,9 @@ func detectLegacySQLitePath(base string) (string, error) {
 		}
 		candidates = []string{old.Database.SQLitePath}
 	case os.IsNotExist(err):
-		for _, name := range []string{"easybot.db", "EasybotCE.db"} {
-			path := filepath.Join(base, "appdata", name)
-			if _, err := os.Stat(path); err == nil {
-				candidates = append(candidates, path)
-			} else if !os.IsNotExist(err) {
-				return "", err
-			}
+		candidates, err = defaultSQLiteCandidates(base)
+		if err != nil {
+			return "", err
 		}
 		if len(candidates) == 0 {
 			return "", nil
@@ -249,7 +280,7 @@ func detectLegacySQLitePath(base string) (string, error) {
 		return "", err
 	}
 	if len(candidates) != 1 {
-		return "", manual
+		return "", fmt.Errorf("候选库: %q。%w", candidates, manual)
 	}
 	path := candidates[0]
 	if !filepath.IsAbs(path) {

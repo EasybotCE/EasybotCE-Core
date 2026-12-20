@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,11 +20,13 @@ type SafeHTTPClient struct {
 	AllowedHosts []string
 	MaxBody      int64
 	Timeout      time.Duration
+	once         sync.Once
+	client       *http.Client
 }
 
 const defaultPluginHTTPBodyLimit = 2 << 20
 
-func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []byte) (int, []byte, error) {
+func (c *SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []byte) (int, []byte, error) {
 	switch method {
 	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
 	default:
@@ -40,59 +43,12 @@ func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []by
 	if !defaultHTTPPort(target) || !c.allowedHost(host) {
 		return 0, nil, errors.New("HTTP host is not granted for this server")
 	}
-	timeout := c.Timeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	transport := &http.Transport{
-		Proxy:                  nil,
-		ForceAttemptHTTP2:      false,
-		MaxResponseHeaderBytes: 64 << 10,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			dialHost, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			dialHost = strings.ToLower(strings.Trim(dialHost, "[]"))
-			if !c.allowedHost(dialHost) {
-				return nil, errors.New("HTTP destination host is not granted")
-			}
-			addresses, err := net.DefaultResolver.LookupIPAddr(ctx, dialHost)
-			if err != nil {
-				return nil, err
-			}
-			dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
-			var lastErr error
-			for _, address := range addresses {
-				if !isPublicAddress(address.IP) {
-					return nil, errors.New("HTTP destination resolves to a non-public address")
-				}
-			}
-			for _, address := range addresses {
-				connection, err := dialer.DialContext(ctx, network, net.JoinHostPort(address.IP.String(), port))
-				if err == nil {
-					return connection, nil
-				}
-				lastErr = err
-			}
-			if lastErr == nil {
-				lastErr = errors.New("HTTP destination has no usable address")
-			}
-			return nil, lastErr
-		},
-	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{
-		Transport:     transport,
-		Timeout:       timeout,
-		CheckRedirect: c.checkRedirect,
-	}
 	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
 	request.Header.Set("User-Agent", "EasybotCE-Plugin/1")
-	response, err := client.Do(request)
+	response, err := c.httpClient().Do(request)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -111,11 +67,67 @@ func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []by
 	return response.StatusCode, payload, nil
 }
 
+// A binding owns its allowlist and pool for the lifetime of the plugin VM.
+func (c *SafeHTTPClient) httpClient() *http.Client {
+	c.once.Do(func() {
+		timeout := c.Timeout
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		transport := &http.Transport{
+			Proxy:                  nil,
+			MaxIdleConns:           8,
+			MaxIdleConnsPerHost:    4,
+			IdleConnTimeout:        30 * time.Second,
+			ForceAttemptHTTP2:      false,
+			MaxResponseHeaderBytes: 64 << 10,
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				dialHost, port, err := net.SplitHostPort(address)
+				if err != nil {
+					return nil, err
+				}
+				dialHost = strings.ToLower(strings.Trim(dialHost, "[]"))
+				if !c.allowedHost(dialHost) {
+					return nil, errors.New("HTTP destination host is not granted")
+				}
+				addresses, err := net.DefaultResolver.LookupIPAddr(ctx, dialHost)
+				if err != nil {
+					return nil, err
+				}
+				dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+				var lastErr error
+				for _, address := range addresses {
+					if !isPublicAddress(address.IP) {
+						return nil, errors.New("HTTP destination resolves to a non-public address")
+					}
+				}
+				for _, address := range addresses {
+					connection, err := dialer.DialContext(ctx, network, net.JoinHostPort(address.IP.String(), port))
+					if err == nil {
+						return connection, nil
+					}
+					lastErr = err
+				}
+				if lastErr == nil {
+					lastErr = errors.New("HTTP destination has no usable address")
+				}
+				return nil, lastErr
+			},
+		}
+		c.client = &http.Client{
+			Transport:     transport,
+			Timeout:       timeout,
+			CheckRedirect: c.checkRedirect,
+		}
+	})
+	return c.client
+}
+
 func defaultHTTPPort(u *url.URL) bool {
 	port := u.Port()
 	return u.User == nil && ((u.Scheme == "http" && (port == "" || port == "80")) || (u.Scheme == "https" && (port == "" || port == "443")))
 }
-func (c SafeHTTPClient) checkRedirect(request *http.Request, via []*http.Request) error {
+func (c *SafeHTTPClient) checkRedirect(request *http.Request, via []*http.Request) error {
 	if len(via) >= 3 {
 		return errors.New("too many redirects")
 	}
@@ -128,7 +140,7 @@ func (c SafeHTTPClient) checkRedirect(request *http.Request, via []*http.Request
 	return nil
 }
 
-func (c SafeHTTPClient) allowedHost(host string) bool {
+func (c *SafeHTTPClient) allowedHost(host string) bool {
 	if host == "" || len(c.AllowedHosts) == 0 {
 		return false
 	}
