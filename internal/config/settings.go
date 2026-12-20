@@ -200,7 +200,12 @@ func LoadFile(path string) (Settings, bool, error) {
 			return Settings{}, created, marshalErr
 		}
 		if err := writeConfig(path, append(encoded, '\n')); err != nil {
-			return Settings{}, created, err
+			// Clearing `create` is only a convenience. A read-only config
+			// directory must not turn an otherwise valid database into a startup
+			// failure; the switch is retried on the next writable start.
+			if selected || generatedPassword {
+				return Settings{}, created, err
+			}
 		}
 	}
 	address, err := normalizeAddress(value.Server.Address, "管理服务")
