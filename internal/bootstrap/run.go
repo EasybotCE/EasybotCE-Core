@@ -160,7 +160,7 @@ func Run() (code int) {
 			logger.Error("插件数据目录初始化失败", "plugin", pluginID, "server", serverID, "error", err)
 			return plugin.Host{}
 		}
-		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin")}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
+		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin/" + pluginID + "/" + serverID)}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
 	}
 	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), hostFactory, db)
 	if err != nil {

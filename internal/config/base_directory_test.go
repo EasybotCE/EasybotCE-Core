@@ -1,6 +1,7 @@
 package config
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,6 +53,18 @@ func TestBaseDirectoryIsExecutableDirectory(t *testing.T) {
 	}
 }
 
+func legacyFixture(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE schema_migrations(version INTEGER); INSERT INTO schema_migrations VALUES(4); CREATE TABLE records(kind TEXT,detail TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoadFileSelectsLegacyDatabaseOnlyWhenUninitialized(t *testing.T) {
 	t.Run("legacy default", func(t *testing.T) {
 		base := t.TempDir()
@@ -59,9 +72,7 @@ func TestLoadFileSelectsLegacyDatabaseOnlyWhenUninitialized(t *testing.T) {
 			t.Fatal(err)
 		}
 		legacyDB := filepath.Join(base, "appdata", "easybot.db")
-		if err := os.WriteFile(legacyDB, []byte("legacy"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		legacyFixture(t, legacyDB)
 		settings, created, err := LoadFile(filepath.Join(base, "config.json"))
 		if err != nil || !created {
 			t.Fatalf("LoadFile: created=%v err=%v", created, err)
@@ -76,10 +87,15 @@ func TestLoadFileSelectsLegacyDatabaseOnlyWhenUninitialized(t *testing.T) {
 			t.Fatal(err)
 		}
 		legacyDB := filepath.Join(base, "data", "keep.db")
-		if err := os.WriteFile(legacyDB, []byte("legacy"), 0600); err != nil {
+		legacyFixture(t, legacyDB)
+		if err := os.WriteFile(filepath.Join(base, "appsettings.json"), []byte(`{"Database":{"SQLitePath":"data/keep.db"}}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(base, "appsettings.json"), []byte(`{"ConnectionStrings":{"Default":"Data Source=data/keep.db"}}`), 0600); err != nil {
+		packaged, err := os.ReadFile("config.example.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(base, "config.json"), packaged, 0600); err != nil {
 			t.Fatal(err)
 		}
 		settings, _, err := LoadFile(filepath.Join(base, "config.json"))
@@ -114,4 +130,14 @@ func TestLoadFileSelectsLegacyDatabaseOnlyWhenUninitialized(t *testing.T) {
 			t.Fatalf("SQLitePath = %q, want %q", settings.SQLitePath, custom)
 		}
 	})
+}
+
+func TestUnknownLegacyDatabaseRequiresSelection(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "appsettings.json"), []byte(`{"ConnectionStrings":{"Default":"Data Source=other.db"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadFile(filepath.Join(base, "config.json")); err == nil {
+		t.Fatal("unrecognized configuration silently replaced")
+	}
 }

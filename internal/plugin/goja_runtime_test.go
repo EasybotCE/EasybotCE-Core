@@ -101,6 +101,17 @@ func TestGojaGrantedStorageIsBoundAndPersistent(t *testing.T) {
 	}
 }
 
+func TestManifestConfigSchemaDefaultsAreAppliedBeforeBindingValues(t *testing.T) {
+	merged := mergeConfigSchemaDefaults(json.RawMessage(`{"type":"object","properties":{"greeting":{"default":"hello"},"limit":{"default":3}}}`), json.RawMessage(`{"limit":9}`))
+	var values map[string]any
+	if err := json.Unmarshal(merged, &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["greeting"] != "hello" || values["limit"] != float64(9) {
+		t.Fatalf("defaults=%s", merged)
+	}
+}
+
 func TestGojaRequireCannotEscapeInstallation(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "plugin")

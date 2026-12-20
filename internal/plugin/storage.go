@@ -546,17 +546,18 @@ func (m *Manager) start(ctx context.Context, serverID, id string) error {
 		}
 		item := previous.Installations[pluginID]
 		binding := previous.Bindings[bindingKey(serverID, pluginID)]
+		configValues := mergeConfigSchemaDefaults(item.Manifest.ConfigSchema, binding.Config)
 		permissions := grantedIntersection(item.Manifest.Permissions, binding.GrantedPermissions)
 		host := Host{}
 		if m.host != nil {
-			host = m.host(pluginID, serverID, permissions, binding.Config)
+			host = m.host(pluginID, serverID, permissions, configValues)
 		}
 		instance := &runningInstance{pluginID: pluginID, serverID: serverID}
 		host.PluginID = pluginID
 		host.ServerID = serverID
 		host.Root = item.InstallDir
 		host.AllowedHosts = append([]string(nil), binding.AllowedHosts...)
-		host.ConfigValues = append(json.RawMessage(nil), binding.Config...)
+		host.ConfigValues = append(json.RawMessage(nil), configValues...)
 		host.Permissions = permissionSet(permissions)
 		host.Events = m.events
 		host.UI = m.ui

@@ -12,6 +12,31 @@ import (
 	"unicode/utf8"
 )
 
+// mergeConfigSchemaDefaults applies object property defaults from a plugin's
+// manifest before the server binding overrides them. It intentionally handles
+// the object/property subset exposed by the configuration editor.
+func mergeConfigSchemaDefaults(schema, configured json.RawMessage) json.RawMessage {
+	var document struct {
+		Properties map[string]struct {
+			Default json.RawMessage `json:"default"`
+		} `json:"properties"`
+	}
+	var values map[string]json.RawMessage
+	if json.Unmarshal(schema, &document) != nil || json.Unmarshal(configured, &values) != nil || values == nil {
+		values = map[string]json.RawMessage{}
+	}
+	for key, property := range document.Properties {
+		if _, exists := values[key]; !exists && len(property.Default) > 0 && json.Valid(property.Default) {
+			values[key] = property.Default
+		}
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return configured
+	}
+	return encoded
+}
+
 // JSONData is a bounded, atomic plugin/server namespace. It lives separately
 // from the installation registry so manager writes cannot replace plugin data.
 type JSONData struct {

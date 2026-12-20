@@ -518,7 +518,7 @@ func (s *server) pluginLogs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("pluginId")
 	var out []runtime.LogEntry
 	for _, entry := range s.logs.Recent(500) {
-		if entry.Source == "plugin" || strings.HasPrefix(entry.Source, "plugin/") || strings.Contains(entry.Message, `"plugin_id":"`+id+`"`) {
+		if strings.HasPrefix(entry.Source, "plugin/"+id+"/") {
 			out = append(out, entry)
 		}
 	}

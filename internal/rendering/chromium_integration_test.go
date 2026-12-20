@@ -3,6 +3,7 @@ package rendering
 import (
 	"bytes"
 	"context"
+	"github.com/chromedp/chromedp"
 	"image/png"
 	"net/http"
 	"os"
@@ -27,7 +28,7 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		t.Skip("set EASYBOT_CHROMIUM to run the real browser integration test")
 	}
 	root := t.TempDir()
-	page := `<!doctype html><html><body style="margin:0;background:#fff"><div id="result" style="width:320px;height:180px;background:#2458a6;color:white;font:24px sans-serif">Easybot template render</div><script>document.body.style.background=window.__EASYBOT_CONTEXT__.serverName==='context-ready'?'#00ff00':'#ff0000';</script></body></html>`
+	page := `<!doctype html><html><body style="margin:0;background:#fff"><div id="result" style="width:320px;height:180px;background:#2458a6;color:white;font:24px sans-serif">Easybot template render</div><script>document.getElementById("result").style.background=window.__EASYBOT_CONTEXT__.serverName==='context-ready'?'#00ff00':'#ff0000';</script></body></html>`
 	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(page), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		t.Fatalf("configured browser unavailable: %s", status.Error)
 	}
 	started := time.Now()
-	result, err := renderer.Render(ctx, RenderRequest{
+	request := RenderRequest{
 		TemplateRoot:  root,
 		ItemPath:      "index.html",
 		Width:         320,
@@ -61,7 +62,8 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		Timeout:       20 * time.Second,
 		TemplateID:    "integration",
 		ItemKey:       "index.html",
-	})
+	}
+	result, err := renderer.Render(ctx, request)
 	if err != nil {
 		t.Fatalf("render failed: %v", err)
 	}
@@ -72,7 +74,7 @@ func TestChromiumRenderIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode rendered PNG: %v", err)
 	}
-	r, g, b, _ := image.At(10, 10).RGBA()
+	r, g, b, _ := image.At(300, 160).RGBA()
 	if g < 0xf000 || r > 0x1000 || b > 0x1000 {
 		t.Fatalf("template entry/context did not render, pixel=%04x/%04x/%04x", r, g, b)
 	}
@@ -97,6 +99,35 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		t.Fatalf("job image is not a PNG: %v", err)
 	}
 	t.Logf("real Chromium render: job=%s size=%d duration=%s elapsed=%s", result.JobID, len(result.PNG), job.Duration, time.Since(started))
+	browser := renderer.allocCtx
+	process := chromedp.FromContext(browser).Browser.Process()
+	if process == nil {
+		t.Fatal("missing test browser process")
+	}
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-browser.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("browser disconnect not detected")
+	}
+	if status := renderer.Probe(ctx); !status.Available {
+		t.Fatal(status.Error)
+	}
+	recovered, err := renderer.Render(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	screenshot, err := png.Decode(bytes.NewReader(recovered.PNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ = screenshot.At(300, 160).RGBA()
+	if g < 0xf000 || r > 0x1000 || b > 0x1000 {
+		t.Fatal("template failed to recover")
+	}
+
 }
 
 func TestTemplateServerServesIndexWithoutRedirect(t *testing.T) {

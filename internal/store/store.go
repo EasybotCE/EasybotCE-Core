@@ -112,7 +112,7 @@ func mysqlDSN(raw string) (string, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 19
+const SchemaVersion = 20
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -521,8 +521,34 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := s.migrateBindingAccountMultiplicity(ctx); err != nil {
 			return err
 		}
-		_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 19, time.Now().UTC())
-		return err
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 19, time.Now().UTC()); err != nil {
+			return err
+		}
+		version = 19
+	}
+	if version < 20 {
+		for _, index := range []struct{ name, table, columns string }{
+			{"idx_records_kind_server", "records", "kind,server_id,enabled"},
+			{"idx_social_group_peer", "social_groups", "adapter_id,peer_type,peer_id"},
+			{"idx_server_social_peer", "server_social_groups", "adapter_id,peer_type,peer_id,enabled"},
+			{"idx_binding_challenge_player", "binding_challenges", "player_uuid,server_id,consumed_at"},
+			{"idx_binding_audit_server_time", "binding_audit", "server_id,occurred_at"},
+			{"idx_workspace_audit_owner_time", "workspace_audit", "owner_id,occurred_at"},
+		} {
+			exists, err := s.indexExists(ctx, index.name)
+			if err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+			if _, err := s.db.ExecContext(ctx, "CREATE INDEX "+index.name+" ON "+index.table+"("+index.columns+")"); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 20, time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

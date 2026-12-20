@@ -97,7 +97,7 @@ func (s *server) registerBridgeRoutes(mux *http.ServeMux) {
 	}
 	serverRoute("GET /api/v1/servers/{serverId}/token", s.serverToken)
 	serverRoute("POST /api/v1/servers/{serverId}/console", s.serverConsole)
-	mux.HandleFunc("POST /api/v1/servers/{id}/token", s.rotateServerToken)
+	serverRoute("POST /api/v1/servers/{serverId}/token", s.rotateServerToken)
 }
 
 func (s *server) registerBindingRoutes(mux *http.ServeMux) {
