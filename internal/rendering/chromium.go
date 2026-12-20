@@ -19,6 +19,7 @@ import (
 
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
+	cdppage "github.com/chromedp/cdproto/page"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
@@ -131,7 +132,13 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.allocCtx != nil {
-		return r.allocCtx, nil
+		if r.allocCtx.Err() == nil {
+			return r.allocCtx, nil
+		}
+		if r.cancelAlloc != nil {
+			r.cancelAlloc()
+		}
+		r.allocCtx, r.cancelAlloc = nil, nil
 	}
 	path := r.executable()
 	if path == "" {
@@ -257,7 +264,7 @@ func (r *ChromiumRenderer) render(parent context.Context, req RenderRequest, sta
 			}
 			appendLog("console." + string(typed.Type) + ": " + strings.Join(parts, " "))
 		case *cdpruntime.EventExceptionThrown:
-			if typed.ExceptionDetails != nil {
+			if typed.ExceptionDetails != nil && typed.ExceptionDetails.Exception != nil {
 				appendLog("exception: " + typed.ExceptionDetails.Text + " " + typed.ExceptionDetails.Exception.Description)
 			}
 		}
@@ -274,7 +281,12 @@ func (r *ChromiumRenderer) render(parent context.Context, req RenderRequest, sta
 			action = fetch.ContinueRequest(paused.RequestID)
 		} else {
 			failedMu.Lock()
-			failed = append(failed, requestURL)
+			if len(failed) < 100 {
+				if len(requestURL) > 4096 {
+					requestURL = requestURL[:4096]
+				}
+				failed = append(failed, requestURL)
+			}
 			failedMu.Unlock()
 		}
 		go func() { _ = chromedp.Run(ctx, action) }()
@@ -284,7 +296,13 @@ func (r *ChromiumRenderer) render(parent context.Context, req RenderRequest, sta
 		return RenderResult{}, err
 	}
 	expr := "window.__EASYBOT_CONTEXT__=" + string(ctxValue) + ";"
-	actions := []chromedp.Action{cdpruntime.Enable(), fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}), chromedp.EmulateViewport(int64(req.Width), int64(req.Height)), chromedp.Navigate(localURL + "/" + strings.TrimPrefix(filepath.ToSlash(req.ItemPath), "/")), chromedp.WaitReady("body", chromedp.ByQuery), chromedp.Evaluate(expr, nil)}
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		_, err := cdppage.AddScriptToEvaluateOnNewDocument(expr).Do(ctx)
+		return err
+	})); err != nil {
+		return RenderResult{}, fmt.Errorf("inject template context: %w", err)
+	}
+	actions := []chromedp.Action{cdpruntime.Enable(), fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}), chromedp.EmulateViewport(int64(req.Width), int64(req.Height)), chromedp.Navigate(localURL + (&url.URL{Path: "/" + strings.TrimPrefix(filepath.ToSlash(req.ItemPath), "/")}).EscapedPath()), chromedp.WaitReady("body", chromedp.ByQuery)}
 	delay := req.Wait
 	if delay <= 0 {
 		delay = r.cfg.ScreenshotDelay
@@ -393,7 +411,13 @@ func newTemplateServer(root string) (*httptest.Server, error) {
 		if typ := mime.TypeByExtension(filepath.Ext(abs)); typ != "" {
 			w.Header().Set("Content-Type", typ)
 		}
-		http.ServeFile(w, r, abs)
+		file, err := os.Open(abs)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer file.Close()
+		http.ServeContent(w, r, filepath.Base(abs), st.ModTime(), file)
 	})
 	return httptest.NewServer(handler), nil
 }

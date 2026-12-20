@@ -47,7 +47,7 @@ func (s *server) bridgeSend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
 }
 func (s *server) rotateServerToken(w http.ResponseWriter, r *http.Request) {
-	result, err := s.serverService.RotateToken(r.Context(), r.PathValue("id"))
+	result, err := s.serverService.RotateToken(r.Context(), r.PathValue("serverId"))
 	if err != nil {
 		if errors.Is(err, application.ErrServerTokenGeneration) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})

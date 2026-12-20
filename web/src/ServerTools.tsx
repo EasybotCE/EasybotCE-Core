@@ -563,8 +563,34 @@ function Records({ base, identity = false }: Props & { identity?: boolean }) {
 export function Commands(props: Props) {
   return (
     <>
+      <UnassignedCommands base={props.base} />
       <Records {...props} />
       <Records {...props} identity />
     </>
+  )
+}
+
+function UnassignedCommands({ base }: Props) {
+  const t = useText()
+  const rows = useData<{ id: string; name: string; detail: string }[]>('commands/unassigned')
+  const { run, busy } = useAction()
+  const serverId = base.split('/')[1]
+  return (
+    <Load query={rows}>
+      {(items) => items.length ? (
+        <Panel title={t('待迁移的旧全局命令', 'Unassigned legacy commands')}>
+          <p>{t('选择迁入当前服务器。迁入后默认停用，并按当前命令规则校验。', 'Assign a legacy command to this server. It will remain disabled and be validated against current rules.')}</p>
+          {items.map((item) => (
+            <div className="line" key={item.id}>
+              <span>{item.name}</span>
+              <Button disabled={busy} onClick={() => run(
+                () => api(`commands/unassigned/${id(item.id)}/assign`, 'POST', { serverId }),
+                () => rows.reload(),
+              )}>{t('迁入当前服务器', 'Assign to this server')}</Button>
+            </div>
+          ))}
+        </Panel>
+      ) : null}
+    </Load>
   )
 }

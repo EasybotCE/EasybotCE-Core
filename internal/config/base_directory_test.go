@@ -1,6 +1,7 @@
 package config
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,5 +50,94 @@ func TestBaseDirectoryIsExecutableDirectory(t *testing.T) {
 	}
 	if got != filepath.Dir(executable) {
 		t.Fatalf("got %q, want executable directory %q", got, filepath.Dir(executable))
+	}
+}
+
+func legacyFixture(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE schema_migrations(version INTEGER); INSERT INTO schema_migrations VALUES(4); CREATE TABLE records(kind TEXT,detail TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadFileSelectsLegacyDatabaseOnlyWhenUninitialized(t *testing.T) {
+	t.Run("legacy default", func(t *testing.T) {
+		base := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(base, "appdata"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		legacyDB := filepath.Join(base, "appdata", "easybot.db")
+		legacyFixture(t, legacyDB)
+		settings, created, err := LoadFile(filepath.Join(base, "config.json"))
+		if err != nil || !created {
+			t.Fatalf("LoadFile: created=%v err=%v", created, err)
+		}
+		if settings.SQLitePath != legacyDB {
+			t.Fatalf("SQLitePath = %q, want %q", settings.SQLitePath, legacyDB)
+		}
+	})
+	t.Run("legacy custom database", func(t *testing.T) {
+		base := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(base, "data"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		legacyDB := filepath.Join(base, "data", "keep.db")
+		legacyFixture(t, legacyDB)
+		if err := os.WriteFile(filepath.Join(base, "appsettings.json"), []byte(`{"Database":{"SQLitePath":"data/keep.db"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		packaged, err := os.ReadFile("config.example.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(base, "config.json"), packaged, 0600); err != nil {
+			t.Fatal(err)
+		}
+		settings, _, err := LoadFile(filepath.Join(base, "config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if settings.SQLitePath != legacyDB {
+			t.Fatalf("SQLitePath = %q, want %q", settings.SQLitePath, legacyDB)
+		}
+	})
+	t.Run("existing new config is preserved", func(t *testing.T) {
+		base := t.TempDir()
+		custom := filepath.Join(base, "data", "new.db")
+		if err := os.MkdirAll(filepath.Dir(custom), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(custom, []byte("new"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		config := `{"database":{"sqlitePath":"data/new.db"},"auth":{"password":"secret"}}`
+		if err := os.WriteFile(filepath.Join(base, "config.json"), []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "appsettings.json"), []byte(`{}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		settings, created, err := LoadFile(filepath.Join(base, "config.json"))
+		if err != nil || created {
+			t.Fatalf("LoadFile: created=%v err=%v", created, err)
+		}
+		if settings.SQLitePath != custom {
+			t.Fatalf("SQLitePath = %q, want %q", settings.SQLitePath, custom)
+		}
+	})
+}
+
+func TestUnknownLegacyDatabaseRequiresSelection(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "appsettings.json"), []byte(`{"ConnectionStrings":{"Default":"Data Source=other.db"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadFile(filepath.Join(base, "config.json")); err == nil {
+		t.Fatal("unrecognized configuration silently replaced")
 	}
 }

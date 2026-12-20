@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,20 +73,48 @@ type Manager struct {
 	call    Callbacks
 	upgrade websocket.Upgrader
 
-	mu       sync.RWMutex
-	sessions map[string]*session
-	statuses map[string]Status
-	closed   bool
+	mu         sync.RWMutex
+	sessions   map[string]*session
+	statuses   map[string]Status
+	closed     bool
+	chatWork   chan func()
+	handshakes chan struct{}
 }
 
 func NewManager(db Repository, logger *slog.Logger, callbacks Callbacks) *Manager {
-	return &Manager{
+	manager := &Manager{
 		db: db, logger: logger, call: callbacks, sessions: make(map[string]*session), statuses: make(map[string]Status),
-		upgrade: websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }},
+		upgrade:  websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }},
+		chatWork: make(chan func(), 64), handshakes: make(chan struct{}, 64),
+	}
+	for i := 0; i < 4; i++ {
+		go func() {
+			for work := range manager.chatWork {
+				work()
+			}
+		}()
+	}
+	return manager
+}
+
+func (m *Manager) enqueueChat(work func()) {
+	select {
+	case m.chatWork <- work:
+	default:
+		if m.logger != nil {
+			m.logger.Warn("bridge chat callback queue full")
+		}
 	}
 }
 
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	select {
+	case m.handshakes <- struct{}{}:
+		defer func() { <-m.handshakes }()
+	default:
+		http.Error(w, "too many Bridge handshakes", http.StatusServiceUnavailable)
+		return
+	}
 	m.mu.RLock()
 	closed := m.closed
 	m.mu.RUnlock()
@@ -182,7 +211,7 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 		if err != nil {
 			return
 		}
-		if !m.sessionAuthorized(s) {
+		if s.authorizationDue() && !m.sessionAuthorized(s) {
 			return
 		}
 		if kind != websocket.TextMessage || !m.handleFrame(s, raw) {
@@ -261,7 +290,7 @@ func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 			return
 		}
 		if m.call.OnChat != nil {
-			m.call.OnChat(s.serverID, packet)
+			m.enqueueChat(func() { m.call.OnChat(s.serverID, packet) })
 		}
 	case ExecSyncEnterExitMessage:
 		var packet SyncEnterExitMessagePacket
@@ -616,7 +645,20 @@ func (m *Manager) authorized(s *session) bool {
 }
 
 func (m *Manager) sessionAuthorized(s *session) bool {
-	if m.authorized(s) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	record, err := m.db.Get(ctx, "servers", s.serverID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			m.closeWith(s, "服务器授权已失效或暂时不可用")
+			return false
+		}
+		if m.logger != nil {
+			m.logger.Warn("bridge authorization check unavailable", "server_id", s.serverID, "error", err)
+		}
+		return m.session(s.serverID) == s
+	}
+	if record.Enabled && tokensEqual(ServerToken(record), s.token) && m.session(s.serverID) == s {
 		return true
 	}
 	m.closeWith(s, "服务器授权已失效或暂时不可用")
@@ -659,6 +701,18 @@ type session struct {
 	writeMu   sync.Mutex
 	pendingMu sync.Mutex
 	pending   map[string]chan []byte
+	authMu    sync.Mutex
+	lastAuth  time.Time
+}
+
+func (s *session) authorizationDue() bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if !s.lastAuth.IsZero() && time.Since(s.lastAuth) < 5*time.Second {
+		return false
+	}
+	s.lastAuth = time.Now()
+	return true
 }
 
 func (s *session) writeJSON(value any) error {

@@ -160,7 +160,7 @@ func Run() (code int) {
 			logger.Error("插件数据目录初始化失败", "plugin", pluginID, "server", serverID, "error", err)
 			return plugin.Host{}
 		}
-		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin")}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
+		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin/" + pluginID + "/" + serverID)}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
 	}
 	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), hostFactory, db)
 	if err != nil {
@@ -203,11 +203,13 @@ func Run() (code int) {
 		Addr:              address,
 		Handler:           webui.New(apiHandler),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	bridgeMux := http.NewServeMux()
 	bridgeMux.Handle("/bridge", bridges)
-	bridgeServer := &http.Server{Addr: settings.BridgeAddress, Handler: bridgeMux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	bridgeServer := &http.Server{Addr: settings.BridgeAddress, Handler: bridgeMux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second}
 	logs.New("web").Info("管理路由初始化完成")
 	printStartup(logs.New("web"), listener.Addr().String(), cert != "", settings.Password, initialPassword)
 	scheme := "ws"

@@ -141,6 +141,8 @@ type server struct {
 	loginAttempts   map[string]loginAttempt
 }
 
+var version = "v0.1.0-dev"
+
 // Retained only for existing package-local test fixtures; throttling state is owned by application.Auth.
 type loginAttempt struct {
 	start time.Time
@@ -214,11 +216,11 @@ func NewForListenerWithManagers(db *store.Store, logger *slog.Logger, logs *runt
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": "EasybotCE", "status": "running", "version": "0.1.0-dev", "database": s.store.Dialect()})
+	writeJSON(w, http.StatusOK, map[string]any{"name": "EasybotCE", "status": "running", "version": version, "database": s.store.Dialect()})
 }
 
 func (s *server) info(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"app": map[string]string{"version": "0.1.0-dev", "type": "development"}, "database": s.store.Dialect(), "address": os.Getenv("EASYBOT_ADDR")}})
+	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"app": map[string]string{"version": version}, "database": s.store.Dialect(), "address": os.Getenv("EASYBOT_ADDR")}})
 }
 
 func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {

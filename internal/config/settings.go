@@ -3,11 +3,14 @@ package config
 import (
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math/big"
+	_ "modernc.org/sqlite"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +56,7 @@ func defaults() fileConfig {
 	value.Server.Address = "0.0.0.0:5001"
 	value.Server.AllowedHosts = "*"
 	value.Bridge.Address = "0.0.0.0:26991"
-	value.Database.SQLitePath = "appdata/EasybotCE.db"
+	value.Database.SQLitePath = "appdata/easybot.db"
 	value.Logging.Level = "debug"
 	return value
 }
@@ -100,19 +103,7 @@ func LoadFile(path string) (Settings, bool, error) {
 	created := false
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		value := defaults()
-		value.Auth.Password, err = newDefaultPassword()
-		if err != nil {
-			return Settings{}, false, err
-		}
-		data, err = json.MarshalIndent(value, "", "  ")
-		if err != nil {
-			return Settings{}, false, err
-		}
-		data = append(data, '\n')
-		if err = writeConfig(path, data); err != nil {
-			return Settings{}, false, err
-		}
+		data = []byte("{}")
 		created = true
 	} else if err != nil {
 		return Settings{}, false, err
@@ -133,6 +124,16 @@ func LoadFile(path string) (Settings, bool, error) {
 	}
 	generatedPassword := false
 	if strings.TrimSpace(value.Auth.Password) == "" {
+		// Release archives include the default file with an empty password.
+		if value.Database == defaults().Database && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
+			legacy, err := detectLegacySQLitePath(filepath.Dir(path))
+			if err != nil {
+				return Settings{}, false, err
+			}
+			if legacy != "" {
+				value.Database.SQLitePath = legacy
+			}
+		}
 		value.Auth.Password, err = newDefaultPassword()
 		if err != nil {
 			return Settings{}, created, err
@@ -194,6 +195,64 @@ func LoadFile(path string) (Settings, bool, error) {
 		Database: database, SQLitePath: sqlitePath, AllowedHosts: value.Server.AllowedHosts,
 		Password: value.Auth.Password, LogLevel: level,
 	}, created || generatedPassword, nil
+}
+
+// detectLegacySQLitePath avoids silently creating an empty database beside a
+// legacy EasybotCE installation. It only selects a path when the existing
+// legacy config or the documented legacy default identifies an existing file.
+func detectLegacySQLitePath(base string) (string, error) {
+	manual := fmt.Errorf("无法确认旧 EasybotCE 数据库，请在 config.json 显式设置 database.sqlitePath 或 database.url")
+	data, err := os.ReadFile(filepath.Join(base, "appsettings.json"))
+	var candidates []string
+	switch {
+	case err == nil:
+		var old fileConfig
+		if json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &old) != nil || old.Database.URL != "" || strings.TrimSpace(old.Database.SQLitePath) == "" {
+			return "", manual
+		}
+		candidates = []string{old.Database.SQLitePath}
+	case os.IsNotExist(err):
+		for _, name := range []string{"easybot.db", "EasybotCE.db"} {
+			path := filepath.Join(base, "appdata", name)
+			if _, err := os.Stat(path); err == nil {
+				candidates = append(candidates, path)
+			} else if !os.IsNotExist(err) {
+				return "", err
+			}
+		}
+		if len(candidates) == 0 {
+			return "", nil
+		}
+	default:
+		return "", err
+	}
+	if len(candidates) != 1 {
+		return "", manual
+	}
+	path := candidates[0]
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(base, path)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", manual
+	}
+	// Only a Core database can be selected automatically. Never migrate an
+	// arbitrary SQLite file just because it was mentioned by appsettings.json.
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro"}
+	if !strings.HasPrefix(u.Path, "/") {
+		u.Path = "/" + u.Path
+	}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return "", manual
+	}
+	defer db.Close()
+	var version int
+	if db.QueryRow("SELECT MAX(version) FROM schema_migrations LEFT JOIN (SELECT kind,detail FROM records LIMIT 0) AS core ON 1=0").Scan(&version) != nil || version < 1 {
+		return "", manual
+	}
+	return path, nil
 }
 
 func normalizeAddress(address, name string) (string, error) {

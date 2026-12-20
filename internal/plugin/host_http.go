@@ -53,10 +53,11 @@ func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []by
 			if err != nil {
 				return nil, err
 			}
-			if !strings.EqualFold(strings.Trim(dialHost, "[]"), host) {
-				return nil, errors.New("HTTP destination changed")
+			dialHost = strings.ToLower(strings.Trim(dialHost, "[]"))
+			if !c.allowedHost(dialHost) {
+				return nil, errors.New("HTTP destination host is not granted")
 			}
-			addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			addresses, err := net.DefaultResolver.LookupIPAddr(ctx, dialHost)
 			if err != nil {
 				return nil, err
 			}

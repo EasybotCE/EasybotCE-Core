@@ -699,6 +699,7 @@ export default function Assets({ plugins, servers }: { plugins: boolean; servers
     list = useData<Resource[]>(kind)
   const [selected, select] = useState<Resource>(),
     [file, set] = useState<File>(),
+    [upgrade, setUpgrade] = useState(false),
     { busy, run } = useAction()
   const [sid, pick] = useState<string>(),
     server = servers.data?.find((v) => v.id === sid)
@@ -715,6 +716,7 @@ export default function Assets({ plugins, servers }: { plugins: boolean; servers
               accept={plugins ? '.js,.zip' : '.zip'}
               onChange={(e) => {
                 set(e.target.files?.[0])
+                setUpgrade(false)
                 e.target.value = ''
               }}
             />
@@ -804,16 +806,19 @@ export default function Assets({ plugins, servers }: { plugins: boolean; servers
               async () => {
                 const data = new FormData()
                 data.append('file', file)
+                if (plugins && upgrade) data.append('upgrade', 'true')
                 await api(kind + '/import', 'POST', data)
               },
               () => {
                 set(undefined)
+                setUpgrade(false)
                 list.reload()
               },
             )
           }
         >
           {file.name} · {bytes(file.size)}
+          {plugins && <Checkbox checked={upgrade} onChange={(event) => setUpgrade(event.target.checked)}>{t('明确升级同 ID 插件', 'Explicitly upgrade the installed plugin with the same ID')}</Checkbox>}
         </Modal>
       )}
     </>

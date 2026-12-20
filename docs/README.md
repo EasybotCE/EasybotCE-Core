@@ -7,14 +7,14 @@
 | 文档 | 状态 | 用途 |
 | --- | --- | --- |
 | [开发说明.md](开发说明.md) | 当前 | 本地开发、构建、配置、数据库和运行边界 |
-| [WEBUI.md](WEBUI.md) | 当前 | 管理台信息架构、服务器实例工作台、主题和交互规范 |
+| [WEBUI.md](WEBUI.md) | 历史设计 | React 管理台重写前的信息架构参考，当前实现以 [管理台设计总览](管理台设计总览.md) 和代码为准 |
 | [API_CALLS.md](API_CALLS.md) | 当前 | 当前管理 HTTP API 与原版 Bridge 协议调用手册 |
 | [API_BRIDGE_SNAPSHOT.md](API_BRIDGE_SNAPSHOT.md) | 已实现 | `GET /api/v1/servers/{serverId}/bridge` 的聚合快照契约 |
 | [SERVER_SCOPE.md](SERVER_SCOPE.md) | 当前 | 服务器作用域的数据归属、隔离规则和现有 HTTP 路由 |
 | [COMMANDS.md](COMMANDS.md) | 当前 | 文本命令、身份权限、模拟、诊断和审计边界 |
 | [SOCIAL_STAGE.md](SOCIAL_STAGE.md) | 当前阶段边界 | OneBot 11、QQ Bot、群/频道发现和验收边界 |
 | [BRIDGE_MCDR.md](BRIDGE_MCDR.md) | 当前部署摘录 | Minecraft Bridge 的部署与快速边界；协议字段以 `API_CALLS.md` 为准 |
-| [项目结构检查.md](项目结构检查.md) | 当前结构参考 | 仓库包、服务和构建结构检查 |
+| [项目结构检查.md](项目结构检查.md) | 历史检查 | 旧版结构记录，不代表当前实现 |
 | [PLAN.md](PLAN.md) | 历史规划 | 初始重建规划基线，不代表当前承诺或实现状态 |
 | [REMAINING_PLAN.md](REMAINING_PLAN.md) | 历史规划 | 后续产品策划和已执行工作包背景，不代表当前实现状态 |
 | [DEVELOP_REVIEW_FIXES.md](DEVELOP_REVIEW_FIXES.md) | 历史记录 | 指定基线版本的代码审查修复对照 |

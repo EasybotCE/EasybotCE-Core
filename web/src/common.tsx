@@ -5,7 +5,8 @@ import i18n from 'i18next'
 import { initReactI18next, useTranslation } from 'react-i18next'
 
 const preferred =
-  localStorage.getItem('language') || (navigator.language.startsWith('en') ? 'en-US' : 'zh-CN')
+  globalThis.localStorage?.getItem('language') ||
+  (typeof navigator !== 'undefined' && navigator.language.startsWith('en') ? 'en-US' : 'zh-CN')
 void i18n.use(initReactI18next).init({
   lng: preferred,
   fallbackLng: 'zh-CN',

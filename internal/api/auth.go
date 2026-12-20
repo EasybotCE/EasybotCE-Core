@@ -2,7 +2,9 @@ package api
 
 import (
 	"errors"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +14,24 @@ import (
 
 func (s *server) security(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
+				if origin := r.Header.Get("Origin"); origin != "" {
+					parsed, err := url.Parse(origin)
+					if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Host, r.Host) {
+						writeJSON(w, http.StatusForbidden, map[string]string{"message": "cross-origin write rejected"})
+						return
+					}
+				}
+				if r.Body != nil && r.ContentLength != 0 && strings.TrimSpace(r.Header.Get("Content-Type")) != "" {
+					mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+					if err != nil || (mediaType != "application/json" && mediaType != "multipart/form-data") {
+						writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"message": "write requests require JSON or multipart content"})
+						return
+					}
+				}
+			}
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.Method != http.MethodOptions {
 			switch r.URL.Path {
 			case "/api/v1/health", "/api/v1/setup/status", "/api/v1/auth/session", "/api/v1/auth/login":

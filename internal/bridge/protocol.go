@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode"
 )
 
 // OpCode values match the numeric Java OpCodeAdapter wire format.
@@ -144,6 +145,9 @@ func bridgeSegments(segments []adaptertypes.Segment) []any {
 		}
 		item := map[string]any{"type": typ}
 		for key, value := range segment.Data {
+			if segment.Type == "text" && key == "text" {
+				value = clampChatLine(value)
+			}
 			item[key] = value
 		}
 		out = append(out, item)
@@ -208,10 +212,18 @@ func decodeHeader(raw []byte) (PacketHeader, error) {
 // clampChatLine trims control characters that would let a remote chat line
 // forge a second line in the Minecraft console or the social platform.
 func clampChatLine(value string) string {
-	value = strings.ReplaceAll(value, "\r", "")
-	value = strings.ReplaceAll(value, "\x00", "")
-	if len(value) > 2000 {
-		value = value[:2000]
+	var out strings.Builder
+	for _, r := range value {
+		if r == '\r' || r == '\n' || r == '\t' {
+			r = ' '
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		if out.Len()+len(string(r)) > 2000 {
+			break
+		}
+		out.WriteRune(r)
 	}
-	return value
+	return out.String()
 }

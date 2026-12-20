@@ -71,7 +71,8 @@ func validateResources(files map[string][]byte) error {
 			if int64(len(data)) > MaxImageBytes {
 				return fmt.Errorf("image %q exceeds the size limit", name)
 			}
-			if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+			width, height, ok := webpDimensions(data)
+			if !ok || width <= 0 || height <= 0 || width > MaxImageDimension || height > MaxImageDimension {
 				return fmt.Errorf("image %q is not a valid WebP file", name)
 			}
 		case ".svg":
@@ -84,6 +85,34 @@ func validateResources(files map[string][]byte) error {
 		}
 	}
 	return nil
+}
+
+func webpDimensions(data []byte) (int, int, bool) {
+	if len(data) < 30 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return 0, 0, false
+	}
+	switch string(data[12:16]) {
+	case "VP8X":
+		if len(data) < 30 {
+			return 0, 0, false
+		}
+		width := 1 + (int(data[24]) | int(data[25])<<8 | int(data[26])<<16)
+		height := 1 + (int(data[27]) | int(data[28])<<8 | int(data[29])<<16)
+		return width, height, true
+	case "VP8 ":
+		if len(data) < 30 || data[23] != 0x9d || data[24] != 0x01 || data[25] != 0x2a {
+			return 0, 0, false
+		}
+		return int(data[26]) | int(data[27])<<8, int(data[28]) | int(data[29])<<8, true
+	case "VP8L":
+		if len(data) < 25 || data[20] != 0x2f {
+			return 0, 0, false
+		}
+		bits := uint32(data[21]) | uint32(data[22])<<8 | uint32(data[23])<<16 | uint32(data[24])<<24
+		return int(bits&0x3fff) + 1, int((bits>>14)&0x3fff) + 1, true
+	default:
+		return 0, 0, false
+	}
 }
 
 func validFontMagic(ext string, data []byte) bool {

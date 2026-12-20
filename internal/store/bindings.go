@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"easybot/internal/model"
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	sqlite "modernc.org/sqlite"
 )
 
 var (
@@ -209,7 +212,10 @@ func (s *Store) confirmBinding(ctx context.Context, expectedServerID string, con
 	now := time.Now().UTC()
 	id := uuid.NewString()
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO player_bindings(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) VALUES(?,?,?,?,?,?,?)`), id, playerUUID, serverID, platformType, accountID, displayName, now); err != nil {
-		return Binding{}, ErrBindingConflict
+		if isBindingUniqueViolation(err) {
+			return Binding{}, ErrBindingConflict
+		}
+		return Binding{}, err
 	}
 	consumption, err := tx.ExecContext(ctx, s.query(`UPDATE binding_challenges SET consumed_at=? WHERE code=? AND consumed_at IS NULL`), now, code)
 	if err != nil {
@@ -229,6 +235,19 @@ func (s *Store) confirmBinding(ctx context.Context, expectedServerID string, con
 		return Binding{}, err
 	}
 	return Binding{ID: id, PlayerUUID: playerUUID, ServerID: serverID, PlatformType: platformType, AccountID: accountID, DisplayName: displayName, BoundAt: now}, nil
+}
+
+func isBindingUniqueViolation(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1062
+	}
+	var postgresErr *pgconn.PgError
+	if errors.As(err, &postgresErr) {
+		return postgresErr.Code == "23505"
+	}
+	var sqliteErr *sqlite.Error
+	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == 19
 }
 
 func (s *Store) ListBindings(ctx context.Context) ([]Binding, error) {

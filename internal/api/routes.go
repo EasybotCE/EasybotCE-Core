@@ -30,6 +30,8 @@ func (s *server) registerAuthRoutes(mux *http.ServeMux) {
 
 func (s *server) registerRecordRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/servers", s.listServers)
+	mux.HandleFunc("GET /api/v1/commands/unassigned", s.listUnassignedCommands)
+	mux.HandleFunc("POST /api/v1/commands/unassigned/{id}/assign", s.assignUnassignedCommand)
 	serverRoute := func(pattern string, handler http.HandlerFunc) {
 		mux.HandleFunc(pattern, s.withServerScope(handler))
 	}
@@ -95,7 +97,7 @@ func (s *server) registerBridgeRoutes(mux *http.ServeMux) {
 	}
 	serverRoute("GET /api/v1/servers/{serverId}/token", s.serverToken)
 	serverRoute("POST /api/v1/servers/{serverId}/console", s.serverConsole)
-	mux.HandleFunc("POST /api/v1/servers/{id}/token", s.rotateServerToken)
+	serverRoute("POST /api/v1/servers/{serverId}/token", s.rotateServerToken)
 }
 
 func (s *server) registerBindingRoutes(mux *http.ServeMux) {

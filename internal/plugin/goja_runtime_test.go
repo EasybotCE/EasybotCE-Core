@@ -47,6 +47,27 @@ module.exports = {
 	}
 }
 
+func TestGojaCommandAliasArrayAndStopCleanup(t *testing.T) {
+	root := t.TempDir()
+	entry := writeRuntimePlugin(t, root, `registerCommand("echo", "hello", {alias: ["hi", "hey"], handler: function () { return "ok"; }}); module.exports = {};`)
+	commands := NewCommandRegistry()
+	runtime := NewGojaRuntime(time.Second, nil)
+	stop, err := runtime.Start(context.Background(), Manifest{ID: "demo"}, entry, Host{
+		Root: root, ServerID: "server-a", Permissions: map[string]bool{"command": true}, Commands: commands,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := commands.ListForServer("server-a")
+	if len(items) != 1 || strings.Join(items[0].Aliases, ",") != "hi,hey" {
+		t.Fatalf("aliases=%+v", items)
+	}
+	stop()
+	if got := commands.ListForServer("server-a"); len(got) != 0 {
+		t.Fatalf("plugin commands survived stop: %+v", got)
+	}
+}
+
 func TestGojaGrantedStorageIsBoundAndPersistent(t *testing.T) {
 	root := t.TempDir()
 	entry := writeRuntimePlugin(t, root, `module.exports = {ready:true}`)
@@ -77,6 +98,17 @@ func TestGojaGrantedStorageIsBoundAndPersistent(t *testing.T) {
 	configValue, err := evalJS(t, runtime, "demo", "server-a", `config.get("limit")`)
 	if err != nil || configValue != float64(5) {
 		t.Fatalf("config defaults: %#v err=%v", configValue, err)
+	}
+}
+
+func TestManifestConfigSchemaDefaultsAreAppliedBeforeBindingValues(t *testing.T) {
+	merged := mergeConfigSchemaDefaults(json.RawMessage(`{"type":"object","properties":{"greeting":{"default":"hello"},"limit":{"default":3}}}`), json.RawMessage(`{"limit":9}`))
+	var values map[string]any
+	if err := json.Unmarshal(merged, &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["greeting"] != "hello" || values["limit"] != float64(9) {
+		t.Fatalf("defaults=%s", merged)
 	}
 }
 

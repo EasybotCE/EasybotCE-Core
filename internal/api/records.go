@@ -1,10 +1,56 @@
 package api
 
 import (
+	"database/sql"
 	"easybot/internal/application"
 	"errors"
 	"net/http"
 )
+
+func (s *server) listUnassignedCommands(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListUnassignedCommands(r.Context())
+	if err != nil {
+		http.Error(w, "database query failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *server) assignUnassignedCommand(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		ServerID string `json:"serverId"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	if request.ServerID == "" {
+		writeStoreError(w, &application.ValidationError{Message: "请选择目标服务器"})
+		return
+	}
+	if _, err := s.store.Get(r.Context(), "servers", request.ServerID); err != nil {
+		writeStoreError(w, &application.ValidationError{Message: "目标服务器不存在"})
+		return
+	}
+	item, err := s.store.Get(r.Context(), "commands", r.PathValue("id"))
+	if err != nil || item.ServerID != "" {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.recordService.ValidateServerCommand(r.Context(), request.ServerID, item.Detail); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if err := s.store.AssignUnassignedCommand(r.Context(), item.ID, request.ServerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "database update failed", http.StatusInternalServerError)
+		return
+	}
+	item.ServerID, item.Enabled = request.ServerID, false
+	writeJSON(w, http.StatusOK, item)
+}
 
 func (s *server) listRecords(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")

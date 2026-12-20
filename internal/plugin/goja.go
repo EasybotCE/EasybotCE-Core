@@ -101,6 +101,9 @@ func (g *GojaRuntime) Start(ctx context.Context, manifest Manifest, entry string
 			if host.UI != nil {
 				host.UI.UnregisterPluginServer(host.PluginID, host.ServerID)
 			}
+			if host.Commands != nil {
+				host.Commands.UnregisterPluginServer(host.PluginID, host.ServerID)
+			}
 			g.mu.Lock()
 			if g.runtimes[key] == instance {
 				delete(g.runtimes, key)
@@ -374,7 +377,15 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			}
 			var aliases []string
 			if aliasObj, ok := options["alias"].(*goja.Object); ok {
-				aliases = aliasObj.Keys()
+				if aliasObj.ClassName() == "Array" {
+					if values, ok := aliasObj.Export().([]any); ok {
+						for _, value := range values {
+							aliases = append(aliases, fmt.Sprint(value))
+						}
+					}
+				} else {
+					aliases = aliasObj.Keys()
+				}
 			}
 			return host.Commands.Register(PluginCommand{
 				PluginID: host.PluginID, ServerID: host.ServerID, ID: id, Keyword: keyword, Prefix: prefix, Match: match, Aliases: aliases, Permission: permission,

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"easybot/internal/rendering"
+	"github.com/google/uuid"
 )
 
 type Installed struct {
@@ -36,6 +37,7 @@ type DraftVersion struct {
 // Version is a previously published template kept for rollback. Content lives in
 // its own directory so a rollback is a rename rather than a re-import.
 type Version struct {
+	ID         string    `json:"id"`
 	Version    string    `json:"version"`
 	Manifest   Manifest  `json:"manifest"`
 	Root       string    `json:"root"`
@@ -204,7 +206,7 @@ func (s *Service) install(ctx context.Context, l Loaded) (Installed, error) {
 		return Installed{}, err
 	}
 	if hadCurrent {
-		versions := append(append([]Version(nil), old.Versions...), Version{Version: old.Manifest.Version, Manifest: old.Manifest, Root: archiveRoot, ArchivedAt: now})
+		versions := append(append([]Version(nil), old.Versions...), Version{ID: uuid.NewString(), Version: old.Manifest.Version, Manifest: old.Manifest, Root: archiveRoot, ArchivedAt: now})
 		pruned, removed := pruneVersions(versions, maxTemplateVersions)
 		item.Versions = pruned
 		for _, root := range removed {
