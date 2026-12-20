@@ -3,8 +3,10 @@ package api
 import (
 	"errors"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -12,23 +14,81 @@ import (
 	"easybot/internal/application"
 )
 
+func canonicalOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	port := u.Port()
+	switch u.Scheme {
+	case "http":
+		if port == "" {
+			port = "80"
+		}
+	case "https":
+		if port == "" {
+			port = "443"
+		}
+	default:
+		return ""
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return ""
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), strconv.Itoa(int(n)))
+}
+
+func validWriteOrigin(r *http.Request, publicOrigin string) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		return true
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	if publicOrigin == "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		publicOrigin = scheme + "://" + r.Host
+	}
+	want := canonicalOrigin(publicOrigin)
+	return want != "" && canonicalOrigin(origins[0]) == want
+}
+
+func validWriteType(r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	if len(r.Header.Values("Content-Type")) != 1 {
+		return false
+	}
+	typ, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	upload := r.Method == http.MethodPost && (r.URL.Path == "/api/v1/plugins/import" || r.URL.Path == "/api/v1/templates/import" || (len(parts) == 6 && strings.HasPrefix(r.URL.Path, "/api/v1/templates/") && parts[4] != "" && parts[5] == "draft"))
+	if upload {
+		return typ == "multipart/form-data" && params["boundary"] != ""
+	}
+	return typ == "application/json"
+}
+
 func (s *server) security(next http.Handler) http.Handler {
+	publicOrigin := strings.TrimSpace(os.Getenv("EASYBOT_PUBLIC_ORIGIN"))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
-				if origin := r.Header.Get("Origin"); origin != "" {
-					parsed, err := url.Parse(origin)
-					if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Host, r.Host) {
-						writeJSON(w, http.StatusForbidden, map[string]string{"message": "cross-origin write rejected"})
-						return
-					}
+				if !validWriteOrigin(r, publicOrigin) {
+					writeJSON(w, http.StatusForbidden, map[string]string{"message": "cross-origin write rejected: check Host and EASYBOT_PUBLIC_ORIGIN"})
+					return
 				}
-				if r.Body != nil && r.ContentLength != 0 && strings.TrimSpace(r.Header.Get("Content-Type")) != "" {
-					mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-					if err != nil || (mediaType != "application/json" && mediaType != "multipart/form-data") {
-						writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"message": "write requests require JSON or multipart content"})
-						return
-					}
+				if !validWriteType(r) {
+					writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"message": "use application/json, or multipart/form-data for ZIP uploads"})
+					return
 				}
 			}
 		}
@@ -109,7 +169,7 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, Secure: r.TLS != nil || strings.HasPrefix(canonicalOrigin(strings.TrimSpace(os.Getenv("EASYBOT_PUBLIC_ORIGIN"))), "https://"), SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -129,5 +189,5 @@ func (s *server) allowLogin(remote string) bool {
 func sessionHash(token string) string { return application.SessionHash(token) }
 
 func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", Expires: expires, MaxAge: int(time.Until(expires).Seconds()), HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", Expires: expires, MaxAge: int(time.Until(expires).Seconds()), HttpOnly: true, Secure: r.TLS != nil || strings.HasPrefix(canonicalOrigin(strings.TrimSpace(os.Getenv("EASYBOT_PUBLIC_ORIGIN"))), "https://"), SameSite: http.SameSiteStrictMode})
 }

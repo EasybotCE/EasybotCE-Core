@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	adaptertypes "easybot/internal/adapter/types"
@@ -25,14 +27,27 @@ const HeartbeatInterval = 120 * time.Second
 // identifyTimeout bounds how long a socket may stay unauthenticated.
 const identifyTimeout = 10 * time.Second
 
+// Idle sockets are checked independently of heartbeats. A revocation is
+// detected within one poll interval plus the database timeout (5s + 3s).
+const authInterval = 5 * time.Second
+const authGrace = 15 * time.Second
+
+type handshakeWindow struct {
+	active, failed int
+	until          time.Time
+}
+type socialEvent struct {
+	session *session
+	run     func()
+}
+
 var (
 	ErrServerOffline = errors.New("minecraft server is not connected")
 	ErrUnknownServer = errors.New("minecraft server not found")
 )
 
-// Callbacks are the host-side reactions to plugin events. All of them are
-// optional and are invoked from the socket read goroutine, so they must not
-// block for long.
+// Chat, enter/exit and death callbacks run in one bounded FIFO per server.
+// Request callbacks run on the socket reader and should return promptly.
 type Callbacks struct {
 	OnChat func(serverID string, packet SyncMessagePacket)
 	// OnStartBind and OnGetSocialAccount implement binding calls from the official game plugins.
@@ -62,6 +77,7 @@ type Status struct {
 	LastSeenAt        *time.Time `json:"lastSeenAt,omitempty"`
 	OnlinePlayers     int        `json:"onlinePlayers"`
 	PlayersKnown      bool       `json:"playersKnown"`
+	DroppedEvents     uint64     `json:"droppedEvents"`
 	LastError         string     `json:"lastError,omitempty"`
 }
 
@@ -73,68 +89,176 @@ type Manager struct {
 	call    Callbacks
 	upgrade websocket.Upgrader
 
-	mu         sync.RWMutex
-	sessions   map[string]*session
-	statuses   map[string]Status
-	closed     bool
-	chatWork   chan func()
-	handshakes chan struct{}
+	mu             sync.RWMutex
+	sessions       map[string]*session
+	statuses       map[string]Status
+	closed         bool
+	queues         map[string][]socialEvent
+	pending        map[string]*handshakeWindow
+	connections    map[*websocket.Conn]struct{}
+	workers        sync.WaitGroup
+	handshakes     chan struct{}
+	maxConnections int
 }
 
 func NewManager(db Repository, logger *slog.Logger, callbacks Callbacks) *Manager {
-	manager := &Manager{
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Manager{
 		db: db, logger: logger, call: callbacks, sessions: make(map[string]*session), statuses: make(map[string]Status),
-		upgrade:  websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }},
-		chatWork: make(chan func(), 64), handshakes: make(chan struct{}, 64),
+		upgrade: websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }},
+		queues:  make(map[string][]socialEvent), pending: make(map[string]*handshakeWindow),
+		connections: make(map[*websocket.Conn]struct{}), handshakes: make(chan struct{}, 64),
 	}
-	for i := 0; i < 4; i++ {
-		go func() {
-			for work := range manager.chatWork {
-				work()
-			}
-		}()
-	}
-	return manager
 }
 
-func (m *Manager) enqueueChat(work func()) {
-	select {
-	case m.chatWork <- work:
-	default:
+// SetMaxConnections sets the optional active-server limit. Zero is unlimited.
+func (m *Manager) SetMaxConnections(limit int) {
+	m.mu.Lock()
+	m.maxConnections = limit
+	m.mu.Unlock()
+}
+
+func (m *Manager) enqueueSocial(s *session, work func()) {
+	m.mu.Lock()
+	id := s.serverID
+	if m.closed || m.sessions[id] != s {
+		m.mu.Unlock()
+		return
+	}
+	queue, running := m.queues[id]
+	if len(queue) >= 64 {
+		status := m.statuses[id]
+		status.DroppedEvents++
+		status.LastError = "Bridge 消息队列已满"
+		m.statuses[id] = status
+		m.mu.Unlock()
 		if m.logger != nil {
-			m.logger.Warn("bridge chat callback queue full")
+			m.logger.Warn("bridge callback queue full", "server_id", id, "dropped", status.DroppedEvents)
+		}
+		return
+	}
+	m.queues[id] = append(queue, socialEvent{s, work})
+	if !running {
+		m.workers.Add(1)
+		go m.runSocial(id)
+	}
+	m.mu.Unlock()
+}
+func (m *Manager) runSocial(id string) {
+	defer m.workers.Done()
+	for {
+		m.mu.Lock()
+		queue := m.queues[id]
+		if m.closed || len(queue) == 0 {
+			delete(m.queues, id)
+			m.mu.Unlock()
+			return
+		}
+		event := queue[0]
+		queue[0] = socialEvent{}
+		m.queues[id] = queue[1:]
+		active := m.sessions[id] == event.session
+		m.mu.Unlock()
+		if active && !event.session.suspended.Load() {
+			event.run()
 		}
 	}
 }
 
+// Count only pending and failed identifications. Successful clients behind
+// the same NAT can keep their sockets without consuming handshake slots.
+func (m *Manager) reserveHandshake(ip string) func(bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	now := time.Now()
+	for key, w := range m.pending {
+		if w.active == 0 && !now.Before(w.until) {
+			delete(m.pending, key)
+		}
+	}
+	w := m.pending[ip]
+	if w == nil {
+		if len(m.pending) >= 4096 {
+			return nil
+		}
+		w = &handshakeWindow{}
+		m.pending[ip] = w
+	}
+	if !now.Before(w.until) {
+		w.failed = 0
+		w.until = now.Add(identifyTimeout)
+	}
+	if w.active >= 8 || w.failed >= 16 {
+		return nil
+	}
+	w.active++
+	var once sync.Once
+	return func(ok bool) {
+		once.Do(func() {
+			m.mu.Lock()
+			w.active--
+			if !ok {
+				w.failed++
+			}
+			if w.failed == 0 && w.active == 0 {
+				delete(m.pending, ip)
+			}
+			m.mu.Unlock()
+			<-m.handshakes
+		})
+	}
+}
+
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
 	select {
 	case m.handshakes <- struct{}{}:
-		defer func() { <-m.handshakes }()
 	default:
+		w.Header().Set("Retry-After", "10")
 		http.Error(w, "too many Bridge handshakes", http.StatusServiceUnavailable)
 		return
 	}
-	m.mu.RLock()
-	closed := m.closed
-	m.mu.RUnlock()
-	if closed {
-		http.Error(w, "bridge is shutting down", http.StatusServiceUnavailable)
+	release := m.reserveHandshake(ip)
+	if release == nil {
+		<-m.handshakes
+		w.Header().Set("Retry-After", "10")
+		http.Error(w, "Bridge handshake limit", http.StatusTooManyRequests)
 		return
 	}
-
+	defer release(false)
 	conn, err := m.upgrade.Upgrade(w, r, nil)
 	if err != nil {
 		m.logger.Warn("bridge upgrade failed", "remote", r.RemoteAddr, "error", err)
 		return
 	}
-	m.serve(conn, r.RemoteAddr)
+	defer conn.Close()
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.connections[conn] = struct{}{}
+	m.workers.Add(1)
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.connections, conn)
+		m.mu.Unlock()
+		m.workers.Done()
+	}()
+	m.serve(conn, r.RemoteAddr, release)
 }
 
-func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
+func (m *Manager) serve(conn *websocket.Conn, remoteAddr string, release func(bool)) {
 	conn.SetReadLimit(maxFrameSize)
-	defer conn.Close()
-
 	s := &session{id: uuid.NewString(), conn: conn, remoteAddr: remoteAddr, pending: make(map[string]chan []byte)}
 
 	if err := s.writeJSON(HelloPacket{
@@ -181,6 +305,7 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 	s.writeMu.Lock()
 	if !m.register(s) {
 		s.writeMu.Unlock()
+		s.writeClose(websocket.CloseTryAgainLater, "Bridge 暂停接入或已达连接上限")
 		return
 	}
 	defer m.unregister(s)
@@ -189,12 +314,29 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 		s.writeClose(websocket.ClosePolicyViolation, "服务器授权已失效或暂时不可用")
 		return
 	}
+	release(true)
 	err = s.writeJSONLocked(IdentifySuccessPacket{Op: OpIdentifySuccess, ServerName: record.Name, SupportGetPluginList: false})
 	s.writeMu.Unlock()
 	if err != nil {
 		return
 	}
 
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(authInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				m.sessionAuthorized(s)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
 	m.logger.Info("minecraft bridge connected",
 		"server", record.Name, "server_id", record.ID, "plugin", identify.PluginVersion,
 		"description", identify.ServerDescription, "remote", remoteAddr)
@@ -211,8 +353,8 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 		if err != nil {
 			return
 		}
-		if s.authorizationDue() && !m.sessionAuthorized(s) {
-			return
+		if s.suspended.Load() {
+			continue
 		}
 		if kind != websocket.TextMessage || !m.handleFrame(s, raw) {
 			m.markError(s, "无效的 Bridge 消息或重复鉴权")
@@ -290,7 +432,8 @@ func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 			return
 		}
 		if m.call.OnChat != nil {
-			m.enqueueChat(func() { m.call.OnChat(s.serverID, packet) })
+			packet.Player.PlayerName = clampChatLine(packet.Player.PlayerName)
+			m.enqueueSocial(s, func() { m.call.OnChat(s.serverID, packet) })
 		}
 	case ExecSyncEnterExitMessage:
 		var packet SyncEnterExitMessagePacket
@@ -307,7 +450,9 @@ func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 			m.adjustPlayers(s.serverID, delta)
 		}
 		if m.call.OnEnterExit != nil {
-			m.call.OnEnterExit(s.serverID, packet)
+			packet.Player.PlayerName = clampChatLine(packet.Player.PlayerName)
+			packet.Players = clampChatLine(packet.Players)
+			m.enqueueSocial(s, func() { m.call.OnEnterExit(s.serverID, packet) })
 		}
 	case ExecSyncDeathMessage:
 		var packet SyncDeathMessagePacket
@@ -315,7 +460,10 @@ func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 			return
 		}
 		if m.call.OnDeath != nil {
-			m.call.OnDeath(s.serverID, packet)
+			packet.Player.PlayerName = clampChatLine(packet.Player.PlayerName)
+			packet.Raw = clampChatLine(packet.Raw)
+			packet.Killer = clampChatLine(packet.Killer)
+			m.enqueueSocial(s, func() { m.call.OnDeath(s.serverID, packet) })
 		}
 	case ExecServerStateChanged:
 		var packet ServerStatePacket
@@ -455,6 +603,10 @@ func (m *Manager) register(s *session) bool {
 		return false
 	}
 	previous := m.sessions[s.serverID]
+	if previous == nil && m.maxConnections > 0 && len(m.sessions) >= m.maxConnections {
+		m.mu.Unlock()
+		return false
+	}
 	m.sessions[s.serverID] = s
 	now := time.Now().UTC()
 	m.statuses[s.serverID] = Status{
@@ -504,20 +656,21 @@ func (m *Manager) markError(s *session, message string) {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
-	sessions := make([]*session, 0, len(m.sessions))
-	for _, s := range m.sessions {
-		sessions = append(sessions, s)
+	connections := make([]*websocket.Conn, 0, len(m.connections))
+	for conn := range m.connections {
+		connections = append(connections, conn)
 	}
 	m.mu.Unlock()
-	for _, s := range sessions {
-		m.closeWith(s, "Bridge 服务已停止")
+	for _, conn := range connections {
+		_ = conn.Close()
 	}
+	m.workers.Wait()
 }
 
 func (m *Manager) touch(s *session) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sessions[s.serverID] != s {
+	if m.closed || m.sessions[s.serverID] != s {
 		return false
 	}
 	status := m.statuses[s.serverID]
@@ -645,6 +798,8 @@ func (m *Manager) authorized(s *session) bool {
 }
 
 func (m *Manager) sessionAuthorized(s *session) bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	record, err := m.db.Get(ctx, "servers", s.serverID)
@@ -656,9 +811,18 @@ func (m *Manager) sessionAuthorized(s *session) bool {
 		if m.logger != nil {
 			m.logger.Warn("bridge authorization check unavailable", "server_id", s.serverID, "error", err)
 		}
-		return m.session(s.serverID) == s
+		s.suspended.Store(true)
+		if s.unavailableSince.IsZero() {
+			s.unavailableSince = time.Now()
+		}
+		if time.Since(s.unavailableSince) >= authGrace {
+			m.closeWith(s, "服务器授权检查超时")
+		}
+		return false
 	}
 	if record.Enabled && tokensEqual(ServerToken(record), s.token) && m.session(s.serverID) == s {
+		s.unavailableSince = time.Time{}
+		s.suspended.Store(false)
 		return true
 	}
 	m.closeWith(s, "服务器授权已失效或暂时不可用")
@@ -672,6 +836,7 @@ func (m *Manager) session(serverID string) *session {
 }
 
 func (m *Manager) closeWith(s *session, reason string) {
+	s.suspended.Store(true)
 	s.writeClose(websocket.CloseNormalClosure, reason)
 	_ = s.conn.Close()
 }
@@ -698,21 +863,12 @@ type session struct {
 	description   string
 	conn          *websocket.Conn
 
-	writeMu   sync.Mutex
-	pendingMu sync.Mutex
-	pending   map[string]chan []byte
-	authMu    sync.Mutex
-	lastAuth  time.Time
-}
-
-func (s *session) authorizationDue() bool {
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	if !s.lastAuth.IsZero() && time.Since(s.lastAuth) < 5*time.Second {
-		return false
-	}
-	s.lastAuth = time.Now()
-	return true
+	writeMu          sync.Mutex
+	pendingMu        sync.Mutex
+	pending          map[string]chan []byte
+	authMu           sync.Mutex
+	unavailableSince time.Time
+	suspended        atomic.Bool
 }
 
 func (s *session) writeJSON(value any) error {

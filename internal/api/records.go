@@ -1,55 +1,93 @@
 package api
 
 import (
-	"database/sql"
 	"easybot/internal/application"
+	"easybot/internal/store"
 	"errors"
 	"net/http"
+	"strconv"
 )
 
 func (s *server) listUnassignedCommands(w http.ResponseWriter, r *http.Request) {
-	items, err := s.store.ListUnassignedCommands(r.Context())
+	q := r.URL.Query()
+	limit, offset := 0, 0
+	if q.Has("limit") || q.Has("offset") {
+		limit, _ = strconv.Atoi(q.Get("limit"))
+		var err error
+		if q.Has("offset") {
+			offset, err = strconv.Atoi(q.Get("offset"))
+		}
+		if err != nil || limit < 1 || limit > 100 || offset < 0 {
+			http.Error(w, "invalid pagination", 400)
+			return
+		}
+	}
+	items, err := s.store.UnassignedPage(r.Context(), limit, offset)
 	if err != nil {
-		http.Error(w, "database query failed", http.StatusInternalServerError)
+		http.Error(w, "database query failed", 500)
 		return
 	}
-	writeJSON(w, http.StatusOK, items)
+	if sid := q.Get("serverId"); sid != "" {
+		if _, err := s.store.Get(r.Context(), "servers", sid); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		type preview struct {
+			store.Record
+			Reason string `json:"reason,omitempty"`
+		}
+		result := make([]preview, 0, len(items))
+		for _, item := range items {
+			p := preview{Record: item}
+			if err := s.recordService.ValidateServerCommand(r.Context(), sid, item.Detail); err != nil {
+				p.Reason = err.Error()
+			}
+			result = append(result, p)
+		}
+		writeJSON(w, 200, result)
+		return
+	}
+	writeJSON(w, 200, items)
 }
 
 func (s *server) assignUnassignedCommand(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		ServerID string `json:"serverId"`
+	var req struct {
+		ServerID string  `json:"serverId"`
+		Detail   *string `json:"detail"`
 	}
-	if !decode(w, r, &request) {
+	if !decode(w, r, &req) {
 		return
 	}
-	if request.ServerID == "" {
+	if req.ServerID == "" {
 		writeStoreError(w, &application.ValidationError{Message: "请选择目标服务器"})
 		return
 	}
-	if _, err := s.store.Get(r.Context(), "servers", request.ServerID); err != nil {
-		writeStoreError(w, &application.ValidationError{Message: "目标服务器不存在"})
-		return
-	}
-	item, err := s.store.Get(r.Context(), "commands", r.PathValue("id"))
-	if err != nil || item.ServerID != "" {
-		http.NotFound(w, r)
-		return
-	}
-	if err := s.recordService.ValidateServerCommand(r.Context(), request.ServerID, item.Detail); err != nil {
+	item, err := s.store.ResolveLegacyCommand(r.Context(), r.PathValue("id"), req.ServerID, req.Detail, func(view store.CommandSnapshot, detail string) error {
+		return application.NewRecords(view).ValidateServerCommand(r.Context(), req.ServerID, detail)
+	})
+	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	if err := s.store.AssignUnassignedCommand(r.Context(), item.ID, request.ServerID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			http.NotFound(w, r)
-			return
-		}
-		http.Error(w, "database update failed", http.StatusInternalServerError)
+	writeJSON(w, 200, item)
+}
+
+func (s *server) discardUnassignedCommand(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if !decode(w, r, &req) {
 		return
 	}
-	item.ServerID, item.Enabled = request.ServerID, false
-	writeJSON(w, http.StatusOK, item)
+	if !req.Confirm {
+		writeStoreError(w, &application.ValidationError{Message: "请确认放弃迁移"})
+		return
+	}
+	if _, err := s.store.ResolveLegacyCommand(r.Context(), r.PathValue("id"), "", nil, nil); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) listRecords(w http.ResponseWriter, r *http.Request) {

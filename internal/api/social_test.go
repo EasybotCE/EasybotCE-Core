@@ -32,6 +32,7 @@ func TestSocialDirectoryIsDiscoveryOnly(t *testing.T) {
 	handler := New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(10, nil))
 	request := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
 		if auth {
 			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		}

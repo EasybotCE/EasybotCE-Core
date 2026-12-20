@@ -4,8 +4,16 @@ import { ArrowLeftOutlined } from '@ant-design/icons'
 import i18n from 'i18next'
 import { initReactI18next, useTranslation } from 'react-i18next'
 
+export function preference(key: string, value?: string) {
+  try {
+    if (value === undefined) return globalThis.localStorage?.getItem(key)
+    globalThis.localStorage?.setItem(key, value)
+  } catch {
+    return null
+  }
+}
 const preferred =
-  globalThis.localStorage?.getItem('language') ||
+  preference('language') ||
   (typeof navigator !== 'undefined' && navigator.language.startsWith('en') ? 'en-US' : 'zh-CN')
 void i18n.use(initReactI18next).init({
   lng: preferred,
@@ -132,7 +140,7 @@ export function useData<T>(path: string, interval = 0) {
         const data = await api<T>(path, 'GET', undefined, controller.signal)
         if (!controller.signal.aborted && requestVersion.current === version) set({ path, data })
       } catch (e) {
-        if (!controller.signal.aborted && requestVersion.current === version) set({ path, error: String(e) })
+        if (!controller.signal.aborted && requestVersion.current === version) set({ path, error: e instanceof Error ? e.message : String(e) })
       }
       if (interval && !controller.signal.aborted && requestVersion.current === version)
         timer = window.setTimeout(load, interval)

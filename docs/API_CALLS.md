@@ -13,6 +13,10 @@
 
 管理 API 的 JSON 请求使用 `Content-Type: application/json`，请求体最大 1 MiB。除健康检查、登录和会话检查等明确公开的路径外，`/api/v1/*` 需要管理登录 cookie；Bridge 使用单独的服务器令牌，不使用管理 cookie。
 
+写请求（POST、PUT、PATCH、DELETE）携带 Origin 时须与当前请求的协议、主机名和有效端口匹配。HTTP 80 和 HTTPS 443 可省略端口。反代可配置 `EASYBOT_PUBLIC_ORIGIN`，详见[部署说明](开发说明.md#反向代理)。来源不符返回 403。非空请求体须声明 JSON 类型，只有插件导入、模板 ZIP 导入和模板草稿上传使用带 boundary 的 multipart/form-data。类型错误返回 415。
+
+启动横幅、`GET /api/v1/health` 返回的 `version` 与 `GET /api/v1/app/info` 的 `data.app.version` 共用带 v 前缀的版本号，开发默认值为 `v0.1.0-dev`。
+
 ## 2. 管理 API 登录
 
 首次启动后，使用 `config.json` 中的 `auth.password` 登录。成功响应会设置 `HttpOnly`、`SameSite=Strict` 的 `easybot_session` cookie，有效期 7 天。建议让 HTTP 客户端自动保存并回送 cookie；当前 API 不接受 Bearer token 鉴权。
@@ -128,6 +132,16 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 - [QQ 官方群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 使用 OpenID 和游标分页。列表及详情需白名单（11253）。[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) 必须明确授权 `remove_member`。[移除接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html) 每次提交一人，便于核对回执。40103011 表示管理端未启用，40103012 表示群主未授权。平台限流时不自动重试移除。
 - [Satori](https://satori.chat/zh-CN/introduction.html) 为后续协议参考，当前未接入。
 
+### 旧命令迁移
+
+以下接口仅供已登录的本地管理员使用。已归属的命令不能再次迁移。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /api/v1/commands/unassigned` | 未归属命令数组。可传 `serverId` 获取目标服校验失败的 `reason`。分页使用 `limit`（1–100）和 `offset`（默认 0）。 |
+| `POST /api/v1/commands/unassigned/{id}/assign` | 请求包含 `serverId` 和可选的 JSON 字符串 `detail`。省略时校验原配置。成功返回同一 ID 的已停用记录及更新后的时间。服务器或待迁入记录不存在返回 404，校验失败返回 400。 |
+| `DELETE /api/v1/commands/unassigned/{id}` | 请求体为 `{"confirm":true}`。从全局待迁移列表移除并返回 204。迁入和放弃都在同一事务内将原定义记入 `workspace_audit` 的 `legacy-command` 分类。 |
+
 ## 4. 配置 Minecraft 与社交群同步
 
 服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。服务器记录中的 `address` 是身份/备注字段，不是 Bridge 拨号目标；Bridge 监听地址、端口、TLS 和路径属于 Core 全局配置。
@@ -197,6 +211,8 @@ Core 只接受能唯一匹配到一条已启用记录的令牌。多条记录共
 | `5` | 双向 | Callback，使用 `callback_id` 对应请求 |
 
 Core 在 Hello 中通告 `interval: 120` 秒。插件应保持连接并定期发心跳，建议不超过该间隔。Core 读超时约为 270 秒。连接意外关闭后，插件应退避重连并重新执行令牌鉴权。
+
+握手期间最多允许 64 个并发连接，每个来源 IP 最多同时 8 个，10 秒窗口内失败 16 次将受限。限流时返回 429 或 503 并带 Retry-After。认证通过即释放握手名额。已认证服务器上限由 `bridge.maxConnections` 独立控制。每 5 秒复核授权，查询超时 3 秒。存储异常时暂停业务，连续不可用满 15 秒后在复核时断开。聊天、进退服和死亡消息按服排队，每服最多等待 64 条，队列满时丢弃新事件并增加状态中的 `droppedEvents`。
 
 ## 6. Minecraft 插件到 Core 的操作
 
@@ -509,7 +525,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 | `POST /api/v1/plugins/import` | 上传插件（ZIP 或 JS），`multipart/form-data` 字段 `file`；可选 `upgrade=true` 表示升级安装 |
 | `DELETE /api/v1/plugins/{pluginId}` | 删除插件；仍被服务器绑定时返回错误 |
 | `POST /api/v1/plugins/{pluginId}/enable`、`disable`、`reload` | 全局资源状态与重载 |
-| `GET /api/v1/plugins/{pluginId}/logs` | 该插件最近日志 |
+| `GET /api/v1/plugins/{pluginId}/logs` | 该插件最近日志。可用 `serverId` 过滤单服实例，未指定时包含该插件的安装错误。 |
 | `GET /api/v1/plugins/{pluginId}/events` | 当前事件订阅，不含处理器实现 |
 | `GET /api/v1/plugins/{pluginId}/permissions` | 插件声明的权限 |
 
@@ -558,7 +574,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 - Core 不打包 Minecraft 插件。插件列表能力声明为 false。跨平台确认、在线更新与任意扩展 RPC 未开放，不支持的请求带有回调 ID 时会收到错误回执。
 - `go test ./internal/bridge` 覆盖鉴权、重复令牌、连接撤销、双向转发、状态与绑定回调。另以原版 Java Bridge 1.7.1、1.7.5、1.7.6 和模拟游戏端在本机验证了协议互通。
 - 尚未由此文档或自动化测试证明：指定 Minecraft 插件成功加载、真实游戏内聊天双向收发、Paper/Spigot/Folia 兼容、公网 WSS、真实命令执行效果及插件侧权限行为。部署后应先用测试服验证，并把 `online` 状态、游戏内消息和服务器日志作为端到端证据。
-- 模板与插件（第 11、12 节）：真实浏览器渲染已在本机 Edge 验证，生成有效 PNG 并通过渲染任务与受控图片读取校验；真实插件样例已通过自动化验收，覆盖命令、事件、页面、存储、两服隔离与禁用后失效。仍未验证：真实平台图片送达（缺 OneBot/QQ 凭据）、渲染并发压测与最低配置、恶意外链/超大文件/死循环的完整对抗测试集。插件为 Goja 同进程运行，不是操作系统级沙箱。
+- 模板与插件（第 11、12 节）：本机 Edge 已验证入口像素、上下文和进程退出后恢复。插件通过内联 JavaScript 夹具模拟验证，真实包待验收，覆盖命令、事件、页面、存储、两服隔离与禁用后失效。仍未验证：真实平台图片送达（缺 OneBot/QQ 凭据）、渲染并发压测与最低配置、恶意外链/超大文件/死循环的完整对抗测试集。插件为 Goja 同进程运行，不是操作系统级沙箱。
 
 ## 12. 实现位置
 

@@ -153,6 +153,7 @@ func TestGatewayToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	}
 	request := func(path string, body string, auth bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
 		if auth {
 			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		}

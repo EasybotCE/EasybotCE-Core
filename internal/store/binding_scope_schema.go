@@ -30,6 +30,10 @@ func (s *Store) migrateBindingScope(ctx context.Context) error {
 	return err
 }
 
+func legacyAccountKey(columns []string) bool {
+	return bindingUniqueColumns(columns, "platform_type", "account_id") || bindingUniqueColumns(columns, "platform_type", "account_id", "server_id")
+}
+
 // migrateBindingAccountMultiplicity removes the legacy uniqueness constraint
 // that limited each social account to one player per server. The binding limit
 // is enforced by the application policy and may allow multiple players.
@@ -60,6 +64,7 @@ func (s *Store) migrateBindingAccountMultiplicity(ctx context.Context) error {
 		}
 		rows.Close()
 		removeInlineConstraint := false
+		obsolete := map[string]bool{}
 		for _, index := range indexes {
 			if index.unique == 0 {
 				continue
@@ -86,11 +91,16 @@ func (s *Store) migrateBindingAccountMultiplicity(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if bindingUniqueColumns(names, "platform_type", "account_id", "server_id") && index.origin == "u" {
-				removeInlineConstraint = true
+			if legacyAccountKey(names) {
+				if index.origin == "u" {
+					removeInlineConstraint = true
+				}
+				if index.origin == "c" {
+					obsolete[index.name] = true
+				}
 			}
 		}
-		if !removeInlineConstraint {
+		if !removeInlineConstraint && len(obsolete) == 0 {
 			return nil
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -98,13 +108,43 @@ func (s *Store) migrateBindingAccountMultiplicity(ctx context.Context) error {
 			return err
 		}
 		defer tx.Rollback()
+		for name := range obsolete {
+			if _, err := tx.ExecContext(ctx, "DROP INDEX "+quoteBindingIdentifier("sqlite", name)); err != nil {
+				return err
+			}
+		}
+		if !removeInlineConstraint {
+			return tx.Commit()
+		}
+		objects, err := tx.QueryContext(ctx, `SELECT sql FROM sqlite_master WHERE tbl_name='player_bindings' AND type IN ('index','trigger') AND sql IS NOT NULL`)
+		if err != nil {
+			return err
+		}
+		var restore []string
+		for objects.Next() {
+			var stmt string
+			if err = objects.Scan(&stmt); err != nil {
+				objects.Close()
+				return err
+			}
+			restore = append(restore, stmt)
+		}
+		err = objects.Err()
+		objects.Close()
+		if err != nil {
+			return err
+		}
 		for _, statement := range []string{
 			`CREATE TABLE player_bindings_m19 (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(player_uuid,platform_type,server_id))`,
 			`INSERT INTO player_bindings_m19(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings`,
 			`DROP TABLE player_bindings`, `ALTER TABLE player_bindings_m19 RENAME TO player_bindings`,
-			`CREATE INDEX IF NOT EXISTS idx_binding_player ON player_bindings(player_uuid)`,
 		} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		for _, stmt := range append(restore, "CREATE INDEX IF NOT EXISTS idx_binding_player ON player_bindings(player_uuid)") {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return err
 			}
 		}
@@ -121,7 +161,7 @@ func (s *Store) migrateBindingAccountMultiplicity(ctx context.Context) error {
 				rows.Close()
 				return err
 			}
-			if bindingUniqueColumns(strings.Split(columns, ","), "platform_type", "account_id", "server_id") {
+			if legacyAccountKey(strings.Split(columns, ",")) {
 				names = append(names, name)
 			}
 		}
@@ -147,7 +187,7 @@ func (s *Store) migrateBindingAccountMultiplicity(ctx context.Context) error {
 				rows.Close()
 				return err
 			}
-			if bindingUniqueColumns(strings.Split(columns, ","), "platform_type", "account_id", "server_id") {
+			if legacyAccountKey(strings.Split(columns, ",")) {
 				names = append(names, name)
 			}
 		}

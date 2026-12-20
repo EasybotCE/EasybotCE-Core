@@ -47,8 +47,8 @@ export function BindingForm({ path }: { path: string }) {
   const update = (v: Partial<Policy>) => set({ ...p, ...v })
   useDirty(!!draft)
   const fields = [
-    ['kickMessage', t('拒绝进服', 'Join rejected'), '请先绑定账号：在群内发送 绑定 #code'],
-    ['success', t('绑定成功', 'Success'), '绑定成功。'],
+    ['kickMessage', t('拒绝进服', 'Join rejected'), t('请先绑定账号：在群内发送 绑定 #code', 'Send 绑定 #code in the group to link your account.')],
+    ['success', t('绑定成功', 'Success'), t('绑定成功。', 'Account linked.')],
     ['expired', t('验证码失效', 'Expired'), ''],
     ['conflict', t('身份冲突', 'Conflict'), ''],
     ['limit', t('达到上限', 'Limit reached'), ''],
@@ -138,11 +138,11 @@ export function BindingForm({ path }: { path: string }) {
                   )}
                   <small>
                     {t('预览', 'Preview')} ·{' '}
-                    {(p[key] || placeholder || '绑定失败：验证码无效、已过期或账号冲突。')
+                    {(p[key] || placeholder || t('绑定失败：验证码无效、已过期或账号冲突。', 'Link failed. Invalid or expired code, or account conflict.'))
                       .replaceAll('#code', 'ABCD')
                       .replaceAll('#time', p.lifetimeSeconds / 60 + 'm')}
                     {key === 'kickMessage' && p[key] && !p[key].includes('#code')
-                      ? '（群内发送：绑定 ABCD）'
+                      ? t('（群内发送：绑定 ABCD）', '(Send 绑定 ABCD in the group)')
                       : ''}
                   </small>
                 </div>

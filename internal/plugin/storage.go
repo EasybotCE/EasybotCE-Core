@@ -144,7 +144,7 @@ type Host struct {
 	ServerID     string
 	Root         string
 	AllowedHosts []string
-	ConfigValues json.RawMessage
+	InitError    error
 	OnFailure    func(error)
 	Permissions  map[string]bool
 	Logger       Logger
@@ -184,20 +184,21 @@ type runningInstance struct {
 	stop               func()
 }
 type Manager struct {
-	root     string
-	repo     Repository
-	runtime  Runtime
-	host     HostFactory
-	servers  ServerRepository
-	limits   InstallLimits
-	opMu     sync.Mutex // Serializes lifecycle and durable state transitions.
-	mu       sync.Mutex // Protects only short reads and publication of state/instances.
-	state    State
-	running  map[string]*runningInstance
-	events   *EventBus
-	ui       *UIRegistry
-	commands *CommandRegistry
-	closed   bool
+	root       string
+	repo       Repository
+	runtime    Runtime
+	host       HostFactory
+	servers    ServerRepository
+	limits     InstallLimits
+	opMu       sync.Mutex // Serializes lifecycle and durable state transitions.
+	mu         sync.Mutex // Protects only short reads and publication of state/instances.
+	state      State
+	running    map[string]*runningInstance
+	events     *EventBus
+	ui         *UIRegistry
+	commands   *CommandRegistry
+	logFailure func(pluginID, serverID string, err error)
+	closed     bool
 }
 
 func NewManager(root string, repo Repository, runtime Runtime, host HostFactory, servers ...ServerRepository) (*Manager, error) {
@@ -319,11 +320,23 @@ func (m *Manager) GetByID(id string) (Installation, error) {
 	return item, nil
 }
 
-func (m *Manager) Install(ctx context.Context, source Source) (Installation, error) {
+// SetFailureLogger is called at bootstrap, before serving lifecycle requests.
+func (m *Manager) SetFailureLogger(log func(string, string, error)) { m.logFailure = log }
+
+func (m *Manager) Install(ctx context.Context, source Source) (_ Installation, failure error) {
+	installID := ""
+	if m.logFailure != nil {
+		defer func() {
+			if failure != nil {
+				m.logFailure(installID, "", failure)
+			}
+		}()
+	}
 	stage, err := stageSource(ctx, source, filepath.Join(m.root, ".staging"), m.limits)
 	if err != nil {
 		return Installation{}, err
 	}
+	installID = stage.manifest.ID
 	defer stage.cleanup()
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -501,7 +514,35 @@ func (m *Manager) EnableForServer(ctx context.Context, serverID, id string) erro
 			return err
 		}
 	}
-	return m.start(ctx, serverID, id)
+	return m.startOrDisable(ctx, serverID, id)
+}
+
+// Keep persisted state consistent when no instance was successfully started.
+// Even if the HTTP request was canceled, record the failure before returning.
+func (m *Manager) startOrDisable(ctx context.Context, serverID, id string) error {
+	err := m.start(ctx, serverID, id)
+	if err == nil {
+		return nil
+	}
+	if m.logFailure != nil {
+		m.logFailure(id, serverID, err)
+	}
+	if len(m.instances(id, serverID)) != 0 {
+		return err
+	}
+	next := m.snapshot()
+	key := bindingKey(serverID, id)
+	binding, ok := next.Bindings[key]
+	if !ok {
+		return err
+	}
+	binding.Enabled = false
+	binding.Status = StatusFailed
+	binding.Error = err.Error()
+	binding.Failures++
+	binding.UpdatedAt = time.Now().UTC()
+	next.Bindings[key] = binding
+	return errors.Join(err, m.commit(context.WithoutCancel(ctx), next))
 }
 
 // enableLocked is retained for package-local compatibility. Lifecycle callers use opMu.
@@ -547,6 +588,10 @@ func (m *Manager) start(ctx context.Context, serverID, id string) error {
 		item := previous.Installations[pluginID]
 		binding := previous.Bindings[bindingKey(serverID, pluginID)]
 		configValues := mergeConfigSchemaDefaults(item.Manifest.ConfigSchema, binding.Config)
+		if len(configValues) > 0 && (!json.Valid(configValues) || !strings.HasPrefix(strings.TrimSpace(string(configValues)), "{")) {
+			rollback()
+			return errors.New("plugin config must be an object")
+		}
 		permissions := grantedIntersection(item.Manifest.Permissions, binding.GrantedPermissions)
 		host := Host{}
 		if m.host != nil {
@@ -557,7 +602,10 @@ func (m *Manager) start(ctx context.Context, serverID, id string) error {
 		host.ServerID = serverID
 		host.Root = item.InstallDir
 		host.AllowedHosts = append([]string(nil), binding.AllowedHosts...)
-		host.ConfigValues = append(json.RawMessage(nil), configValues...)
+		if host.InitError != nil {
+			rollback()
+			return fmt.Errorf("initialize plugin %s: %w", pluginID, host.InitError)
+		}
 		host.Permissions = permissionSet(permissions)
 		host.Events = m.events
 		host.UI = m.ui
@@ -630,6 +678,9 @@ func (m *Manager) runtimeFailed(instance *runningInstance, failure error) {
 	binding.Status = StatusFailed
 	binding.Failures++
 	binding.Error = failure.Error()
+	if m.logFailure != nil {
+		m.logFailure(instance.pluginID, instance.serverID, failure)
+	}
 	binding.UpdatedAt = time.Now().UTC()
 	next.Bindings[bindingKey(instance.serverID, instance.pluginID)] = binding
 	if err := m.commit(context.Background(), next); err != nil {
@@ -653,7 +704,7 @@ func (m *Manager) StartEnabled(ctx context.Context) error {
 	var failures []error
 	for _, key := range keys {
 		binding := state.Bindings[key]
-		if err := m.start(ctx, binding.ServerID, binding.PluginID); err != nil {
+		if err := m.startOrDisable(ctx, binding.ServerID, binding.PluginID); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -719,6 +770,21 @@ func (m *Manager) instances(id, serverID string) []*runningInstance {
 	sort.Slice(out, func(i, j int) bool { return out[i].serverID < out[j].serverID })
 	return out
 }
+
+// Restore the last running binding after a transient reload failure. If
+// restarting also fails, the binding must not remain marked as running.
+func (m *Manager) reloadInstance(ctx context.Context, instance *runningInstance) error {
+	m.stopInstance(instance)
+	err := m.start(ctx, instance.serverID, instance.pluginID)
+	if err == nil {
+		return nil
+	}
+	if m.logFailure != nil {
+		m.logFailure(instance.pluginID, instance.serverID, err)
+	}
+	restore := m.startOrDisable(context.WithoutCancel(ctx), instance.serverID, instance.pluginID)
+	return errors.Join(err, restore)
+}
 func (m *Manager) Reload(ctx context.Context, id string) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -727,8 +793,7 @@ func (m *Manager) Reload(ctx context.Context, id string) error {
 	}
 	var failures []error
 	for _, instance := range m.instances(id, "") {
-		m.stopInstance(instance)
-		if err := m.start(ctx, instance.serverID, id); err != nil {
+		if err := m.reloadInstance(ctx, instance); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -743,9 +808,9 @@ func (m *Manager) ReloadForServer(ctx context.Context, serverID, id string) erro
 		return errors.New("plugin is not enabled for this server")
 	}
 	for _, instance := range m.instances(id, serverID) {
-		m.stopInstance(instance)
+		return m.reloadInstance(ctx, instance)
 	}
-	return m.start(ctx, serverID, id)
+	return m.startOrDisable(ctx, serverID, id)
 }
 func (m *Manager) Close() {
 	m.opMu.Lock()
@@ -815,7 +880,7 @@ func (m *Manager) Bind(ctx context.Context, serverID, id string, request Binding
 		if err = m.start(ctx, serverID, id); err != nil {
 			restoreErr := m.commit(context.Background(), previous)
 			if restoreErr == nil {
-				_ = m.start(context.Background(), serverID, id)
+				restoreErr = m.startOrDisable(context.Background(), serverID, id)
 			}
 			return Binding{}, errors.Join(err, restoreErr)
 		}

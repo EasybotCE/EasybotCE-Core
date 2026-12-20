@@ -8,12 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
-	_ "modernc.org/sqlite"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	_ "modernc.org/sqlite"
 )
 
 type fileConfig struct {
@@ -26,8 +27,9 @@ type fileConfig struct {
 		} `json:"tls"`
 	} `json:"server"`
 	Bridge struct {
-		Address string `json:"address"`
-		TLS     struct {
+		Address        string `json:"address"`
+		MaxConnections int    `json:"maxConnections,omitempty"`
+		TLS            struct {
 			Certificate string `json:"certificate"`
 			PrivateKey  string `json:"privateKey"`
 		} `json:"tls"`
@@ -35,6 +37,7 @@ type fileConfig struct {
 	Database struct {
 		URL        string `json:"url"`
 		SQLitePath string `json:"sqlitePath"`
+		Confirmed  bool   `json:"confirmed,omitempty"`
 	} `json:"database"`
 	Auth struct {
 		Password string `json:"password"`
@@ -46,6 +49,7 @@ type fileConfig struct {
 
 type Settings struct {
 	Path, Address, Certificate, PrivateKey, Database, SQLitePath, AllowedHosts string
+	BridgeMaxConnections                                                       int
 	BridgeAddress, Password                                                    string
 	BridgeCertificate, BridgePrivateKey                                        string
 	LogLevel                                                                   slog.Level
@@ -122,23 +126,38 @@ func LoadFile(path string) (Settings, bool, error) {
 	if err := json.Unmarshal(data, &value); err != nil {
 		return Settings{}, created, fmt.Errorf("config.json 格式错误: %w", err)
 	}
-	generatedPassword := false
-	if strings.TrimSpace(value.Auth.Password) == "" {
-		// Release archives include the default file with an empty password.
-		if value.Database == defaults().Database && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
-			legacy, err := detectLegacySQLitePath(filepath.Dir(path))
-			if err != nil {
-				return Settings{}, false, err
-			}
-			if legacy != "" {
+	// A packaged config can already have a user-supplied password. Never
+	// infer database selection from authentication state.
+	selected := false
+	if value.Database == defaults().Database && os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
+		base := filepath.Dir(path)
+		legacy, detectErr := detectLegacySQLitePath(base)
+		if detectErr != nil {
+			return Settings{}, false, fmt.Errorf("%s: %w", path, detectErr)
+		}
+		if legacy != "" {
+			current := filepath.Join(base, value.Database.SQLitePath)
+			if legacy != current {
+				if _, statErr := os.Stat(current); !os.IsNotExist(statErr) {
+					return Settings{}, false, fmt.Errorf("%s: 检测到多个数据库，请备份后选择 %q 或 %q，设置 database.sqlitePath 和 database.confirmed=true", path, current, legacy)
+				}
 				value.Database.SQLitePath = legacy
+				selected = true
 			}
 		}
+	}
+	generatedPassword := false
+	if strings.TrimSpace(value.Auth.Password) == "" {
 		value.Auth.Password, err = newDefaultPassword()
 		if err != nil {
 			return Settings{}, created, err
 		}
 		generatedPassword = true
+	}
+	if selected || generatedPassword {
+		if os.Getenv("EASYBOT_DATABASE") == "" && os.Getenv("EASYBOT_SQLITE_PATH") == "" {
+			value.Database.Confirmed = true
+		}
 		encoded, marshalErr := json.MarshalIndent(value, "", "  ")
 		if marshalErr != nil {
 			return Settings{}, created, marshalErr
@@ -150,6 +169,9 @@ func LoadFile(path string) (Settings, bool, error) {
 	address, err := normalizeAddress(value.Server.Address, "管理服务")
 	if err != nil {
 		return Settings{}, created || generatedPassword, err
+	}
+	if value.Bridge.MaxConnections < 0 {
+		return Settings{}, false, fmt.Errorf("bridge.maxConnections 不能为负数")
 	}
 	bridgeAddress, err := normalizeAddress(value.Bridge.Address, "Bridge")
 	if err != nil {
@@ -189,7 +211,7 @@ func LoadFile(path string) (Settings, bool, error) {
 		return Settings{}, created || generatedPassword, err
 	}
 	return Settings{
-		Path: path, Address: address, BridgeAddress: bridgeAddress,
+		Path: path, Address: address, BridgeAddress: bridgeAddress, BridgeMaxConnections: value.Bridge.MaxConnections,
 		Certificate: certificate, PrivateKey: privateKey,
 		BridgeCertificate: bridgeCertificate, BridgePrivateKey: bridgePrivateKey,
 		Database: database, SQLitePath: sqlitePath, AllowedHosts: value.Server.AllowedHosts,
@@ -201,7 +223,7 @@ func LoadFile(path string) (Settings, bool, error) {
 // legacy EasybotCE installation. It only selects a path when the existing
 // legacy config or the documented legacy default identifies an existing file.
 func detectLegacySQLitePath(base string) (string, error) {
-	manual := fmt.Errorf("无法确认旧 EasybotCE 数据库，请在 config.json 显式设置 database.sqlitePath 或 database.url")
+	manual := fmt.Errorf("无法确认旧 EasybotCE 数据库。请备份数据，创建或编辑上述配置文件，设置 database.sqlitePath 和 database.confirmed=true，或设置 database.url。也可指定 EASYBOT_SQLITE_PATH 或 EASYBOT_DATABASE 后启动")
 	data, err := os.ReadFile(filepath.Join(base, "appsettings.json"))
 	var candidates []string
 	switch {

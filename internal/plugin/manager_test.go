@@ -264,6 +264,9 @@ func TestUIRegistryIsolatesServerPages(t *testing.T) {
 			t.Fatalf("register %s: %v", serverID, err)
 		}
 	}
+	if _, err := registry.Get("demo", "status"); err == nil {
+		t.Fatal("unscoped lookup leaked a server page")
+	}
 	if _, err := registry.GetForServer("demo", "status", "server-c"); err == nil {
 		t.Fatal("page leaked to an unbound server")
 	}
@@ -316,4 +319,35 @@ func TestSingleFileHeaderInstall(t *testing.T) {
 		t.Fatal(stage.manifest)
 	}
 	stage.cleanup()
+}
+
+func TestStartFailureIsDurablyDisabled(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writePlugin(t, root, "demo", "main.js", "", nil)
+	repo := &FileRepository{Path: filepath.Join(root, "state.json")}
+	rt := &fakeRuntime{err: errors.New("startup failed")}
+	m, err := NewManager(filepath.Join(root, "installed"), repo, rt, nil, fakeServerRepository{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err = m.Install(ctx, Source{Path: filepath.Join(root, "demo"), Kind: SourceDirectory}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Bind(ctx, "server-a", "demo", BindingRequest{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.EnableForServer(ctx, "server-a", "demo"); err == nil {
+		t.Fatal("start succeeded")
+	}
+	state, err := repo.Load(ctx)
+	binding := state.Bindings[bindingKey("server-a", "demo")]
+	if err != nil || binding.Enabled || binding.Error == "" || binding.Status != StatusFailed {
+		t.Fatal(binding, err)
+	}
+	rt.err = nil
+	if err = m.EnableForServer(ctx, "server-a", "demo"); err != nil {
+		t.Fatal(err)
+	}
 }

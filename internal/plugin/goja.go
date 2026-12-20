@@ -378,13 +378,27 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			var aliases []string
 			if aliasObj, ok := options["alias"].(*goja.Object); ok {
 				if aliasObj.ClassName() == "Array" {
-					if values, ok := aliasObj.Export().([]any); ok {
-						for _, value := range values {
-							aliases = append(aliases, fmt.Sprint(value))
+					n := aliasObj.Get("length").ToInteger()
+					if n < 0 || n > 16 {
+						return errors.New("command supports at most 16 aliases")
+					}
+					for i := int64(0); i < n; i++ {
+						value, ok := aliasObj.Get(fmt.Sprint(i)).(goja.String)
+						if !ok || value.Length() > 64 {
+							return errors.New("command alias must be a string up to 64 bytes")
 						}
+						aliases = append(aliases, value.String())
 					}
 				} else {
 					aliases = aliasObj.Keys()
+				}
+			}
+			if len(aliases) > 16 {
+				return errors.New("command supports at most 16 aliases")
+			}
+			for _, alias := range aliases {
+				if len(alias) > 64 {
+					return errors.New("command alias exceeds 64 bytes")
 				}
 			}
 			return host.Commands.Register(PluginCommand{

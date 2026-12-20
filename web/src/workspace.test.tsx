@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, test, vi, expect } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { App } from 'antd'
+import { Commands } from './ServerTools'
 import Directory from './Directory'
 import Sync from './Sync'
 import { BindingForm } from './Policy'
@@ -271,3 +272,38 @@ test('protected members cannot be selected and preview makes no removal request'
   expect(checks.map((c) => c.hasAttribute('disabled'))).toEqual([true, false])
   expect(f.mock.calls.some(([path]) => path.endsWith('/execute'))).toBe(false)
 })
+
+test('edited legacy command leaves the pending list and appears disabled on the target', async () => {
+  const legacy = {
+    id: 'old',
+    name: 'Ping',
+    detail: '{"keyword":"ping","reply":"pong"}',
+    reason: 'match required',
+  }
+  let assigned: { detail: string; serverId: string } | undefined
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/v1/commands/unassigned/old/assign' && init?.method === 'POST') {
+      assigned = JSON.parse(String(init.body))
+    }
+    let data: unknown = []
+    if (url.startsWith('/api/v1/commands/unassigned?')) data = assigned ? [] : [legacy]
+    if (url === '/api/v1/servers/a%20b/commands' && assigned)
+      data = [{ ...legacy, ...assigned, enabled: false }]
+    return new Response(JSON.stringify(data))
+  })
+  render(
+    <App>
+      <Commands base="servers/a%20b/" />
+    </App>,
+  )
+  fireEvent.click(await screen.findByText(/Review and assign|查看并迁入/))
+  expect(((await screen.findByDisplayValue(legacy.detail)) as HTMLTextAreaElement).readOnly).toBe(true)
+  const editor = screen.getByLabelText(/Configuration to assign|迁入配置/)
+  const detail = JSON.stringify({ ...JSON.parse((editor as HTMLTextAreaElement).value), reply: 'updated' })
+  fireEvent.change(editor, { target: { value: detail } })
+  fireEvent.click(screen.getByText(/Assign disabled|确认迁入并停用/))
+  const tag = await screen.findByText(/Disabled|停用/)
+  expect(tag.closest('.line')?.textContent).toContain('Ping')
+  expect(assigned).toEqual({ detail, serverId: 'a b' })
+  expect(screen.queryByText(/Review and assign|查看并迁入/)).toBeNull()
+}, 15000)

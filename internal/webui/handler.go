@@ -91,9 +91,13 @@ func newHandler(api http.Handler, files http.FileSystem, available func() bool) 
 
 func exposesProgramDirectory(directory string) bool {
 	base, err := config.BaseDirectory()
-	if err != nil { return true }
+	if err != nil {
+		return true
+	}
 	resolved, err := filepath.Abs(directory)
-	if err != nil { return true }
+	if err != nil {
+		return true
+	}
 	rel, err := filepath.Rel(resolved, base)
 	return err != nil || rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
@@ -102,7 +106,9 @@ func sensitivePath(path string) bool {
 	clean := strings.Trim(filepath.ToSlash(filepath.Clean("/"+path)), "/")
 	parts := strings.Split(strings.ToLower(clean), "/")
 	for _, part := range parts {
-		if part == "config.json" || part == "appdata" || part == ".env" || strings.HasSuffix(part, ".db") || strings.HasSuffix(part, ".sqlite") || strings.HasSuffix(part, ".sqlite3") { return true }
+		if part == "config.json" || part == "appdata" || part == ".env" || strings.HasSuffix(part, ".db") || strings.HasSuffix(part, ".sqlite") || strings.HasSuffix(part, ".sqlite3") {
+			return true
+		}
 	}
 	return false
 }
