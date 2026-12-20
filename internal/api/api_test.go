@@ -40,6 +40,38 @@ func TestUnauthorizedRequestsAreWarnLogged(t *testing.T) {
 	}
 }
 
+func TestWriteSecurityRejectsCrossOriginAndSimpleContentTypes(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "write-security.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	handler := New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(10, nil))
+	tests := []struct {
+		name, origin, contentType string
+		want                      int
+	}{
+		{"cross-origin JSON", "http://127.0.0.1:3000", "application/json", http.StatusForbidden},
+		{"simple text request", "", "text/plain;charset=UTF-8", http.StatusUnsupportedMediaType},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/records", strings.NewReader(`{}`))
+			r.Host = "127.0.0.1:5001"
+			r.Header.Set("Origin", test.origin)
+			if test.origin == "" {
+				r.Header.Del("Origin")
+			}
+			r.Header.Set("Content-Type", test.contentType)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != test.want {
+				t.Fatalf("status=%d body=%s want=%d", w.Code, w.Body.String(), test.want)
+			}
+		})
+	}
+}
+
 func TestRequestLogLevelsFollowHTTPStatus(t *testing.T) {
 	tests := []struct {
 		status int

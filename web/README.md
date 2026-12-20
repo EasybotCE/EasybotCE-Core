@@ -4,7 +4,7 @@
 
 ## 构建并运行
 
-需要仓库要求的 Go 环境和支持 Vite 7 的 Node.js（建议 Node.js 22.12+）。在仓库根目录执行以下 PowerShell 命令。
+需要仓库要求的 Go 环境和 Node.js 22.18+。在仓库根目录执行以下 PowerShell 命令。
 
 ```powershell
 Set-Location web

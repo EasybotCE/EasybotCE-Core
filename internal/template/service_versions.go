@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // maxTemplateVersions bounds archived versions per template so rollback history
@@ -149,7 +151,7 @@ func (s *Service) PublishDraft(ctx context.Context, id string) (Installed, error
 		return Installed{}, err
 	}
 	if hadCurrent {
-		versions := append(append([]Version(nil), current.Versions...), Version{Version: current.Manifest.Version, Manifest: current.Manifest, Root: archiveRoot, ArchivedAt: now})
+		versions := append(append([]Version(nil), current.Versions...), Version{ID: uuid.NewString(), Version: current.Manifest.Version, Manifest: current.Manifest, Root: archiveRoot, ArchivedAt: now})
 		pruned, removed := pruneVersions(versions, maxTemplateVersions)
 		item.Versions = pruned
 		for _, root := range removed {
@@ -201,7 +203,7 @@ func (s *Service) Rollback(ctx context.Context, id, version string) (Installed, 
 	var target *Version
 	remaining := make([]Version, 0, len(current.Versions))
 	for _, item := range current.Versions {
-		if item.Version == version {
+		if item.ID == version {
 			picked := item
 			target = &picked
 			continue
@@ -209,7 +211,7 @@ func (s *Service) Rollback(ctx context.Context, id, version string) (Installed, 
 		remaining = append(remaining, item)
 	}
 	if target == nil {
-		return Installed{}, fmt.Errorf("version %q is not available", version)
+		return Installed{}, fmt.Errorf("revision %q is not available", version)
 	}
 	dest := filepath.Join(s.root, id)
 	now := time.Now().UTC()
@@ -234,7 +236,7 @@ func (s *Service) Rollback(ctx context.Context, id, version string) (Installed, 
 		return Installed{}, err
 	}
 	if hadCurrent {
-		remaining = append(remaining, Version{Version: current.Manifest.Version, Manifest: current.Manifest, Root: archiveRoot, ArchivedAt: now})
+		remaining = append(remaining, Version{ID: uuid.NewString(), Version: current.Manifest.Version, Manifest: current.Manifest, Root: archiveRoot, ArchivedAt: now})
 	}
 	pruned, removed := pruneVersions(remaining, maxTemplateVersions)
 	item.Versions = pruned
@@ -274,9 +276,23 @@ func (s *Service) SaveDesign(ctx context.Context, design Design) (Installed, err
 
 // ListVersions returns the archived versions available for rollback.
 func (s *Service) ListVersions(ctx context.Context, id string) ([]Version, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	item, err := s.repo.Get(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	changed := false
+	for i := range item.Versions {
+		if item.Versions[i].ID == "" {
+			item.Versions[i].ID = uuid.NewString()
+			changed = true
+		}
+	}
+	if changed {
+		if err := s.repo.Save(ctx, item); err != nil {
+			return nil, err
+		}
 	}
 	if item.Versions == nil {
 		return []Version{}, nil

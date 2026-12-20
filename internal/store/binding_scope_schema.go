@@ -30,6 +30,141 @@ func (s *Store) migrateBindingScope(ctx context.Context) error {
 	return err
 }
 
+// migrateBindingAccountMultiplicity removes the legacy uniqueness constraint
+// that limited each social account to one player per server. The binding limit
+// is enforced by the application policy and may allow multiple players.
+func (s *Store) migrateBindingAccountMultiplicity(ctx context.Context) error {
+	switch s.dialect {
+	case "sqlite":
+		rows, err := s.db.QueryContext(ctx, `PRAGMA index_list(player_bindings)`)
+		if err != nil {
+			return err
+		}
+		type indexInfo struct {
+			name, origin string
+			unique       int
+		}
+		var indexes []indexInfo
+		for rows.Next() {
+			var seq, unique, partial int
+			var name, origin string
+			if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+				rows.Close()
+				return err
+			}
+			indexes = append(indexes, indexInfo{name: name, origin: origin, unique: unique})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		removeInlineConstraint := false
+		for _, index := range indexes {
+			if index.unique == 0 {
+				continue
+			}
+			cols, err := s.db.QueryContext(ctx, `PRAGMA index_info(`+quoteBindingIdentifier("sqlite", index.name)+`)`)
+			if err != nil {
+				return err
+			}
+			var names []string
+			for cols.Next() {
+				var indexSeq, cid int
+				var column sql.NullString
+				if err := cols.Scan(&indexSeq, &cid, &column); err != nil {
+					cols.Close()
+					rows.Close()
+					return err
+				}
+				if column.Valid {
+					names = append(names, column.String)
+				}
+			}
+			err = cols.Err()
+			cols.Close()
+			if err != nil {
+				return err
+			}
+			if bindingUniqueColumns(names, "platform_type", "account_id", "server_id") && index.origin == "u" {
+				removeInlineConstraint = true
+			}
+		}
+		if !removeInlineConstraint {
+			return nil
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, statement := range []string{
+			`CREATE TABLE player_bindings_m19 (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(player_uuid,platform_type,server_id))`,
+			`INSERT INTO player_bindings_m19(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings`,
+			`DROP TABLE player_bindings`, `ALTER TABLE player_bindings_m19 RENAME TO player_bindings`,
+			`CREATE INDEX IF NOT EXISTS idx_binding_player ON player_bindings(player_uuid)`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	case "mysql":
+		rows, err := s.db.QueryContext(ctx, `SELECT index_name,GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',') FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='player_bindings' AND non_unique=0 GROUP BY index_name`)
+		if err != nil {
+			return err
+		}
+		var names []string
+		for rows.Next() {
+			var name, columns string
+			if err := rows.Scan(&name, &columns); err != nil {
+				rows.Close()
+				return err
+			}
+			if bindingUniqueColumns(strings.Split(columns, ","), "platform_type", "account_id", "server_id") {
+				names = append(names, name)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE player_bindings DROP INDEX `+quoteBindingIdentifier("mysql", name)); err != nil {
+				return err
+			}
+		}
+	case "postgres":
+		rows, err := s.db.QueryContext(ctx, `SELECT c.conname,string_agg(a.attname,',' ORDER BY x.n) FROM pg_constraint c CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY x(attnum,n) JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=x.attnum WHERE c.conrelid='player_bindings'::regclass AND c.contype='u' GROUP BY c.oid,c.conname`)
+		if err != nil {
+			return err
+		}
+		var names []string
+		for rows.Next() {
+			var name, columns string
+			if err := rows.Scan(&name, &columns); err != nil {
+				rows.Close()
+				return err
+			}
+			if bindingUniqueColumns(strings.Split(columns, ","), "platform_type", "account_id", "server_id") {
+				names = append(names, name)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE player_bindings DROP CONSTRAINT `+quoteBindingIdentifier("postgres", name)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Store) migrateSQLiteBindingScope(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `PRAGMA index_list(player_bindings)`)
 	if err != nil {

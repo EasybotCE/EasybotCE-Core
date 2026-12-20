@@ -47,6 +47,38 @@ func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
 	return items, rows.Err()
 }
 
+func (s *Store) ListUnassignedCommands(ctx context.Context) ([]Record, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT id,kind,name,detail,enabled,created_at,updated_at,server_id FROM records WHERE kind='commands' AND server_id='' ORDER BY updated_at DESC`))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Record, 0)
+	for rows.Next() {
+		var item Record
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Detail, &item.Enabled, &item.CreatedAt, &item.UpdatedAt, &item.ServerID); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) AssignUnassignedCommand(ctx context.Context, id, serverID string) error {
+	result, err := s.db.ExecContext(ctx, s.query(`UPDATE records SET server_id=?,enabled=FALSE,updated_at=? WHERE id=? AND kind='commands' AND server_id=''`), serverID, time.Now().UTC(), id)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 	return s.saveRecord(ctx, s.db, item)
 }

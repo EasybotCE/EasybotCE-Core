@@ -203,11 +203,13 @@ func Run() (code int) {
 		Addr:              address,
 		Handler:           webui.New(apiHandler),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	bridgeMux := http.NewServeMux()
 	bridgeMux.Handle("/bridge", bridges)
-	bridgeServer := &http.Server{Addr: settings.BridgeAddress, Handler: bridgeMux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	bridgeServer := &http.Server{Addr: settings.BridgeAddress, Handler: bridgeMux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second}
 	logs.New("web").Info("管理路由初始化完成")
 	printStartup(logs.New("web"), listener.Addr().String(), cert != "", settings.Password, initialPassword)
 	scheme := "ws"

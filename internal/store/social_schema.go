@@ -40,6 +40,32 @@ func (s *Store) tableColumn(ctx context.Context, table, column string) (bool, er
 	err := s.db.QueryRowContext(ctx, s.query(query), table, column).Scan(&n)
 	return n > 0, err
 }
+
+func (s *Store) tableExists(ctx context.Context, table string) (bool, error) {
+	query := `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?`
+	if s.dialect == "mysql" {
+		query = `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?`
+	}
+	if s.dialect == "sqlite" {
+		query = `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, s.query(query), table).Scan(&count)
+	return count > 0, err
+}
+
+func (s *Store) indexExists(ctx context.Context, index string) (bool, error) {
+	query := `SELECT COUNT(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname=?`
+	if s.dialect == "mysql" {
+		query = `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND index_name=?`
+	}
+	if s.dialect == "sqlite" {
+		query = `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, s.query(query), index).Scan(&count)
+	return count > 0, err
+}
 func (s *Store) socialIndexes(ctx context.Context) error {
 	for _, index := range []struct{ name, table, columns string }{{"idx_social_inbox_pending", "social_inbox", "adapter_id,finished,created_at"}, {"idx_social_inbox_expiry", "social_inbox", "finished,updated_at"}, {"idx_command_audit_time", "command_executions", "updated_at"}} {
 		query := "CREATE INDEX IF NOT EXISTS " + index.name + " ON " + index.table + "(" + index.columns + ")"

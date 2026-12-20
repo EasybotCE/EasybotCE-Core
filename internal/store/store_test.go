@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"easybot/internal/runtime"
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/google/uuid"
 )
@@ -52,6 +53,51 @@ func TestRecordLifecycle(t *testing.T) {
 	}
 	if err := db.Delete(ctx, "commands", created.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("expected missing record error, got %v", err)
+	}
+}
+
+func TestLegacyCommandsCanBeAssignedDisabled(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	server, err := db.Save(ctx, Record{Kind: "servers", Name: "Survival", Detail: `{}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := db.Save(ctx, Record{Kind: "commands", Name: "old command", Detail: `{"keyword":"hi","match":"exact","reply":"ok","permission":"all"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := db.ListUnassignedCommands(ctx)
+	if err != nil || len(legacy) != 1 || legacy[0].ID != command.ID {
+		t.Fatalf("legacy=%+v err=%v", legacy, err)
+	}
+	if err := db.AssignUnassignedCommand(ctx, command.ID, server.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AssignUnassignedCommand(ctx, command.ID, server.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("second assignment err=%v", err)
+	}
+	assigned, err := db.Get(ctx, "commands", command.ID)
+	if err != nil || assigned.ServerID != server.ID || assigned.Enabled {
+		t.Fatalf("assigned=%+v err=%v", assigned, err)
+	}
+}
+
+func TestMySQLURLQueryOptionsArePreserved(t *testing.T) {
+	dsn, err := mysqlDSN("mysql://user:secret@db.example.test:3306/easybot?tls=true&timeout=5s&charset=utf8mb4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.TLSConfig != "true" || config.Timeout != 5*time.Second || !config.ParseTime {
+		t.Fatalf("MySQL options lost: params=%v timeout=%s parseTime=%v", config.Params, config.Timeout, config.ParseTime)
 	}
 }
 

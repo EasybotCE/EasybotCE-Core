@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -53,7 +54,7 @@ func defaults() fileConfig {
 	value.Server.Address = "0.0.0.0:5001"
 	value.Server.AllowedHosts = "*"
 	value.Bridge.Address = "0.0.0.0:26991"
-	value.Database.SQLitePath = "appdata/EasybotCE.db"
+	value.Database.SQLitePath = "appdata/easybot.db"
 	value.Logging.Level = "debug"
 	return value
 }
@@ -101,6 +102,13 @@ func LoadFile(path string) (Settings, bool, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		value := defaults()
+		legacyPath, detectErr := detectLegacySQLitePath(filepath.Dir(path))
+		if detectErr != nil {
+			return Settings{}, false, detectErr
+		}
+		if legacyPath != "" {
+			value.Database.SQLitePath = legacyPath
+		}
 		value.Auth.Password, err = newDefaultPassword()
 		if err != nil {
 			return Settings{}, false, err
@@ -195,6 +203,64 @@ func LoadFile(path string) (Settings, bool, error) {
 		Password: value.Auth.Password, LogLevel: level,
 	}, created || generatedPassword, nil
 }
+
+// detectLegacySQLitePath avoids silently creating an empty database beside a
+// legacy EasybotCE installation. It only selects a path when the existing
+// legacy config or the documented legacy default identifies an existing file.
+func detectLegacySQLitePath(base string) (string, error) {
+	legacyConfig := filepath.Join(base, "appsettings.json")
+	legacyData, configErr := os.ReadFile(legacyConfig)
+	defaultPath := filepath.Join(base, "appdata", "easybot.db")
+	if _, err := os.Stat(defaultPath); err == nil {
+		return "appdata/easybot.db", nil
+	} else if err != nil && !errorsIsNotExist(err) {
+		return "", err
+	}
+	if configErr != nil && errorsIsNotExist(configErr) {
+		return "", nil
+	}
+	if configErr != nil {
+		return "", configErr
+	}
+	var old map[string]any
+	if err := json.Unmarshal(legacyData, &old); err != nil {
+		return "", fmt.Errorf("found legacy appsettings.json but could not read its database path; set database.sqlitePath or database.url in config.json: %w", err)
+	}
+	var candidates []string
+	var collect func(any)
+	collect = func(value any) {
+		switch item := value.(type) {
+		case map[string]any:
+			for _, nested := range item {
+				collect(nested)
+			}
+		case string:
+			candidate := strings.TrimSpace(item)
+			isConnection := strings.Contains(strings.ToLower(candidate), "data source=")
+			if at := strings.Index(strings.ToLower(candidate), "data source="); at >= 0 {
+				candidate = strings.TrimSpace(candidate[at+len("data source="):])
+				if sep := strings.IndexAny(candidate, ";?"); sep >= 0 {
+					candidate = candidate[:sep]
+				}
+			}
+			if candidate != "" && (isConnection || strings.HasSuffix(strings.ToLower(candidate), ".db") || strings.HasSuffix(strings.ToLower(candidate), ".sqlite")) && !strings.Contains(candidate, "://") {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
+	collect(old)
+	for _, candidate := range candidates {
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(base, candidate)
+		}
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("found legacy appsettings.json but could not identify an existing SQLite database; set database.sqlitePath or database.url in config.json before starting")
+}
+
+func errorsIsNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
 
 func normalizeAddress(address, name string) (string, error) {
 	if _, _, err := net.SplitHostPort(address); err != nil {

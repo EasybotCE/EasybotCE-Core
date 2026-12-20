@@ -26,6 +26,9 @@ func New(api http.Handler) http.Handler {
 				override = filepath.Join(dir, override)
 			}
 		}
+		if exposesProgramDirectory(override) {
+			return unavailable(api)
+		}
 		return NewWithDirectory(api, override)
 	}
 	assets, err := fs.Sub(embeddedAssets, "dist")
@@ -69,6 +72,10 @@ func newHandler(api http.Handler, files http.FileSystem, available func() bool) 
 			http.Error(w, "WebUI resources unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		if sensitivePath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.Contains(r.Header.Get("Accept"), "text/html") && !assetExists(files, r.URL.Path) {
 			copy := r.Clone(r.Context())
@@ -80,6 +87,24 @@ func newHandler(api http.Handler, files http.FileSystem, available func() bool) 
 		}
 		http.FileServer(files).ServeHTTP(w, r)
 	})
+}
+
+func exposesProgramDirectory(directory string) bool {
+	base, err := config.BaseDirectory()
+	if err != nil { return true }
+	resolved, err := filepath.Abs(directory)
+	if err != nil { return true }
+	rel, err := filepath.Rel(resolved, base)
+	return err != nil || rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func sensitivePath(path string) bool {
+	clean := strings.Trim(filepath.ToSlash(filepath.Clean("/"+path)), "/")
+	parts := strings.Split(strings.ToLower(clean), "/")
+	for _, part := range parts {
+		if part == "config.json" || part == "appdata" || part == ".env" || strings.HasSuffix(part, ".db") || strings.HasSuffix(part, ".sqlite") || strings.HasSuffix(part, ".sqlite3") { return true }
+	}
+	return false
 }
 
 func assetExists(files http.FileSystem, requestPath string) bool {

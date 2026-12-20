@@ -1,7 +1,10 @@
 package rendering
 
 import (
+	"bytes"
 	"context"
+	"image/png"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,7 +27,7 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		t.Skip("set EASYBOT_CHROMIUM to run the real browser integration test")
 	}
 	root := t.TempDir()
-	page := `<!doctype html><html><body style="margin:0;background:#fff"><div id="result" style="width:320px;height:180px;background:#2458a6;color:white;font:24px sans-serif">Easybot template render</div></body></html>`
+	page := `<!doctype html><html><body style="margin:0;background:#fff"><div id="result" style="width:320px;height:180px;background:#2458a6;color:white;font:24px sans-serif">Easybot template render</div><script>document.body.style.background=window.__EASYBOT_CONTEXT__.serverName==='context-ready'?'#00ff00':'#ff0000';</script></body></html>`
 	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(page), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +57,7 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		Width:         320,
 		Height:        180,
 		AllowNoServer: true,
+		Context:       RenderContext{ServerName: "context-ready"},
 		Timeout:       20 * time.Second,
 		TemplateID:    "integration",
 		ItemKey:       "index.html",
@@ -63,6 +67,14 @@ func TestChromiumRenderIntegration(t *testing.T) {
 	}
 	if len(result.PNG) < 8 || string(result.PNG[:8]) != "\x89PNG\r\n\x1a\n" {
 		t.Fatalf("renderer returned invalid PNG (%d bytes)", len(result.PNG))
+	}
+	image, err := png.Decode(bytes.NewReader(result.PNG))
+	if err != nil {
+		t.Fatalf("decode rendered PNG: %v", err)
+	}
+	r, g, b, _ := image.At(10, 10).RGBA()
+	if g < 0xf000 || r > 0x1000 || b > 0x1000 {
+		t.Fatalf("template entry/context did not render, pixel=%04x/%04x/%04x", r, g, b)
 	}
 	if result.JobID == "" {
 		t.Fatal("render result omitted its diagnostic job id")
@@ -75,14 +87,34 @@ func TestChromiumRenderIntegration(t *testing.T) {
 	if job.Status != "completed" || job.ItemKey != "index.html" || job.Duration <= 0 {
 		t.Fatalf("unexpected render job: %#v", job)
 	}
-	image, err := renderer.Jobs().OpenJobImage(context.Background(), result.JobID)
+	jobImage, err := renderer.Jobs().OpenJobImage(context.Background(), result.JobID)
 	if err != nil {
 		t.Fatalf("open job image: %v", err)
 	}
-	defer image.Close()
+	defer jobImage.Close()
 	buf := make([]byte, 8)
-	if _, err := image.Read(buf); err != nil || string(buf) != "\x89PNG\r\n\x1a\n" {
+	if _, err := jobImage.Read(buf); err != nil || string(buf) != "\x89PNG\r\n\x1a\n" {
 		t.Fatalf("job image is not a PNG: %v", err)
 	}
 	t.Logf("real Chromium render: job=%s size=%d duration=%s elapsed=%s", result.JobID, len(result.PNG), job.Duration, time.Since(started))
+}
+
+func TestTemplateServerServesIndexWithoutRedirect(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte("<h1>ok</h1>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server, err := newTemplateServer(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	response, err := http.Get(server.URL + "/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want 200", response.StatusCode)
+	}
 }

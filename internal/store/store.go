@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
@@ -30,7 +30,7 @@ func Open(dsn string) (*Store, error) {
 				return nil, fmt.Errorf("resolve database directory: %w", err)
 			}
 			dir := filepath.Dir(executable)
-			source = filepath.Join(dir, "appdata", "EasybotCE.db")
+			source = filepath.Join(dir, "appdata", "easybot.db")
 		}
 		if err := os.MkdirAll(filepath.Dir(source), 0750); err != nil {
 			return nil, err
@@ -38,12 +38,11 @@ func Open(dsn string) (*Store, error) {
 		dialect = "sqlite"
 	} else if strings.HasPrefix(source, "mysql://") {
 		dialect = "mysql"
-		parsed, err := url.Parse(source)
+		var err error
+		source, err = mysqlDSN(source)
 		if err != nil {
 			return nil, err
 		}
-		password, _ := parsed.User.Password()
-		source = fmt.Sprintf("%s:%s@tcp(%s)/%s?parseTime=true&charset=utf8mb4", parsed.User.Username(), password, parsed.Host, strings.TrimPrefix(parsed.Path, "/"))
 	} else if strings.HasPrefix(source, "postgres://") || strings.HasPrefix(source, "postgresql://") {
 		dialect = "postgres"
 	} else if strings.Contains(source, "://") && !strings.HasPrefix(source, "file://") {
@@ -91,9 +90,29 @@ func Open(dsn string) (*Store, error) {
 	return instance, nil
 }
 
+func mysqlDSN(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	password, _ := parsed.User.Password()
+	config := mysql.NewConfig()
+	config.User, config.Passwd = parsed.User.Username(), password
+	config.Net, config.Addr = "tcp", parsed.Host
+	config.DBName = strings.TrimPrefix(parsed.Path, "/")
+	config.ParseTime = true
+	config.Params = map[string]string{"charset": "utf8mb4"}
+	for key, values := range parsed.Query() {
+		if len(values) > 0 {
+			config.Params[key] = values[len(values)-1]
+		}
+	}
+	return config.FormatDSN(), nil
+}
+
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 18
+const SchemaVersion = 19
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -236,7 +255,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		statements := []string{
 			`CREATE TABLE IF NOT EXISTS binding_challenges (code VARCHAR(32) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', group_id VARCHAR(128) NOT NULL DEFAULT '', expires_at TIMESTAMP NOT NULL, max_attempts INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, consumed_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL)`,
-			`CREATE TABLE IF NOT EXISTS player_bindings (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(platform_type, account_id, server_id), UNIQUE(player_uuid, platform_type, server_id))`,
+			`CREATE TABLE IF NOT EXISTS player_bindings (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(player_uuid, platform_type, server_id))`,
 			`CREATE TABLE IF NOT EXISTS binding_audit (id VARCHAR(36) PRIMARY KEY, action VARCHAR(32) NOT NULL, player_uuid VARCHAR(128) NOT NULL, platform_type VARCHAR(48) NOT NULL DEFAULT '', account_id VARCHAR(128) NOT NULL DEFAULT '', occurred_at TIMESTAMP NOT NULL, detail VARCHAR(512) NOT NULL DEFAULT '')`,
 			`CREATE INDEX idx_binding_player ON player_bindings(player_uuid)`,
 			`CREATE INDEX idx_binding_challenge_expiry ON binding_challenges(expires_at)`,
@@ -257,45 +276,67 @@ func (s *Store) migrate(ctx context.Context) error {
 		version = 5
 	}
 	if version < 6 {
-		tx, err := s.db.BeginTx(ctx, nil)
+		hasServerID, err := s.tableColumn(ctx, "player_bindings", "server_id")
 		if err != nil {
 			return err
 		}
-		statements := []string{
-			`CREATE TABLE player_bindings_v6 (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(player_uuid, platform_type))`,
-			`INSERT INTO player_bindings_v6(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings`,
-			`DROP TABLE player_bindings`,
-			`ALTER TABLE player_bindings_v6 RENAME TO player_bindings`,
-			`CREATE INDEX idx_binding_player ON player_bindings(player_uuid)`,
+		if !hasServerID {
+			tempExists, err := s.tableExists(ctx, "player_bindings_v6")
+			if err != nil {
+				return err
+			}
+			if tempExists {
+				oldExists, err := s.tableExists(ctx, "player_bindings")
+				if err != nil {
+					return err
+				}
+				if oldExists {
+					if _, err := s.db.ExecContext(ctx, `DROP TABLE player_bindings_v6`); err != nil {
+						return err
+					}
+				} else if _, err := s.db.ExecContext(ctx, `ALTER TABLE player_bindings_v6 RENAME TO player_bindings`); err != nil {
+					return err
+				}
+			}
+			hasServerID, err = s.tableColumn(ctx, "player_bindings", "server_id")
+			if err != nil {
+				return err
+			}
+			if !hasServerID {
+				for _, statement := range []string{
+					`CREATE TABLE player_bindings_v6 (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(player_uuid, platform_type))`,
+					`INSERT INTO player_bindings_v6(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings`,
+					`DROP TABLE player_bindings`,
+					`ALTER TABLE player_bindings_v6 RENAME TO player_bindings`,
+				} {
+					if _, err := s.db.ExecContext(ctx, statement); err != nil {
+						return err
+					}
+				}
+			}
 		}
-		for _, statement := range statements {
-			if _, err = tx.ExecContext(ctx, statement); err != nil {
-				tx.Rollback()
+		if exists, err := s.indexExists(ctx, "idx_binding_player"); err != nil {
+			return err
+		} else if !exists {
+			if _, err := s.db.ExecContext(ctx, `CREATE INDEX idx_binding_player ON player_bindings(player_uuid)`); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)`), 6, time.Now().UTC()); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err = tx.Commit(); err != nil {
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)`), 6, time.Now().UTC()); err != nil {
 			return err
 		}
 	}
 	if version < 7 {
-		tx, err := s.db.BeginTx(ctx, nil)
+		hasLevel, err := s.tableColumn(ctx, "runtime_log_settings", "level")
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `ALTER TABLE runtime_log_settings ADD COLUMN level VARCHAR(16) NOT NULL DEFAULT 'debug'`); err != nil {
-			tx.Rollback()
-			return err
+		if !hasLevel {
+			if _, err = s.db.ExecContext(ctx, `ALTER TABLE runtime_log_settings ADD COLUMN level VARCHAR(16) NOT NULL DEFAULT 'debug'`); err != nil {
+				return err
+			}
 		}
-		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)`), 7, time.Now().UTC()); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err = tx.Commit(); err != nil {
+		if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)`), 7, time.Now().UTC()); err != nil {
 			return err
 		}
 		version = 7
@@ -471,7 +512,16 @@ func (s *Store) migrate(ctx context.Context) error {
 				return err
 			}
 		}
-		_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 18, time.Now().UTC())
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 18, time.Now().UTC()); err != nil {
+			return err
+		}
+		version = 18
+	}
+	if version < 19 {
+		if err := s.migrateBindingAccountMultiplicity(ctx); err != nil {
+			return err
+		}
+		_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 19, time.Now().UTC())
 		return err
 	}
 	return nil

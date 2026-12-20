@@ -566,10 +566,14 @@ func (m *Manager) start(ctx context.Context, serverID, id string) error {
 		if startErr != nil {
 			m.events.UnsubscribePluginServer(pluginID, serverID)
 			m.ui.UnregisterPluginServer(pluginID, serverID)
+			m.commands.UnregisterPluginServer(pluginID, serverID)
 			rollback()
 			return fmt.Errorf("start plugin %s: %w", pluginID, startErr)
 		}
 		if stop == nil {
+			m.events.UnsubscribePluginServer(pluginID, serverID)
+			m.ui.UnregisterPluginServer(pluginID, serverID)
+			m.commands.UnregisterPluginServer(pluginID, serverID)
 			rollback()
 			return errors.New("plugin runtime returned no stop function")
 		}
