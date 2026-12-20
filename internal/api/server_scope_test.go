@@ -127,6 +127,19 @@ func TestServerScopeAPIContract(t *testing.T) {
 	invoke("DELETE", base1+"/records/command-identities/"+role.ID, nil, 204, true)
 	invoke("GET", base1+"/records/command-identities/"+role.ID, nil, 404, true)
 
+	treeIdentity := model.Record{Name: "组合身份", Detail: `{"rule":{"type":"all","children":[{"type":"member","adapterId":"` + adapter.ID + `","platform":"qq","userId":"u"},{"type":"bound"}]}}`, Enabled: true}
+	w = invoke("POST", base1+"/records/command-identities", treeIdentity, 201, true)
+	var treeRole model.Record
+	if err = json.Unmarshal(w.Body.Bytes(), &treeRole); err != nil || treeRole.ServerID != one.ID || treeRole.Detail != treeIdentity.Detail {
+		t.Fatal(treeRole, err)
+	}
+	invoke("GET", base1+"/records/command-identities/"+treeRole.ID, nil, 200, true)
+	invoke("GET", base2+"/records/command-identities/"+treeRole.ID, nil, 404, true)
+	invoke("DELETE", base2+"/records/command-identities/"+treeRole.ID, nil, 404, true)
+	invalidTree := model.Record{Name: "空逻辑组", Detail: `{"rule":{"type":"none","children":[]}}`, Enabled: true}
+	invoke("POST", base1+"/records/command-identities", invalidTree, 400, true)
+	invoke("DELETE", base1+"/records/command-identities/"+treeRole.ID, nil, 204, true)
+
 	groupPath := "/groups/" + adapter.ID + "/group/shared"
 	link := model.ServerSocialGroup{Linked: true, Enabled: true, CommandsEnabled: true, AllowedCommands: []string{c1.ID}}
 	invoke("PUT", base1+groupPath, link, 200, true)

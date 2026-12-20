@@ -26,7 +26,13 @@ type CommandAction struct {
 	TextFallback      string `json:"textFallback,omitempty"`
 	FallbackOnFailure bool   `json:"fallbackOnFailure,omitempty"`
 }
+type CommandPeer struct {
+	AdapterID string `json:"adapterId"`
+	PeerID    string `json:"peerId"`
+	PeerType  string `json:"peerType"`
+}
 type TextCommand struct {
+	Conversations  []CommandPeer  `json:"conversations,omitempty"`
 	Action         *CommandAction `json:"action,omitempty"`
 	RequireBinding bool           `json:"requireBinding,omitempty"`
 	Keyword        string         `json:"keyword"`
@@ -53,7 +59,8 @@ type CommandMember struct {
 	Role      string `json:"role"`
 }
 type CommandIdentity struct {
-	Members []CommandMember `json:"members"`
+	Members []CommandMember      `json:"members,omitempty"`
+	Rule    *CommandIdentityRule `json:"rule,omitempty"`
 }
 type CommandDecision struct {
 	ServerID  string   `json:"serverId,omitempty"`
@@ -161,15 +168,25 @@ func ValidateCommandRecord(item Record) error {
 	bad := func(message string) error { return &ValidationError{Message: message} }
 	if item.Kind == "command-identities" {
 		var identity CommandIdentity
-		if json.Unmarshal([]byte(item.Detail), &identity) != nil || len(identity.Members) == 0 || len(identity.Members) > 1000 {
+		if json.Unmarshal([]byte(item.Detail), &identity) != nil {
+			return bad("命令身份配置必须为有效 JSON")
+		}
+		if identity.Rule != nil {
+			if len(identity.Members) != 0 {
+				return bad("规则树和旧成员规则不能同时配置")
+			}
+			count := 0
+			if err := validateIdentityRule(identity.Rule, 1, &count); err != nil {
+				return bad(err.Error())
+			}
+			return nil
+		}
+		if len(identity.Members) == 0 || len(identity.Members) > 1000 {
 			return bad("命令身份需要 1–1000 条成员规则")
 		}
 		for _, m := range identity.Members {
-			if len(m.AdapterID) > 36 || len(m.UserID) > 128 {
-				return bad("身份中的适配器或用户 ID 过长")
-			}
-			if m.AdapterID == "" || (m.Platform != "qq" && m.Platform != "qqbot") || (m.UserID == "" && m.Role == "") || (m.Role != "" && m.Role != "admin" && m.Role != "owner") {
-				return bad("身份规则必须指定适配器、平台，以及用户 ID 或可信管理角色")
+			if err := validateCommandMember(m); err != nil {
+				return bad(err.Error())
 			}
 		}
 		return nil
@@ -225,6 +242,11 @@ func ValidateCommandRecord(item Record) error {
 	}
 	if c.MinArgs < 0 || c.MaxArgs < c.MinArgs || c.MaxArgs > 32 || c.UserCooldown < 0 || c.UserCooldown > 86400 || c.PeerCooldown < 0 || c.PeerCooldown > 86400 || c.PerMinute < 1 || c.PerMinute > 600 {
 		return bad("参数数目、冷却或每分钟限额无效（限额 1–600）")
+	}
+	for _, peer := range c.Conversations {
+		if peer.AdapterID == "" || peer.PeerID == "" || (peer.PeerType != "group" && peer.PeerType != "channel" && peer.PeerType != "private") {
+			return bad("请选择有效的会话")
+		}
 	}
 	for _, kind := range c.PeerTypes {
 		if kind != "group" && kind != "private" && kind != "channel" {
@@ -375,7 +397,14 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 		d.Reason = "group_command_not_allowed"
 		return d, c
 	}
-	if !inScope(c.AdapterIDs, e.AdapterID) || !inScope(c.PeerTypes, e.MessageType) || !inScope(c.PeerIDs, e.PeerID) || !inScope(c.UserIDs, e.SenderID) {
+	matchedPeer := len(c.Conversations) == 0
+	for _, p := range c.Conversations {
+		if p.AdapterID == e.AdapterID && p.PeerType == e.MessageType && p.PeerID == e.PeerID {
+			matchedPeer = true
+			break
+		}
+	}
+	if !matchedPeer || !inScope(c.AdapterIDs, e.AdapterID) || !inScope(c.PeerTypes, e.MessageType) || !inScope(c.PeerIDs, e.PeerID) || !inScope(c.UserIDs, e.SenderID) {
 		d.Reason = "scope_denied"
 		return d, c
 	}
@@ -384,10 +413,15 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 		record, err := s.repository.Get(ctx, "command-identities", c.IdentityID)
 		var identity CommandIdentity
 		if err == nil && record.ServerID == e.ServerID && record.Enabled && ValidateCommandRecord(record) == nil && json.Unmarshal([]byte(record.Detail), &identity) == nil {
-			for _, m := range identity.Members {
-				if m.AdapterID == e.AdapterID && m.Platform == e.Platform && (m.UserID == "" || m.UserID == e.SenderID) && (m.Role == "" || m.Role == e.SenderRole) {
-					allowed = true
-					break
+			if identity.Rule != nil {
+				matched, matchErr := s.matchIdentityRule(ctx, identity.Rule, e)
+				allowed = matchErr == nil && matched
+			} else {
+				for _, m := range identity.Members {
+					if m.AdapterID == e.AdapterID && m.Platform == e.Platform && (m.UserID == "" || m.UserID == e.SenderID) && (m.Role == "" || m.Role == e.SenderRole) {
+						allowed = true
+						break
+					}
 				}
 			}
 		}
@@ -395,6 +429,12 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 	if !allowed {
 		d.Reason = "permission_denied"
 		return d, c
+	}
+	if c.RequireBinding {
+		if bound, reason := s.requireBound(ctx, e.ServerID, e); !bound {
+			d.Reason = reason
+			return d, c
+		}
 	}
 	if len(d.Args) < c.MinArgs || len(d.Args) > c.MaxArgs {
 		d.Reason = "invalid_arguments"
@@ -619,12 +659,7 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 				d.Reason = reason
 			}
 		}
-		if d.Allowed && c.RequireBinding {
-			if bound, reason := s.requireBound(ctx, e.ServerID, e); !bound {
-				d.Allowed = false
-				d.Reason = reason
-			}
-		}
+
 		started := time.Now()
 		eventID := e.ID
 		if eventID == "" {

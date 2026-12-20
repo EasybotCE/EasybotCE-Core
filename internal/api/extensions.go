@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"easybot/internal/plugin"
@@ -23,6 +24,9 @@ func (s *server) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/templates/import", s.importTemplate)
 	mux.HandleFunc("POST /api/v1/templates/import-directory", s.importTemplateDirectory)
 	mux.HandleFunc("GET /api/v1/templates/runtime", s.templateRuntime)
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		mux.HandleFunc(method+" /api/v1/templates/runtime/download", s.browserDownload)
+	}
 	mux.HandleFunc("GET /api/v1/templates/{templateId}", s.getTemplate)
 	mux.HandleFunc("DELETE /api/v1/templates/{templateId}", s.deleteTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/reload", s.reloadTemplate)
@@ -560,7 +564,7 @@ func (s *server) pluginPages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var pages []plugin.Page
-	for _, page := range manager.PageRegistry().List("") {
+	for _, page := range manager.PageRegistry().ListForServer(serverID) {
 		if manager.AuthorizePage(page.PluginID, page.ID, serverID) {
 			pages = append(pages, page)
 		}
@@ -581,13 +585,22 @@ func (s *server) pluginPage(w http.ResponseWriter, r *http.Request) {
 	}
 	var query map[string]string
 	_ = json.NewDecoder(r.Body).Decode(&query)
-	data, err := manager.PageRegistry().Load(r.Context(), pluginID, pageID, plugin.PageRequest{ServerID: serverID, Query: query})
+	data, err := manager.PageRegistry().LoadForServer(r.Context(), pluginID, pageID, serverID, plugin.PageRequest{ServerID: serverID, Query: query})
 	if err != nil {
 		managerError(w, err)
 		return
 	}
-	page, _ := manager.PageRegistry().Get(pluginID, pageID)
-	writeJSON(w, http.StatusOK, map[string]any{"page": page, "data": data})
+	page, err := manager.PageRegistry().GetForServer(pluginID, pageID, serverID)
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	actions := make([]string, 0, len(page.Actions))
+	for name := range page.Actions {
+		actions = append(actions, name)
+	}
+	sort.Strings(actions)
+	writeJSON(w, http.StatusOK, map[string]any{"page": page, "data": data, "actions": actions})
 }
 func (s *server) pluginPageAction(w http.ResponseWriter, r *http.Request) {
 	manager, ok := s.plugins.(ScopedPluginManager)
@@ -606,7 +619,7 @@ func (s *server) pluginPageAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "invalid action body"})
 		return
 	}
-	result, err := manager.PageRegistry().Invoke(r.Context(), pluginID, pageID, r.PathValue("action"), plugin.ActionRequest{ServerID: serverID, Input: raw})
+	result, err := manager.PageRegistry().InvokeForServer(r.Context(), pluginID, pageID, serverID, r.PathValue("action"), plugin.ActionRequest{ServerID: serverID, Input: raw})
 	if err != nil {
 		managerError(w, err)
 		return

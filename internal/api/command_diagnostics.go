@@ -36,6 +36,7 @@ func (s *server) simulateCommandDraft(w http.ResponseWriter, r *http.Request) {
 func (s *server) simulateServerCommandDraft(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		ID      string       `json:"id"`
+		DraftID string       `json:"draftId"`
 		Detail  *string      `json:"detail"`
 		Enabled *bool        `json:"enabled"`
 		Event   *types.Event `json:"event"`
@@ -52,7 +53,7 @@ func (s *server) simulateServerCommandDraft(w http.ResponseWriter, r *http.Reque
 	var result application.CommandDecision
 	var err error
 	if request.ID != "" {
-		if request.Detail != nil || request.Enabled != nil {
+		if request.DraftID != "" || request.Detail != nil || request.Enabled != nil {
 			bad("模拟已保存命令时不能同时覆盖草稿配置")
 			return
 		}
@@ -62,7 +63,14 @@ func (s *server) simulateServerCommandDraft(w http.ResponseWriter, r *http.Reque
 			bad("模拟草稿必须提供 detail 和 enabled")
 			return
 		}
-		result, err = service.SimulateDraftForServer(r.Context(), r.PathValue("serverId"), application.Record{Kind: "commands", ServerID: r.PathValue("serverId"), Detail: *request.Detail, Enabled: *request.Enabled}, *request.Event)
+		if request.DraftID != "" {
+			original, lookupErr := s.store.Get(r.Context(), "commands", request.DraftID)
+			if lookupErr != nil || original.ServerID != r.PathValue("serverId") {
+				bad("命令草稿不属于当前服务器")
+				return
+			}
+		}
+		result, err = service.SimulateDraftForServer(r.Context(), r.PathValue("serverId"), application.Record{ID: request.DraftID, Kind: "commands", ServerID: r.PathValue("serverId"), Detail: *request.Detail, Enabled: *request.Enabled}, *request.Event)
 	}
 	if err != nil {
 		writeStoreError(w, err)

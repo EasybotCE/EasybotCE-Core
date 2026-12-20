@@ -59,3 +59,42 @@ func TestManagerCallbackCanReplyWithoutBlockingReader(t *testing.T) {
 		t.Fatal("reader blocked while business callback awaited reply")
 	}
 }
+
+func TestParseMessageSegmentsKeepsImageURL(t *testing.T) {
+	segments, content := parseMessageSegments([]any{
+		map[string]any{"type": "text", "data": map[string]any{"text": "看图"}},
+		map[string]any{"type": "image", "data": map[string]any{"file": "https://img.test/a.png"}},
+	}, "")
+	if len(segments) != 2 || segments[1].Type != "image" || segments[1].Data["url"] != "https://img.test/a.png" || content != "看图[图片]" {
+		t.Fatalf("unexpected segments %#v content %q", segments, content)
+	}
+}
+
+func TestParseMessageSegmentsConvertsCQImage(t *testing.T) {
+	segments, content := parseMessageSegments("看图[CQ:image,file=file.png,url=https://img.test/a.png]", "")
+	if len(segments) != 2 || segments[1].Type != "image" || segments[1].Data["url"] != "https://img.test/a.png" || content != "看图[图片]" {
+		t.Fatalf("unexpected CQ image %#v content %q", segments, content)
+	}
+}
+
+func TestParseMixedTextAndImageSegmentsPreservesOrder(t *testing.T) {
+	arrayMessage := []any{
+		map[string]any{"type": "text", "data": map[string]any{"text": "看"}},
+		map[string]any{"type": "image", "data": map[string]any{"url": "https://img.test/a.png"}},
+		map[string]any{"type": "text", "data": map[string]any{"text": "图"}},
+	}
+	cqMessage := "看[CQ:image,file=a.png,url=https://img.test/a.png]图"
+	for name, input := range map[string]any{"array": arrayMessage, "CQ string": cqMessage} {
+		t.Run(name, func(t *testing.T) {
+			segments, content := parseMessageSegments(input, "")
+			if content != "看[图片]图" || len(segments) != 3 {
+				t.Fatalf("parsed content/segments = %q %#v", content, segments)
+			}
+			if segments[0].Type != "text" || segments[0].Data["text"] != "看" ||
+				segments[1].Type != "image" || segments[1].Data["url"] != "https://img.test/a.png" ||
+				segments[2].Type != "text" || segments[2].Data["text"] != "图" {
+				t.Fatalf("segment order/content changed: %#v", segments)
+			}
+		})
+	}
+}

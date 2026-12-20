@@ -61,6 +61,7 @@ type JobStore interface {
 type RuntimeStatus struct {
 	Available  bool      `json:"available"`
 	Executable string    `json:"executable,omitempty"`
+	Source     string    `json:"source,omitempty"`
 	Version    string    `json:"version,omitempty"`
 	CheckedAt  time.Time `json:"checkedAt"`
 	Error      string    `json:"error,omitempty"`

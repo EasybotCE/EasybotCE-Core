@@ -21,11 +21,16 @@ func (s *server) serverBindingChallenges(w http.ResponseWriter, r *http.Request)
 	if !decode(w, r, &body) {
 		return
 	}
+	policy, e := s.store.BindingPolicy(r.Context(), r.PathValue("serverId"))
+	if e != nil {
+		writeStoreError(w, e)
+		return
+	}
 	if body.LifetimeSeconds == 0 {
-		body.LifetimeSeconds = 300
+		body.LifetimeSeconds = policy.Lifetime
 	}
 	if body.MaxAttempts == 0 {
-		body.MaxAttempts = 5
+		body.MaxAttempts = policy.Attempts
 	}
 	challenge, err := s.bindings.CreateChallenge(r.Context(), body.PlayerUUID, r.PathValue("serverId"), body.GroupID, time.Duration(body.LifetimeSeconds)*time.Second, body.MaxAttempts)
 	if err != nil {

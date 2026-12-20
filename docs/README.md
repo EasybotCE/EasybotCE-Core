@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [开发说明.md](开发说明.md) | 当前 | 本地开发、构建、配置、数据库和运行边界 |
 | [WEBUI.md](WEBUI.md) | 当前 | 管理台信息架构、服务器实例工作台、主题和交互规范 |
-| [API_CALLS.md](API_CALLS.md) | 当前 | 当前管理 HTTP API 与 Bridge v2 协议调用手册 |
+| [API_CALLS.md](API_CALLS.md) | 当前 | 当前管理 HTTP API 与原版 Bridge 协议调用手册 |
 | [API_BRIDGE_SNAPSHOT.md](API_BRIDGE_SNAPSHOT.md) | 已实现 | `GET /api/v1/servers/{serverId}/bridge` 的聚合快照契约 |
 | [SERVER_SCOPE.md](SERVER_SCOPE.md) | 当前 | 服务器作用域的数据归属、隔离规则和现有 HTTP 路由 |
 | [COMMANDS.md](COMMANDS.md) | 当前 | 文本命令、身份权限、模拟、诊断和审计边界 |
@@ -21,6 +21,11 @@
 | [ASSET_RUNTIME.md](ASSET_RUNTIME.md) | 当前契约 | 图片模板和脚本插件清单、权限表、运行环境与兼容验证矩阵 |
 | [TEMPLATE_DEVELOPMENT.md](TEMPLATE_DEVELOPMENT.md) | 当前指南 | 图片模板开发：包结构、渲染上下文、资源限制、发布与调试 |
 | [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) | 当前指南 | 插件开发：包结构、十项权限、宿主 API、事件命令页面与调试 |
+| [术语表.md](术语表.md) | 当前 | 管理台命名、状态口径与服务/依赖术语 |
+| [管理台设计总览.md](管理台设计总览.md) | 当前 | 新管理台信息架构、技术选型与状态边界汇总 |
+| [SERVER_INTEGRATION.md](SERVER_INTEGRATION.md) | 设计契约 | Core 对接外部 `server` 服务的边界（仅 Core 视角） |
+
+> 外部 `server` 服务自身的接口与内部设计属于私有仓库 `https://github.com/EasybotCE/Services`，不在本目录中展开。
 
 ## 架构决策
 
@@ -28,6 +33,11 @@
 - [ADR 0002：Bridge 快照边界](adr/0002-bridge-snapshot-boundary.md)
 - [ADR 0003：主题语义 token](adr/0003-theme-tokens.md)
 - [ADR 0004：样式表分层收敛与 preflight](adr/0004-stylesheet-layers.md)
+- [ADR 0005：管理台前端重写为 React + Ant Design 6](adr/0005-frontend-react-antd-rewrite.md)
+- [ADR 0006：管理台信息架构与导航](adr/0006-console-information-architecture.md)
+- [ADR 0007：管理台重写的仓库结构](adr/0007-console-project-structure.md)
+- [ADR 0008：外部 server 服务的接入边界](adr/0008-external-server-service.md)
+- [ADR 0009：图片渲染器继续使用 Chromium，并提供镜像下载](adr/0009-image-renderer-chromium.md)
 
 ## 整理规则
 
@@ -36,6 +46,7 @@
 3. `BRIDGE_MCDR.md` 只保留部署摘录，不新增新的协议字段；需要扩展 Bridge 请求、回执或快照语义时，先更新 `API_CALLS.md`、`API_BRIDGE_SNAPSHOT.md` 或 ADR。
 4. 只有出现新的独立主题时新增文档。页面布局、交互和主题细节优先合并进 `WEBUI.md`，不要为每个页面建立一份分散的规格文件。
 5. 所有状态描述使用“已实现、模拟验证、真实环境验证、待实现”四类边界，不以页面入口、配置 CRUD 或自动化替身代替真实运行验收。
+6. 私有 `server` 服务的内部设计只写在私有仓库，Core 文档仅保留对接边界，不复制其接口字段表与运营细节。
 
 ## 当前验证边界
 

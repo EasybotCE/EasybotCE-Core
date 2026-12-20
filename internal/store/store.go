@@ -93,7 +93,7 @@ func Open(dsn string) (*Store, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 17
+const SchemaVersion = 18
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -461,6 +461,18 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := s.migrateSocialDiscoveryScope(ctx); err != nil {
 			return err
 		}
+	}
+	if version < 18 {
+		for _, stmt := range []string{
+			`CREATE TABLE IF NOT EXISTS workspace_state (category VARCHAR(24) NOT NULL, owner_id VARCHAR(36) NOT NULL, item_id VARCHAR(240) NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(category,owner_id,item_id))`,
+			`CREATE TABLE IF NOT EXISTS workspace_audit (id VARCHAR(36) PRIMARY KEY,category VARCHAR(24) NOT NULL,owner_id VARCHAR(36) NOT NULL,item_id VARCHAR(240) NOT NULL,payload TEXT NOT NULL, occurred_at TIMESTAMP NOT NULL)`,
+		} {
+			if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 18, time.Now().UTC())
+		return err
 	}
 	return nil
 }

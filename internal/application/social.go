@@ -67,5 +67,8 @@ func socialString(raw map[string]any, key string) string {
 	if raw[key] == nil {
 		return ""
 	}
+	if n, ok := raw[key].(float64); ok {
+		return fmt.Sprintf("%.f", n)
+	}
 	return fmt.Sprint(raw[key])
 }

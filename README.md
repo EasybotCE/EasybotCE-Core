@@ -1,6 +1,6 @@
 # EasybotCE Core
 
-EasybotCE 的主程序，使用 Go 提供管理 API、Vue 3 提供网页管理台，默认使用 SQLite 保存数据。发布包包含程序和页面资源，解压后即可运行。
+EasybotCE 的主程序，使用 Go 提供管理 API、React 和 Ant Design 6 提供网页管理台，默认使用 SQLite 保存数据。发布包包含程序和页面资源，解压后即可运行。
 
 ## 文档导航
 
@@ -69,7 +69,7 @@ node build.mjs
 | --- | --- |
 | `cmd/EasybotCE` | 守护进程及管理 Web 服务入口 |
 | `internal/` | 配置、存储、适配器、运行日志和版本化管理 API |
-| `web/` | Vue 3、TypeScript、Vite 管理台（原生 CSS） |
+| `web/` | [React、TypeScript、Ant Design 6、Vite 管理台](web/README.md) |
 | `assets/` | 图标源文件与 Windows 图标资源 |
 | `.github/workflows/` | CI 工作流 |
 | `docs/WEBUI.md` | 控制台结构、技术栈与前端实现边界 |
@@ -81,4 +81,4 @@ node build.mjs
 
 ### Minecraft Bridge
 
-Core 提供独立 Bridge WebSocket 服务端（默认端口 26991），不包含 Minecraft 插件本体。可使用授权范围内已有的 EasyBot 插件连接；HTTP 管理 API、Bridge v2 帧协议、操作字段及验证边界见[API 调用手册](docs/API_CALLS.md)，部署提示见 [`docs/BRIDGE_MCDR.md`](docs/BRIDGE_MCDR.md)。
+Core 提供独立 Bridge WebSocket 服务端（默认端口 26991），不包含 Minecraft 插件本体。可使用授权范围内已有的 EasyBot 插件连接；HTTP 管理 API、原版 Bridge 帧协议、操作字段及验证边界见[API 调用手册](docs/API_CALLS.md)，部署提示见 [`docs/BRIDGE_MCDR.md`](docs/BRIDGE_MCDR.md)。

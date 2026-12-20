@@ -99,7 +99,7 @@ func (s *Store) ConfirmBindingFromConversation(ctx context.Context, expectedServ
 }
 
 func (s *Store) confirmBinding(ctx context.Context, expectedServerID string, conversation *bindingConversation, code, platformType, accountID, displayName string) (Binding, error) {
-	code, platformType, accountID = strings.TrimSpace(strings.ToUpper(code)), strings.TrimSpace(strings.ToLower(platformType)), strings.TrimSpace(accountID)
+	code, platformType, accountID = strings.TrimSpace(strings.ToUpper(code)), strings.TrimSpace(model.Platform(platformType)), strings.TrimSpace(accountID)
 	displayName = strings.TrimSpace(displayName)
 	if code == "" || platformType == "" || accountID == "" || len(platformType) > 48 || len(accountID) > 128 || len(displayName) > 255 {
 		return Binding{}, ErrChallengeInvalid
@@ -165,7 +165,7 @@ func (s *Store) confirmBinding(ctx context.Context, expectedServerID string, con
 		return Binding{}, reason
 	}
 	var samePlayerPlatform int
-	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE player_uuid=? AND platform_type=? AND server_id=?`), playerUUID, platformType, serverID).Scan(&samePlayerPlatform)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE player_uuid=? AND CASE WHEN LOWER(TRIM(platform_type))='onebot11' THEN 'qq' ELSE LOWER(TRIM(platform_type)) END=? AND server_id=?`), playerUUID, model.Platform(platformType), serverID).Scan(&samePlayerPlatform)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -181,7 +181,7 @@ func (s *Store) confirmBinding(ctx context.Context, expectedServerID string, con
 		return reject(ErrCrossPlatformConfirmationRequired)
 	}
 	var accountPlayers int
-	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(DISTINCT player_uuid) FROM player_bindings WHERE platform_type=? AND account_id=? AND server_id=?`), platformType, accountID, serverID).Scan(&accountPlayers)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(DISTINCT player_uuid) FROM player_bindings WHERE CASE WHEN LOWER(TRIM(platform_type))='onebot11' THEN 'qq' ELSE LOWER(TRIM(platform_type)) END=? AND account_id=? AND server_id=?`), model.Platform(platformType), accountID, serverID).Scan(&accountPlayers)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -232,17 +232,26 @@ func (s *Store) confirmBinding(ctx context.Context, expectedServerID string, con
 }
 
 func (s *Store) ListBindings(ctx context.Context) ([]Binding, error) {
-	return s.listBindings(ctx, "")
+	return s.listBindings(ctx, "", "")
 }
 
 func (s *Store) ListBindingsForServer(ctx context.Context, serverID string) ([]Binding, error) {
-	return s.listBindings(ctx, serverID)
+	return s.listBindings(ctx, serverID, "")
 }
 
-func (s *Store) listBindings(ctx context.Context, serverID string) ([]Binding, error) {
+// Include ambiguous legacy numeric identities so cleanup can fail closed.
+func (s *Store) CleanupBindings(ctx context.Context, serverID, target string) ([]Binding, error) {
+	return s.listBindings(ctx, serverID, target)
+}
+
+func (s *Store) listBindings(ctx context.Context, serverID, target string) ([]Binding, error) {
 	statement := `SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings`
 	statement += ` WHERE server_id=?`
 	args := []any{serverID}
+	if target != "" {
+		statement += ` AND (account_id=? OR LOWER(account_id) LIKE '%e+%')`
+		args = append(args, target)
+	}
 	statement += ` ORDER BY bound_at DESC`
 	rows, err := s.db.QueryContext(ctx, s.query(statement), args...)
 	if err != nil {
@@ -320,7 +329,7 @@ func (s *Store) IsAccountBoundForServer(ctx context.Context, serverID, platformT
 		return false, nil
 	}
 	var count int
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE server_id=? AND platform_type=? AND account_id=?`), serverID, platformType, accountID).Scan(&count)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE server_id=? AND CASE WHEN LOWER(TRIM(platform_type))='onebot11' THEN 'qq' ELSE LOWER(TRIM(platform_type)) END=? AND account_id=?`), serverID, model.Platform(platformType), accountID).Scan(&count)
 	return count > 0, err
 }
 
@@ -333,6 +342,29 @@ func (s *Store) SocialAccountForPlayer(ctx context.Context, serverID, playerUUID
 	return b, err
 }
 
+// BoundPlayerNames returns only known names for the Java GET_BIND_INFO response.
+// UUID-only records cannot be safely resolved to names here.
+func (s *Store) BoundPlayerNames(ctx context.Context, serverID, platform, accountID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT player_uuid FROM player_bindings
+        WHERE server_id=? AND account_id=? AND CASE WHEN LOWER(TRIM(platform_type))='onebot11' THEN 'qq' ELSE LOWER(TRIM(platform_type)) END=?
+        AND player_uuid LIKE 'name:%' ORDER BY bound_at,id`), serverID, accountID, model.Platform(platform))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var identity string
+		if err := rows.Scan(&identity); err != nil {
+			return nil, err
+		}
+		if name, ok := strings.CutPrefix(identity, "name:"); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, rows.Err()
+}
+
 // ServerPlayerBindingForAccount resolves the Minecraft player bound to one
 // social account on one server. It returns bound=false when the account has no
 // binding there, so template context can distinguish "not bound" from "bound".
@@ -340,7 +372,7 @@ func (s *Store) ServerPlayerBindingForAccount(ctx context.Context, serverID, pla
 	if serverID == "" || accountID == "" {
 		return "", "", false, nil
 	}
-	err = s.db.QueryRowContext(ctx, s.query(`SELECT player_uuid, display_name FROM player_bindings WHERE server_id=? AND platform_type=? AND account_id=? ORDER BY bound_at,id LIMIT 1`), serverID, platformType, accountID).Scan(&playerUUID, &playerName)
+	err = s.db.QueryRowContext(ctx, s.query(`SELECT player_uuid, display_name FROM player_bindings WHERE server_id=? AND CASE WHEN LOWER(TRIM(platform_type))='onebot11' THEN 'qq' ELSE LOWER(TRIM(platform_type)) END=? AND account_id=? ORDER BY bound_at,id LIMIT 1`), serverID, model.Platform(platformType), accountID).Scan(&playerUUID, &playerName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
 	}

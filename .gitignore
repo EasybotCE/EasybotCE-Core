@@ -1,3 +1,6 @@
+# Private Services repository (independent git checkout)
+/server/
+
 # Local runtime data and secrets
 /appdata/
 config.json

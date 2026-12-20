@@ -1,15 +1,902 @@
-/* EasybotCE 管理台主样式入口
- * 按确定层序导入模块化样式表，便于独立维护：
- * preflight → tokens → 主题 → 基础 → 骨架布局 → 通用组件 → 控制台/日志 → 页面 → 动效 → 响应式。
- */
+:root {
+  color-scheme: light;
+  --paper: #fff;
+  --canvas: #f5f7fc;
+  --text: #1d2542;
+  --dim: #626d88;
+  --rule: #e5e8f1;
+  --accent: #5648d7;
+  --tint: #efedff;
+  --sky: #e9edff;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #1b2030;
+  --canvas: #111520;
+  --text: #ebeefb;
+  --dim: #abb5cf;
+  --rule: #333b52;
+  --accent: #b0a8ff;
+  --tint: #363062;
+  --sky: #202549;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+.ant-app {
+  color: var(--text);
+  background: var(--canvas);
+  font:
+    14px/1.55 'Segoe UI',
+    'Microsoft YaHei UI',
+    system-ui,
+    sans-serif;
+}
+a,
+.ant-app a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+  line-height: 1.5;
+}
+h1 {
+  font-size: 25px;
+  letter-spacing: -0.5px;
+}
+h2 {
+  font-size: 17px;
+}
+h3 {
+  font-size: 14px;
+}
+p {
+  color: var(--dim);
+}
+b,
+h1,
+h2,
+h3 {
+  font-weight: 620;
+}
+small,
+.muted {
+  color: var(--dim);
+  font-size: 13px;
+}
+pre,
+code,
+.break {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+button,
+summary {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.row,
+.between,
+.line,
+.preferences,
+.brand,
+.prompt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.row,
+.between,
+.line {
+  flex-wrap: wrap;
+}
+.between,
+.line {
+  justify-content: space-between;
+}
+.line {
+  padding: 13px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.line:last-child {
+  border: 0;
+  padding-bottom: 0;
+}
+.center {
+  padding: 60px;
+  text-align: center;
+}
+.stack,
+.workspace,
+.panel,
+.rates {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 17px;
+}
+.stack {
+  padding-block: 4px;
+}
+.panel {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  padding: 21px 23px;
+  gap: 14px;
+  box-shadow: 0 2px 4px #202d6a03;
+  overflow-wrap: anywhere;
+}
+.panel > .line + .line {
+  margin-top: -14px;
+}
+.columns,
+.metrics,
+.workspace-grid,
+.fields,
+.facts {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.columns {
+  grid-template-columns: 1.2fr 1fr;
+  align-items: start;
+}
+.columns > .stack {
+  padding: 0;
+}
+.fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(209px, 100%), 1fr));
+  align-items: end;
+}
+label {
+  font-weight: 500;
+  display: block;
+  min-width: 0;
+}
+label .ant-input,
+label .ant-input-affix-wrapper,
+label .ant-select,
+label .ant-input-number {
+  margin-top: 6px;
+}
+label .ant-input-affix-wrapper .ant-input {
+  margin: 0;
+}
+.ant-app .ant-select,
+.ant-modal .ant-select,
+.ant-modal .ant-input-number {
+  width: 100%;
+}
+.row .ant-input-number {
+  max-width: 110px;
+}
+.brand {
+  font-size: 21px;
+  letter-spacing: -0.8px;
+  white-space: nowrap;
+  line-height: 1;
+}
+.brand span {
+  color: var(--accent);
+}
+.brand img {
+  width: 44px;
+  height: 44px;
+}
+.login {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: 54% 46%;
+  background: var(--paper);
+}
+.illustration {
+  background: radial-gradient(ellipse at 42% 40%, var(--paper), transparent 76%), var(--sky);
+  display: grid;
+  place-items: center;
+}
+.illustration .brand {
+  position: absolute;
+  top: 30px;
+  left: 38px;
+}
+.illustration > img {
+  width: 95%;
+  max-width: 735px;
+}
+.login-right {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  padding: 32px;
+}
+.login-right > .brand {
+  display: none;
+}
+.login form {
+  width: min(364px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.login h1 {
+  font-size: 30px;
+}
+.login p {
+  line-height: 1.8;
+}
+.login label {
+  margin-top: 20px;
+}
+.login .ant-btn {
+  margin-top: 10px;
+  height: 46px;
+}
+.login .ant-input-affix-wrapper {
+  height: 46px;
+}
+.login details {
+  color: var(--dim);
+  margin-top: 7px;
+}
+.login summary {
+  color: var(--accent);
+  width: fit-content;
+}
+.login details p {
+  margin-top: 10px;
+}
+.preferences {
+  position: fixed;
+  top: 12px;
+  right: 24px;
+  gap: 4px;
+  z-index: 50;
+}
+.preferences .ant-btn,
+.shell .ant-layout-header .ant-btn {
+  font-size: 18px;
+  color: var(--text);
+  width: 38px;
+  height: 38px;
+}
+.shell {
+  min-height: 100dvh;
+}
+.shell > .ant-layout-sider {
+  height: 100dvh;
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  border-right: 1px solid var(--rule);
+  z-index: 20;
+}
+.nav {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  padding: 0 10px 16px;
+  overflow: auto;
+}
+.nav .brand {
+  padding: 16px 8px 23px;
+}
+.nav .ant-menu {
+  flex: 1;
+  background: transparent;
+  border: 0 !important;
+}
+.nav .ant-menu .ant-menu-sub {
+  background: transparent !important;
+}
+.nav .ant-menu-item-icon {
+  font-size: 17px !important;
+}
+.nav small {
+  font-size: 11px;
+  margin-left: 3px;
+  color: inherit;
+  opacity: 0.9;
+}
+.ant-layout-sider-collapsed .nav {
+  padding-inline: 0;
+}
+.ant-layout-sider-collapsed .brand {
+  justify-content: center;
+}
+.nav .logout {
+  margin-top: 24px;
+  color: var(--dim);
+}
+.shell .ant-layout-header {
+  position: sticky;
+  top: 0;
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  padding: 0 165px 0 19px;
+  gap: 12px;
+  font-size: 16px;
+  height: 63px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+.ant-layout-header b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 27px 31px 48px;
+}
+.workspace > div,
+.workspace > section,
+.columns > * {
+  min-width: 0;
+}
+.page-path {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.page-path .ant-breadcrumb {
+  min-width: 0;
+}
+.page-path .ant-breadcrumb a {
+  color: var(--dim);
+}
+.page-path .ant-breadcrumb a:hover {
+  color: var(--accent);
+}
+.panel.detail-heading {
+  padding-bottom: 0;
+  gap: 12px;
+}
+.detail-heading h2,
+.profile-detail .profile-identity b {
+  font-size: 21px;
+}
+.detail-heading .ant-tabs-nav {
+  margin-bottom: 0;
+}
+.detail-heading .ant-tabs-nav::before {
+  border: 0;
+}
+.directory-scroll {
+  overflow-x: auto;
+}
+.directory-table {
+  width: 100%;
+  min-width: 800px;
+  border-collapse: collapse;
+  background: var(--paper);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.directory-table th,
+.directory-table td {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.directory-table th {
+  background: var(--sky);
+  font-size: 13px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+.directory-table th:first-child {
+  width: 24%;
+}
+.directory-table th:nth-child(2) {
+  width: 20%;
+}
+.directory-table th:nth-child(3) {
+  width: 32%;
+}
+.directory-table th:last-child,
+.directory-table .profile-actions {
+  text-align: right;
+  position: sticky;
+  right: 0;
+  padding-inline: 8px 16px;
+}
+.directory-table .profile-actions {
+  background: var(--paper);
+}
+.directory-table tbody:is(:hover, :focus-within) td {
+  background: var(--tint);
+}
+.directory-table .ant-btn {
+  padding: 0;
+}
+.profile-identity small,
+.binding-field small,
+.account-name small {
+  display: block;
+  margin-top: 3px;
+}
+.profile-server,
+.binding-field {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-block: 3px;
+}
+.profile-server small,
+.binding-field > a {
+  flex-shrink: 0;
+}
+.profile-server .is-online {
+  color: #139d80;
+}
+.binding-field > span {
+  flex: 0 0 34%;
+  color: var(--dim);
+}
+.binding-field > div {
+  flex: 1;
+}
+.profile-detail,
+.account-row {
+  overflow-wrap: anywhere;
+}
+.profile-detail section {
+  margin-top: 22px;
+}
+.profile-detail h3 {
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 6px;
+}
+.profile-detail .binding-field {
+  padding-block: 9px;
+}
+.account-list {
+  background: var(--paper);
+}
+.account-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(120px, 1fr) minmax(200px, 2.5fr) auto;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--rule);
+}
+.account-runtime .ant-alert {
+  margin-top: 8px;
+}
+.account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.account-actions .ant-btn {
+  font-size: 17px;
+}
+.account-actions .ant-btn-dangerous {
+  margin-inline-start: 8px;
+}
+@media (max-width: 960px) {
+  .account-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
+    gap: 8px;
+  }
+  .account-name {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .account-actions {
+    justify-content: space-between;
+  }
+}
+.metrics {
+  grid-template-columns: minmax(0, 2.4fr) minmax(255px, 1fr);
+  gap: 25px;
+}
+.metrics strong {
+  font-size: 23px;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+  margin: 0 7px;
+}
+.metrics .row {
+  column-gap: 30px;
+}
+.key,
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  background: #6557ed;
+  border-radius: 3px;
+  margin-right: 5px;
+}
+.green,
+.dot.online {
+  background: #19b6ad;
+}
+.dot {
+  background: var(--dim);
+  border-radius: 50%;
+}
+.nav .ant-menu-item-icon.dot {
+  min-width: 9px;
+}
+.rates {
+  border-left: 1px solid var(--rule);
+  padding-left: 25px;
+  gap: 8px;
+}
+.rates strong {
+  margin: 0;
+}
+.rates h3:last-of-type {
+  margin-top: 14px;
+}
+.chart {
+  position: relative;
+  padding: 11px 0 0 43px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.chart svg {
+  height: 170px;
+  width: 100%;
+  color: var(--rule);
+  overflow: visible;
+}
+.axis {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  display: flex;
+  height: 178px;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.facts {
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+}
+.facts b {
+  display: block;
+}
+.workspace-grid {
+  grid-template-columns: minmax(0, 2.5fr) minmax(235px, 1fr);
+}
+.workspace > .ant-tabs .ant-tabs-nav {
+  margin: 0;
+}
+.console {
+  display: flex;
+  flex-direction: column;
+  color: #eef1ff;
+  background: #181d32;
+  border-radius: 13px;
+  overflow: hidden;
+}
+.console > .between,
+.prompt {
+  padding: 15px 20px;
+  background: #222942;
+}
+.console button:not(.ant-btn) {
+  background: none;
+  border: none;
+  color: #c4cbeb;
+}
+.terminal,
+.prompt input,
+.terminal pre {
+  font:
+    14px/1.8 Consolas,
+    monospace;
+}
+.terminal {
+  height: clamp(285px, 42vh, 650px);
+  overflow: auto;
+  padding: 20px;
+  flex: 1 0 auto;
+  overflow-wrap: anywhere;
+}
+.terminal p {
+  color: #afb7d6;
+}
+.terminal b,
+.prompt > span {
+  color: #8cedcf;
+}
+.prompt .ant-btn:disabled {
+  color: #a9b2db;
+  border-color: #596180;
+}
+.terminal pre {
+  margin: 3px 0 14px;
+}
+.terminal .failure {
+  color: #ffaba8;
+}
+.prompt input {
+  background: none;
+  border: 0;
+  color: white;
+  flex: 1;
+  min-width: 0;
+}
+.prompt input::placeholder {
+  color: #adb6d8;
+}
+.upload {
+  background: #6055e8;
+  color: #fff;
+  padding: 7px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  position: relative;
+}
+.upload input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.upload:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (max-width: 1080px) {
+  .workspace {
+    padding: 20px;
+  }
+  .metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rates {
+    border: 0;
+    border-top: 1px solid var(--rule);
+    padding: 14px 0 0;
+  }
+  .rates h3:last-of-type {
+    margin-top: 0;
+  }
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 800px) {
+  .workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .login {
+    display: block;
+  }
+  .login-right {
+    padding: 96px 24px 30px;
+  }
+  .login-right > .brand {
+    display: flex;
+    margin-bottom: 42px;
+  }
+  .illustration {
+    display: none;
+  }
+  .preferences {
+    right: 10px;
+  }
+  .shell .ant-layout-header {
+    padding: 0 138px 0 9px;
+    gap: 6px;
+  }
+  .workspace {
+    padding: 17px 13px;
+  }
+  .panel {
+    padding: 16px;
+  }
+  .ant-drawer .nav {
+    padding-top: 15px;
+  }
+  .metrics strong {
+    font-size: 19px;
+  }
+  .facts {
+    gap: 12px;
+  }
+  .chart {
+    font-size: 11px;
+    padding-left: 34px;
+  }
+  .chart svg {
+    height: 145px;
+  }
+  .axis {
+    height: 153px;
+  }
+  .ant-btn {
+    max-width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    /* 保留动画结束事件，同时让加载指示器停止循环。 */
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
 
-@import "tailwindcss/preflight" layer(base);
-@import "./styles/tokens.css";
-@import "./styles/themes.css";
-@import "./styles/base.css";
-@import "./styles/layout.css";
-@import "./styles/components.css";
-@import "./styles/console.css";
-@import "./styles/pages.css";
-@import "./styles/motion.css";
-@import "./styles/responsive.css";
+.graph {
+  overflow: auto;
+  max-height: 60vh;
+  min-height: 310px;
+  touch-action: none;
+  cursor: grab;
+  background:
+    radial-gradient(var(--rule) 1px, transparent 1.5px) 0 0/16px 16px,
+    var(--canvas);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  user-select: none;
+  margin: 16px 0;
+}
+.graph svg {
+  display: block;
+  margin: auto;
+}
+.graph g {
+  cursor: pointer;
+}
+.graph g:hover rect {
+  stroke: var(--accent);
+}
+.graph g:hover path[marker-end],
+.graph g:hover path[marker-start] {
+  stroke-width: 6;
+}
+.tree {
+  padding: 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--canvas);
+  border-radius: 6px;
+  min-width: 0;
+}
+.command-editor-modal .ant-modal-content {
+  background: var(--canvas);
+  padding: 0;
+  overflow: hidden;
+}
+.command-editor-modal .ant-modal-header {
+  margin: 0;
+  padding: 18px 22px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+.command-editor-modal .ant-modal-body {
+  padding: 0;
+}
+.command-editor-modal .ant-modal-footer {
+  margin: 0;
+  padding: 12px 22px;
+  background: var(--paper);
+  border-top: 1px solid var(--rule);
+}
+.command-editor-body {
+  gap: 0;
+}
+.studio-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 22px 22px;
+}
+.studio-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 15px 16px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+}
+.studio-section-title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--rule);
+}
+.studio-editor > details {
+  padding: 0 16px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+}
+.studio-editor > details[open] {
+  padding-bottom: 15px;
+}
+.studio-editor > details > summary {
+  font-weight: 600;
+}
+.studio-editor > details > .fields {
+  padding-top: 5px;
+}
+.tree .tree {
+  margin: 8px 0;
+  border-left-color: var(--dim);
+  background: var(--paper);
+}
+.tree .ant-select,
+.row > .ant-select {
+  min-width: 130px;
+  max-width: 100%;
+}
+.stack > .ant-select,
+.stack label > .ant-select,
+.fields > .ant-select {
+  width: 100%;
+  min-width: 0;
+}
+.stack label > .ant-input-number {
+  display: block;
+}
+.highlighted {
+  background: var(--tint);
+  outline: 2px solid var(--accent);
+  border-radius: 8px;
+  padding-inline: 12px;
+}
+summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 8px 0;
+}
+.stack pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .tree {
+    padding: 8px;
+  }
+  .tree .ant-select {
+    min-width: 0;
+    width: 100%;
+  }
+  .line {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .studio-editor {
+    padding: 12px;
+  }
+  .studio-section {
+    padding: 12px;
+  }
+}

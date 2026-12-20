@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	adaptertypes "easybot/internal/adapter/types"
 	"easybot/internal/model"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -37,10 +38,11 @@ type Callbacks struct {
 	OnStartBind        func(serverID, playerName string) (model.BindingChallenge, error)
 	OnGetSocialAccount func(serverID, playerName string) (model.Binding, error)
 	// OnPlayerJoin runs binding admission and challenge creation before the plugin receives its join callback.
-	OnPlayerJoin func(serverID string, packet SyncMessagePacket, requireBinding bool, kickMessage string) (model.BindingJoinResult, error)
-	OnEnterExit  func(serverID string, packet SyncEnterExitMessagePacket)
-	OnDeath      func(serverID string, packet SyncDeathMessagePacket)
-	OnState      func(serverID string, online bool)
+	OnPlayerJoin   func(serverID string, packet SyncMessagePacket, requireBinding bool, kickMessage string) (model.BindingJoinResult, error)
+	OnReportPlayer func(serverID string, player PlayerInfo)
+	OnEnterExit    func(serverID string, packet SyncEnterExitMessagePacket)
+	OnDeath        func(serverID string, packet SyncDeathMessagePacket)
+	OnState        func(serverID string, online bool)
 }
 
 // Status is the observed connection state of one Minecraft server. It is never
@@ -106,15 +108,13 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 
 	s := &session{id: uuid.NewString(), conn: conn, remoteAddr: remoteAddr, pending: make(map[string]chan []byte)}
 
-	nonce := uuid.NewString()
 	if err := s.writeJSON(HelloPacket{
-		ProtocolVersion: ProtocolVersion, AuthMethod: "hmac-sha256",
 		Op:        OpHello,
-		Version:   "EasyBotCE Bridge/2",
+		Version:   "EasybotCE",
 		System:    "Go",
 		Dotnet:    "",
 		SessionID: s.id,
-		Token:     nonce,
+		Token:     uuid.NewString(),
 		Interval:  int(HeartbeatInterval.Seconds()),
 	}); err != nil {
 		m.logger.Warn("bridge hello failed", "remote", remoteAddr, "error", err)
@@ -122,38 +122,47 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 	}
 
 	_ = conn.SetReadDeadline(time.Now().Add(identifyTimeout))
-	_, raw, err := conn.ReadMessage()
+	kind, raw, err := conn.ReadMessage()
 	if err != nil {
 		m.logger.Info("bridge client disconnected before identify", "remote", remoteAddr, "error", err)
 		return
 	}
+	header, err := decodeHeader(raw)
 	var identify IdentifyPacket
-	if err := json.Unmarshal(raw, &identify); err != nil || identify.Op != OpIdentify {
-		m.closeWith(s, "未授权: 首包必须是 Identify")
+	if kind != websocket.TextMessage || err != nil || header.Op != OpIdentify || json.Unmarshal(raw, &identify) != nil {
+		s.writeClose(websocket.CloseProtocolError, "首包必须是 EasyBot Identify")
 		return
 	}
 
-	record, token, err := m.authenticateIdentify(identify, s, nonce)
+	record, err := m.authenticateIdentify(identify.Token)
 	if err != nil {
 		m.logger.Warn("bridge authentication rejected", "remote", remoteAddr, "error", err)
-		m.closeWith(s, "鉴权失败或协议版本不兼容，请检查 server_id、令牌及系统时间")
+		s.writeClose(websocket.ClosePolicyViolation, "鉴权失败，请检查服务器是否启用且令牌正确、唯一")
 		return
 	}
 
 	s.serverID = record.ID
 	s.serverName = record.Name
 	s.pluginVersion = identify.PluginVersion
-	s.token = token
+	s.token = identify.Token
 	s.description = identify.ServerDescription
-	s.capabilities = identify.Capabilities
 
-	// Make the authenticated session visible before acknowledging identification.
-	// Clients may immediately query status after receiving IdentifySuccess.
+	// Publish the session before acknowledging it, but never let a concurrent
+	// status query or command reach the client before IdentifySuccess.
+	s.writeMu.Lock()
 	if !m.register(s) {
+		s.writeMu.Unlock()
 		return
 	}
 	defer m.unregister(s)
-	if err := s.writeJSON(IdentifySuccessPacket{Op: OpIdentifySuccess, ServerName: record.Name, SupportGetPluginList: false}); err != nil {
+	if !m.authorized(s) {
+		s.writeMu.Unlock()
+		s.writeClose(websocket.ClosePolicyViolation, "服务器授权已失效或暂时不可用")
+		return
+	}
+	err = s.writeJSONLocked(IdentifySuccessPacket{Op: OpIdentifySuccess, ServerName: record.Name, SupportGetPluginList: false})
+	s.writeMu.Unlock()
+	if err != nil {
 		return
 	}
 
@@ -169,45 +178,36 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(2*HeartbeatInterval + 30*time.Second))
-		_, raw, err := conn.ReadMessage()
+		kind, raw, err := conn.ReadMessage()
 		if err != nil {
-			return
-		}
-		if m.session(s.serverID) != s {
 			return
 		}
 		if !m.sessionAuthorized(s) {
 			return
 		}
-		if !s.validateEnvelope(raw) {
-			m.markError(s, "协议帧无效、过期或重复")
-			m.closeWith(s, "协议帧无效、过期或重复")
+		if kind != websocket.TextMessage || !m.handleFrame(s, raw) {
+			m.markError(s, "无效的 Bridge 消息或重复鉴权")
+			s.writeClose(websocket.CloseProtocolError, "无效的 Bridge 消息或重复鉴权")
 			return
 		}
-		m.touch(s.serverID)
-		if s.protocolVersion == ProtocolVersion {
-			var envelope struct {
-				Payload json.RawMessage `json:"payload"`
-			}
-			if json.Unmarshal(raw, &envelope) != nil || len(envelope.Payload) == 0 {
-				return
-			}
-			raw = envelope.Payload
-		}
-		m.handleFrame(s, raw)
 	}
 }
 
-func (m *Manager) handleFrame(s *session, raw []byte) {
-	var header PacketHeader
-	if err := json.Unmarshal(raw, &header); err != nil {
-		return
+func (m *Manager) handleFrame(s *session, raw []byte) bool {
+	header, err := decodeHeader(raw)
+	if err != nil || header.Op == OpIdentify || header.Op == OpIdentifySuccess {
+		return false
 	}
+	if !m.touch(s) {
+		return false
+	}
+	m.dispatch(s, header, raw)
+	return true
+}
+
+func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 	switch header.Op {
 	case OpHeartBeat:
-		return
-	case OpIdentify:
-		s.writeClose("重复鉴权!")
 		return
 	case OpCallBack:
 		s.resolve(header.CallbackID, raw)
@@ -218,6 +218,10 @@ func (m *Manager) handleFrame(s *session, raw []byte) {
 	}
 
 	switch header.ExecOp {
+	case ExecNeedSyncSetting:
+		// Core filters events in the router and does not charge players.
+		s.writeJSON(map[string]any{"op": OpPacket, "exec_op": ExecSyncSettingsUpdated,
+			"callback_id": uuid.NewString(), "sync_mode": 0, "sync_money": 0})
 	case ExecStartBind:
 		var request struct {
 			PlayerName string `json:"player_name"`
@@ -225,31 +229,28 @@ func (m *Manager) handleFrame(s *session, raw []byte) {
 		if json.Unmarshal(raw, &request) != nil {
 			return
 		}
-		result := map[string]any{"op": OpCallBack, "callback_id": header.CallbackID, "exec_op": header.ExecOp, "code": "", "time": ""}
+		result := map[string]any{"code": "", "time": ""}
 		if m.call.OnStartBind != nil {
 			if challenge, err := m.call.OnStartBind(s.serverID, request.PlayerName); err == nil {
 				result["code"] = challenge.Code
 				result["time"] = time.Until(challenge.ExpiresAt).Round(time.Second).String()
 			}
 		}
-		s.writeJSON(result)
-	case ExecGetSocialAccount:
+		s.reply(header, result)
+	case ExecGetSocialAccount, ExecGetBindInfo, ExecQueryBindStatus:
 		var request struct {
 			PlayerName string `json:"player_name"`
 		}
 		if json.Unmarshal(raw, &request) != nil {
 			return
 		}
-		result := map[string]any{"op": OpCallBack, "callback_id": header.CallbackID, "exec_op": header.ExecOp, "time": "", "platform": "", "name": "", "uuid": ""}
-		if m.call.OnGetSocialAccount != nil {
-			if binding, err := m.call.OnGetSocialAccount(s.serverID, request.PlayerName); err == nil {
-				result["time"] = binding.BoundAt.Format(time.RFC3339)
-				result["platform"] = binding.PlatformType
-				result["name"] = binding.DisplayName
-				result["uuid"] = binding.AccountID
-			}
+		m.replyBinding(s, header, strings.TrimSpace(request.PlayerName))
+	case ExecReportPlayer:
+		// ReportPlayer precedes login. It is not a successful join.
+		var player PlayerInfo
+		if m.call.OnReportPlayer != nil && json.Unmarshal(raw, &player) == nil && player.PlayerName != "" && player.PlayerUUID != "" {
+			m.call.OnReportPlayer(s.serverID, player)
 		}
-		s.writeJSON(result)
 	case ExecSyncMessage:
 		var packet SyncMessagePacket
 		if json.Unmarshal(raw, &packet) != nil {
@@ -295,15 +296,30 @@ func (m *Manager) handleFrame(s *session, raw []byte) {
 		m.setPlayers(s.serverID, countPlayers(packet.Players))
 	case ExecPlayerJoin:
 		var packet SyncMessagePacket
-		_ = json.Unmarshal(raw, &packet)
+		if json.Unmarshal(raw, &packet) != nil || (packet.Player.PlayerUUID == "" && packet.Player.PlayerName == "") {
+			s.reply(header, map[string]any{"kick": true, "kick_message": "缺少有效玩家身份。"})
+			return
+		}
 		var config struct {
 			RequireBinding bool   `json:"requireBinding"`
 			KickMessage    string `json:"kickMessage"`
 		}
 		server, err := m.db.Get(context.Background(), "servers", s.serverID)
 		if err != nil || !server.Enabled || json.Unmarshal([]byte(server.Detail), &config) != nil {
-			s.writeJSON(map[string]any{"op": OpCallBack, "callback_id": header.CallbackID, "kick": true, "kick_message": "服务器绑定配置暂时不可用，请稍后重试。"})
+			s.reply(header, map[string]any{"kick": true, "kick_message": "服务器绑定配置暂时不可用，请稍后重试。"})
 			return
+		}
+		if db, ok := m.db.(accessReader); ok {
+			var a model.Access
+			err := db.State(context.Background(), "access", s.serverID, "policy", &a)
+			reason := a.Denied(packet.Player.PlayerUUID, packet.Player.PlayerName, time.Now())
+			if err != nil {
+				reason = "访问控制暂时不可用，请稍后重试。"
+			}
+			if reason != "" {
+				s.reply(header, map[string]any{"kick": true, "kick_message": reason})
+				return
+			}
 		}
 		result := model.BindingJoinResult{}
 		if m.call.OnPlayerJoin != nil {
@@ -323,7 +339,66 @@ func (m *Manager) handleFrame(s *session, raw []byte) {
 				}
 			}
 		}
-		s.writeJSON(map[string]any{"op": OpCallBack, "callback_id": header.CallbackID, "kick": result.Kick, "kick_message": result.KickMessage})
+		s.reply(header, map[string]any{"kick": result.Kick, "kick_message": result.KickMessage})
+	default:
+		// Java waits for a callback on requests, but uses an empty ID for events.
+		if header.CallbackID != "" {
+			result := map[string]any{"error": true, "error_message": "Core 暂不支持该操作", "success": false, "message": "Core 暂不支持该操作"}
+			switch header.ExecOp {
+			case "CONFIRM_BIND":
+				result["bound_platforms"] = ""
+			case "INSTALLED_PLUGIN":
+				result["plugins"] = map[string]any{}
+			case "GET_PLAYER_SKIN":
+				result["result"] = 0 // Unsupported
+			}
+			s.reply(header, result)
+		}
+	}
+}
+
+func (s *session) reply(header PacketHeader, fields map[string]any) {
+	fields["op"] = OpCallBack
+	fields["callback_id"] = header.CallbackID
+	fields["exec_op"] = header.ExecOp
+	s.writeJSON(fields)
+}
+
+func (m *Manager) replyBinding(s *session, header PacketHeader, name string) {
+	var binding model.Binding
+	if m.call.OnGetSocialAccount != nil && name != "" {
+		if b, err := m.call.OnGetSocialAccount(s.serverID, name); err == nil && b.ServerID == s.serverID {
+			binding = b
+		}
+	}
+	account := map[string]string{"platform": binding.PlatformType, "name": binding.DisplayName, "uuid": binding.AccountID}
+	bound := binding.AccountID != ""
+	switch header.ExecOp {
+	case ExecQueryBindStatus:
+		accounts := []map[string]string{}
+		if bound {
+			accounts = append(accounts, account)
+		}
+		s.reply(header, map[string]any{"is_bound": bound, "social_accounts": accounts})
+	case ExecGetBindInfo:
+		var names []string
+		if bound {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var err error
+			names, err = m.db.BoundPlayerNames(ctx, s.serverID, binding.PlatformType, binding.AccountID)
+			if err != nil {
+				s.reply(header, map[string]any{"error": true, "error_message": "绑定查询失败", "platform": "", "name": "", "id": "", "bind_names": ""})
+				return
+			}
+		}
+		s.reply(header, map[string]any{"platform": binding.PlatformType, "name": binding.DisplayName, "id": binding.AccountID, "bind_names": strings.Join(names, ",")})
+	default:
+		when := ""
+		if bound {
+			when = binding.BoundAt.Format(time.RFC3339)
+		}
+		s.reply(header, map[string]any{"time": when, "platform": binding.PlatformType, "name": binding.DisplayName, "uuid": binding.AccountID})
 	}
 }
 
@@ -356,7 +431,7 @@ func (m *Manager) register(s *session) bool {
 	m.statuses[s.serverID] = Status{
 		ServerID: s.serverID, ServerName: s.serverName, State: "online",
 		PluginVersion: s.pluginVersion, ServerDescription: s.description,
-		ProtocolVersion: s.protocolVersion, ConnectionID: s.id, Capabilities: s.capabilities,
+		ProtocolVersion: ProtocolVersion, ConnectionID: s.id,
 		RemoteAddr: s.remoteAddr, ConnectedAt: &now, LastSeenAt: &now,
 	}
 	m.mu.Unlock()
@@ -410,14 +485,18 @@ func (m *Manager) Close() {
 	}
 }
 
-func (m *Manager) touch(serverID string) {
+func (m *Manager) touch(s *session) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	status := m.statuses[serverID]
+	if m.sessions[s.serverID] != s {
+		return false
+	}
+	status := m.statuses[s.serverID]
 	now := time.Now().UTC()
 	status.LastSeenAt = &now
 	status.State = "online"
-	m.statuses[serverID] = status
+	m.statuses[s.serverID] = status
+	return true
 }
 
 func (m *Manager) adjustPlayers(serverID string, delta int) {
@@ -478,6 +557,10 @@ func (m *Manager) Status(serverID string) (Status, error) {
 
 // SendToChat broadcasts a line to every player on the server.
 func (m *Manager) SendToChat(serverID, text string) error {
+	return m.SendToChatSegments(serverID, text, nil)
+}
+
+func (m *Manager) SendToChatSegments(serverID, text string, segments []adaptertypes.Segment) error {
 	s := m.session(serverID)
 	if s == nil || !m.sessionAuthorized(s) {
 		return ErrServerOffline
@@ -487,6 +570,7 @@ func (m *Manager) SendToChat(serverID, text string) error {
 		CallbackID: uuid.NewString(),
 		ExecOp:     ExecSendToChat,
 		Text:       clampChatLine(text),
+		Extra:      bridgeSegments(segments),
 	})
 }
 
@@ -524,11 +608,15 @@ func (m *Manager) DisconnectServer(serverID string) {
 
 // Recheck persisted authorization so an in-flight handshake cannot restore a
 // session revoked by a concurrent configuration update or deletion.
-func (m *Manager) sessionAuthorized(s *session) bool {
+func (m *Manager) authorized(s *session) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	record, err := m.db.Get(ctx, "servers", s.serverID)
-	if err == nil && record.Enabled && tokensEqual(ServerToken(record), s.token) {
+	return err == nil && record.Enabled && tokensEqual(ServerToken(record), s.token) && m.session(s.serverID) == s
+}
+
+func (m *Manager) sessionAuthorized(s *session) bool {
+	if m.authorized(s) {
 		return true
 	}
 	m.closeWith(s, "服务器授权已失效或暂时不可用")
@@ -542,32 +630,31 @@ func (m *Manager) session(serverID string) *session {
 }
 
 func (m *Manager) closeWith(s *session, reason string) {
-	s.writeClose(reason)
+	s.writeClose(websocket.CloseNormalClosure, reason)
 	_ = s.conn.Close()
 }
 
 func countPlayers(value string) int {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return 0
+	// Bukkit appends a comma after the last player too.
+	count := 0
+	for _, name := range strings.Split(value, ",") {
+		if strings.TrimSpace(name) != "" {
+			count++
+		}
 	}
-	return len(strings.Split(value, ","))
+	return count
 }
 
 // session is one authenticated plugin connection.
 type session struct {
-	id               string
-	serverID         string
-	serverName       string
-	pluginVersion    string
-	token            string
-	remoteAddr       string
-	description      string
-	capabilities     []string
-	protocolVersion  int
-	sentSequence     uint64
-	receivedSequence uint64
-	conn             *websocket.Conn
+	id            string
+	serverID      string
+	serverName    string
+	pluginVersion string
+	token         string
+	remoteAddr    string
+	description   string
+	conn          *websocket.Conn
 
 	writeMu   sync.Mutex
 	pendingMu sync.Mutex
@@ -577,35 +664,19 @@ type session struct {
 func (s *session) writeJSON(value any) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.writeJSONLocked(value)
+}
+
+func (s *session) writeJSONLocked(value any) error {
 	_ = s.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if s.protocolVersion == ProtocolVersion {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		var packet map[string]any
-		if err := json.Unmarshal(raw, &packet); err != nil {
-			return err
-		}
-		s.sentSequence++
-		packet["protocol_version"] = ProtocolVersion
-		packet["type"] = packetType(packet)
-		packet["payload"] = copyPacketPayload(packet)
-		packet["connection_id"] = s.id
-		packet["server_id"] = s.serverID
-		packet["request_id"] = uuid.NewString()
-		packet["timestamp"] = time.Now().Unix()
-		packet["sequence"] = s.sentSequence
-		return s.conn.WriteJSON(packet)
-	}
 	return s.conn.WriteJSON(value)
 }
 
-func (s *session) writeClose(reason string) {
+func (s *session) writeClose(code int, reason string) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_ = s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	_ = s.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, reason))
+	_ = s.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason))
 }
 
 func (s *session) resolve(callbackID string, raw []byte) {
@@ -636,6 +707,92 @@ func (s *session) closePending() {
 func (s *session) call(ctx context.Context, packet RunCommandPacket) ([]byte, error) {
 	packet.CallbackID = uuid.NewString()
 	return s.callPacket(ctx, packet.CallbackID, packet)
+}
+
+type accessReader interface {
+	State(context.Context, string, string, string, any) error
+}
+
+type BanResult struct {
+	State        string `json:"state"`
+	Acknowledged int    `json:"acknowledged"`
+	Failed       int    `json:"failed"`
+}
+
+// EnforceBans uses a fresh roster and the same authenticated connection for
+// both requests. The Java plugin acknowledges dispatch, not player departure.
+func (m *Manager) EnforceBans(ctx context.Context, serverID string, added model.Access) BanResult {
+	s := m.session(serverID)
+	if s == nil || !m.sessionAuthorized(s) {
+		return BanResult{State: "offline"}
+	}
+	db, ok := m.db.(accessReader)
+	if !ok || ctx.Err() != nil {
+		return BanResult{State: "failed"}
+	}
+	id := uuid.NewString()
+	raw, err := s.callPacket(ctx, id, map[string]any{"op": OpPacket, "exec_op": "PLAYER_LIST", "callback_id": id})
+	var roster struct {
+		ExecOp string            `json:"exec_op"`
+		List   []json.RawMessage `json:"list"`
+		Error  bool              `json:"error"`
+	}
+	if err != nil || json.Unmarshal(raw, &roster) != nil || roster.Error || roster.ExecOp != "PLAYER_LIST" || roster.List == nil {
+		return BanResult{State: "failed"}
+	}
+	result := BanResult{State: "no_match"}
+	seen := map[string]bool{}
+	for _, item := range roster.List {
+		var p PlayerInfo
+		if json.Unmarshal(item, &p) != nil {
+			var name string
+			if err := json.Unmarshal(item, &name); err != nil {
+				result.Failed++
+				continue
+			}
+			p = PlayerInfo{PlayerName: name}
+		}
+		if strings.TrimSpace(p.PlayerName) == "" {
+			result.Failed++
+			continue
+		}
+		key := strings.ToLower(p.PlayerName)
+		if seen[key] || added.Denied(p.PlayerUUID, p.PlayerName, time.Now()) == "" {
+			continue
+		}
+		seen[key] = true
+		var latest model.Access
+		if ctx.Err() != nil || !m.sessionAuthorized(s) || db.State(ctx, "access", serverID, "policy", &latest) != nil {
+			result.Failed++
+			continue
+		}
+		// An administrator may have removed the ban during PLAYER_LIST.
+		latest.Whitelist = false
+		reason := latest.Denied(p.PlayerUUID, p.PlayerName, time.Now())
+		if reason == "" {
+			continue
+		}
+		id := uuid.NewString()
+		reply, err := s.callPacket(ctx, id, map[string]any{
+			"op": OpPacket, "exec_op": "UN_BIND_NOTIFY", "callback_id": id,
+			"player_name": p.PlayerName, "kick_message": reason,
+		})
+		var ack struct {
+			ExecOp string `json:"exec_op"`
+			Error  bool   `json:"error"`
+		}
+		if err != nil || json.Unmarshal(reply, &ack) != nil || ack.Error || ack.ExecOp != "UN_BIND_NOTIFY" {
+			result.Failed++
+			continue
+		}
+		result.Acknowledged++
+	}
+	if result.Failed > 0 {
+		result.State = "failed"
+	} else if result.Acknowledged > 0 {
+		result.State = "acknowledged"
+	}
+	return result
 }
 
 // Query only permits observational RPCs. Server identity comes from the authenticated session.
@@ -675,28 +832,4 @@ func (s *session) callPacket(ctx context.Context, callbackID string, packet any)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-}
-
-func packetType(packet map[string]any) string {
-	if value, ok := packet["exec_op"].(string); ok && value != "" {
-		return value
-	}
-	if value, ok := packet["op"].(float64); ok {
-		return fmt.Sprintf("op_%d", int(value))
-	}
-	if value, ok := packet["op"].(OpCode); ok {
-		return fmt.Sprintf("op_%d", value)
-	}
-	return "packet"
-}
-
-func copyPacketPayload(packet map[string]any) map[string]any {
-	payload := make(map[string]any, len(packet))
-	for key, value := range packet {
-		if key == "protocol_version" || key == "connection_id" || key == "server_id" || key == "request_id" || key == "timestamp" || key == "sequence" || key == "type" || key == "payload" {
-			continue
-		}
-		payload[key] = value
-	}
-	return payload
 }

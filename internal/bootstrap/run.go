@@ -136,13 +136,19 @@ func Run() (code int) {
 		return 1
 	}
 	templateService := template.NewService(filepath.Join(assetDir, "templates"), templateRepo)
+	monitor := new(runtime.HostMonitor)
+	go monitor.Run(ctx, filepath.Dir(settings.Path))
+	browserDir := filepath.Join(assetDir, "chromium")
 	renderer := rendering.NewChromiumRenderer(rendering.ChromiumConfig{
+		ManagedDir:  browserDir,
 		Executable:  os.Getenv("EASYBOT_CHROMIUM"),
 		UserDataDir: os.Getenv("EASYBOT_CHROMIUM_PROFILE"),
 		ArtifactDir: filepath.Join(assetDir, "render-jobs"),
 		NoSandbox:   os.Getenv("EASYBOT_CHROMIUM_NO_SANDBOX") == "1",
 	})
 	defer renderer.Close()
+	download := rendering.NewDownload(ctx, browserDir, renderer)
+	defer download.Close()
 	pluginRepo := &plugin.FileRepository{Path: filepath.Join(assetDir, "plugins.json")}
 	pluginDataRoot := filepath.Join(assetDir, "plugin-data")
 	// Plugin guest APIs are filled in once the bridge snapshot exists; the factory
@@ -185,13 +191,14 @@ func Run() (code int) {
 	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter")), renderContext))
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)
-	handlers.Connect(adapters, bridge.NewRouter(db, bridges, adapters, bridgeLogger))
+	router := bridge.NewRouter(db, bridges, adapters, bridgeLogger)
+	handlers.Connect(adapters, router)
 	if err := adapters.StartEnabled(ctx); err != nil {
 		logger.Error("适配器初始化失败", "error", err)
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
+	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),

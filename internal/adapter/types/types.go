@@ -55,8 +55,14 @@ type Event struct {
 	SenderID        string          `json:"senderId,omitempty"`
 	SenderName      string          `json:"senderName,omitempty"`
 	Content         string          `json:"content,omitempty"`
+	Segments        []Segment       `json:"segments,omitempty"`
 	OccurredAt      time.Time       `json:"occurredAt"`
 	Raw             json.RawMessage `json:"raw,omitempty"`
+}
+
+type Segment struct {
+	Type string            `json:"type"`
+	Data map[string]string `json:"data,omitempty"`
 }
 
 type APIError struct {

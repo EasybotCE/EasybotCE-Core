@@ -3,6 +3,7 @@ package api
 import "net/http"
 
 func (s *server) registerRoutes(mux *http.ServeMux) {
+	s.workspaceRoutes(mux)
 	s.registerSystemRoutes(mux)
 	s.registerAuthRoutes(mux)
 	s.registerRecordRoutes(mux)

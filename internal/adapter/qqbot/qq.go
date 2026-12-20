@@ -128,6 +128,7 @@ var leadingMentionTarget = regexp.MustCompile(`^<@!?([0-9A-Za-z]+)>\s*`)
 var leadingBotMention = regexp.MustCompile(`^(?:<@!?[0-9A-Za-z]+>\s*)+`)
 
 type QQRuntime struct {
+	runtimeID   string
 	logger      *slog.Logger
 	receive     func(Event) error
 	id          string
@@ -147,7 +148,7 @@ type QQRuntime struct {
 }
 
 func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
-	return &QQRuntime{id: id, config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 // SetLogger must be called before Start begins.
@@ -400,10 +401,15 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 }
 
 func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
-	r.logger.Info("收到 QQ 平台事件", "event", kind, "transport", qqTransport)
+	r.logger.Debug("收到 QQ 平台事件", "event", kind, "transport", qqTransport)
 	var d struct {
-		ID       string `json:"id"`
-		Content  string `json:"content"`
+		ID          string `json:"id"`
+		Content     string `json:"content"`
+		Attachments []struct {
+			URL         string `json:"url"`
+			Filename    string `json:"filename"`
+			ContentType string `json:"content_type"`
+		} `json:"attachments"`
 		Mentions []struct {
 			ID string `json:"id"`
 		} `json:"mentions"`
@@ -425,6 +431,18 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 	}
 	now := time.Now().UTC()
 	e := Event{ID: d.ID, Type: "message", SubType: kind, Platform: "qqbot", SenderRole: "unknown", IsBot: d.Author.Bot, MessageID: d.ID, OccurredAt: now, Content: strings.TrimSpace(d.Content), Raw: append(json.RawMessage(nil), raw...)}
+	if len(d.Attachments) > 0 {
+		if e.Content != "" {
+			e.Segments = append(e.Segments, adaptertypes.Segment{Type: "text", Data: map[string]string{"text": e.Content}})
+		}
+		for _, attachment := range d.Attachments {
+			if attachment.URL == "" {
+				continue
+			}
+			e.Segments = append(e.Segments, adaptertypes.Segment{Type: "image", Data: map[string]string{"url": attachment.URL, "summary": "[图片]", "name": attachment.Filename}})
+			e.Content += " [图片]"
+		}
+	}
 	if timestamp, err := time.Parse(time.RFC3339Nano, d.Timestamp); err == nil {
 		e.OccurredAt = timestamp.UTC()
 	}
@@ -448,7 +466,9 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		r.mu.Unlock()
 		return nil
 	case "GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE":
-		e.OriginalContent = d.Content
+		if len(e.Segments) == 0 {
+			e.OriginalContent = d.Content
+		}
 		self := r.Status().SelfID
 		isSelfMention := func(id string) bool {
 			return id != "" && (id == self || id == r.config.AppID || id == r.config.BotOpenID)

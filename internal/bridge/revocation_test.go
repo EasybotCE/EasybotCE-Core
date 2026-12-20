@@ -80,7 +80,7 @@ func TestPlayerJoinRejectsUnavailableOrMalformedBindingConfig(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			packet, err := json.Marshal(map[string]any{"op": OpPacket, "exec_op": ExecPlayerJoin, "callback_id": "join"})
+			packet, err := json.Marshal(map[string]any{"op": OpPacket, "exec_op": ExecPlayerJoin, "callback_id": "join", "player": map[string]string{"player_name": "Steve"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,7 +89,7 @@ func TestPlayerJoinRejectsUnavailableOrMalformedBindingConfig(t *testing.T) {
 			if err := conn.ReadJSON(&reply); err != nil {
 				t.Fatal(err)
 			}
-			if reply["kick"] != true {
+			if reply["kick"] != true || reply["kick_message"] != "服务器绑定配置暂时不可用，请稍后重试。" {
 				t.Fatalf("binding config failed open: %v", reply)
 			}
 		})

@@ -50,7 +50,17 @@ func (s *Bindings) StartBind(ctx context.Context, playerUUID, playerName, server
 	if strings.TrimSpace(playerName) != "" {
 		playerUUID = ""
 	}
-	return s.repository.StartBinding(ctx, playerUUID, playerName, serverID, 5*time.Minute, 5)
+	ttl, attempts := 300, 5
+	if db, ok := s.repository.(interface {
+		BindingPolicy(context.Context, string) (model.BindingPolicy, error)
+	}); ok && serverID != "" {
+		p, e := db.BindingPolicy(ctx, serverID)
+		if e != nil {
+			return model.BindingChallenge{}, e
+		}
+		ttl, attempts = p.Lifetime, p.Attempts
+	}
+	return s.repository.StartBinding(ctx, playerUUID, playerName, serverID, time.Duration(ttl)*time.Second, attempts)
 }
 func (s *Bindings) PlayerJoin(ctx context.Context, event model.BindingPlayerJoin) (model.BindingJoinResult, error) {
 	if !event.RequireBinding {
@@ -69,6 +79,12 @@ func (s *Bindings) PlayerJoin(ctx context.Context, event model.BindingPlayerJoin
 	bound, err := s.repository.IsPlayerBoundForServer(ctx, event.ServerID, identity)
 	if err != nil {
 		return model.BindingJoinResult{}, err
+	}
+	if !bound && event.PlayerUUID != "" && identity != event.PlayerUUID {
+		bound, err = s.repository.IsPlayerBoundForServer(ctx, event.ServerID, event.PlayerUUID)
+		if err != nil {
+			return model.BindingJoinResult{}, err
+		}
 	}
 	if bound {
 		return model.BindingJoinResult{}, nil

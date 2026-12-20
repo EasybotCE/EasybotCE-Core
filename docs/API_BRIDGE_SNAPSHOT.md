@@ -109,7 +109,7 @@ identify 未声明能力时是 `unknown`，不推断为不支持，也不阻止�
 
 ## RPC、缓存与连接隔离
 
-在线时并发查询 `GET_SERVER_INFO`、`GET_EXTENSIONS`、`PLAYER_LIST`，每个 RPC 最多等待 2 秒，各子块独立失败。已认证 v2 会话使用独立 callback ID，插件以 `op: 5`（`CALLBACK`）关联响应。业务字段可以在回执顶层，解析器也接受 `payload` 对象。
+在线时并发查询 `GET_SERVER_INFO`、`GET_EXTENSIONS`、`PLAYER_LIST`，每个 RPC 最多等待 2 秒，各子块独立失败。已认证的 Bridge 会话使用独立 callback ID，插件以 `op: 5`（`CALLBACK`）关联响应。业务字段放在回执顶层。原版协议不传递能力列表，管理接口用 `protocolVersion: 1` 标识该协议。
 
 缓存按服务器 ID、连接 ID、RPC 操作隔离，保存 10 秒。同一键的进行中查询合并；`refresh` 绕过已完成缓存。请求取消不留下可复用的失败缓存。重连使用新连接 ID，过期旧缓存会被清理。装配结束再次核对连接：如果连接已变更或离线，丢弃旧连接结果，不把上一会话的数据展示为当前状态。
 
@@ -123,6 +123,6 @@ Bridge 只读查询入口限制为上述三种操作，拒绝 `RUN_COMMAND`、`S
 
 - `internal/application/bridge_snapshots_test.go`：缓存、强制刷新、并发合并、重连、多服务器隔离、超时、未知能力、字段白名单、空玩家与未知人数、错误脱敏。
 - `internal/api/bridge_snapshot_test.go`：会话鉴权、404、离线响应、实际 listener、Host 不可信和 no-store。
-- `internal/bridge/snapshot_query_test.go`：本地 WebSocket v2 RPC、callback 关联、操作白名单、服务器隔离及取消清理。
+- `internal/bridge/snapshot_query_test.go`：本地 WebSocket 原版 Bridge RPC、callback 关联、操作白名单、服务器隔离及取消清理。
 
 上述验证证明 Core 的契约和模拟协议行为。指定插件的实际握手、回执、游戏内消息，以及公网 TLS 仍需真实环境验证。

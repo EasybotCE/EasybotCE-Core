@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,7 +42,7 @@ type Status = adaptertypes.Status
 type Event = adaptertypes.Event
 type APIError = adaptertypes.APIError
 
-var Capabilities = []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "group_list", "heartbeat"}
+var Capabilities = []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "group_list", "heartbeat", "group_members", "group_kick"}
 
 func ParseConfig(raw json.RawMessage) (Config, error) {
 	config := Config{}
@@ -228,6 +229,11 @@ func (r *Runtime) SendMessage(ctx context.Context, messageType, peerID string, m
 
 func (r *Runtime) sendMessage(ctx context.Context, messageType, peerID string, message any) (string, error) {
 	params := map[string]any{"message": message}
+	// Standard QQ IDs are numbers. Preserve opaque IDs from compatible adapters.
+	var target any = peerID
+	if n, err := numberID(peerID); err == nil {
+		target = n
+	}
 	if _, text := message.(string); text {
 		params["auto_escape"] = true
 	}
@@ -235,10 +241,10 @@ func (r *Runtime) sendMessage(ctx context.Context, messageType, peerID string, m
 	switch messageType {
 	case "group":
 		action = "send_group_msg"
-		params["group_id"] = peerID
+		params["group_id"] = target
 	case "private":
 		action = "send_private_msg"
-		params["user_id"] = peerID
+		params["user_id"] = target
 	default:
 		return "", &APIError{Code: "adapter_invalid_target", Message: "消息目标类型必须是 group 或 private"}
 	}
@@ -454,24 +460,101 @@ func (r *Runtime) handleEvent(raw []byte, packet map[string]any) {
 			event.SenderRole = "unknown"
 		}
 		event.IsBot = event.SelfID != "" && event.SenderID == event.SelfID
-		event.Content = dataString(packet, "raw_message")
-		if event.Content == "" {
-			switch message := packet["message"].(type) {
-			case string:
-				event.Content = message
-			case []any:
-				for _, value := range message {
-					if segment, ok := value.(map[string]any); ok && segment["type"] == "text" {
-						data, _ := segment["data"].(map[string]any)
-						event.Content += dataString(data, "text")
-					}
-				}
-			}
-		}
+		event.Segments, event.Content = parseMessageSegments(packet["message"], dataString(packet, "raw_message"))
 	}
 	if r.onEvent != nil {
 		r.onEvent(event)
 	}
+}
+
+func parseMessageSegments(value any, fallback string) ([]adaptertypes.Segment, string) {
+	if text, ok := value.(string); ok {
+		if segments, content := parseCQMessage(text); len(segments) > 0 {
+			return segments, content
+		}
+		return []adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": text}}}, text
+	}
+	items, ok := value.([]any)
+	if !ok {
+		if fallback == "" {
+			return nil, ""
+		}
+		if segments, content := parseCQMessage(fallback); len(segments) > 0 {
+			return segments, content
+		}
+		return []adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": fallback}}}, fallback
+	}
+	segments := make([]adaptertypes.Segment, 0, len(items))
+	var content strings.Builder
+	for _, item := range items {
+		part, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := part["type"].(string)
+		data, _ := part["data"].(map[string]any)
+		out := adaptertypes.Segment{Type: typ, Data: map[string]string{}}
+		for _, key := range []string{"text", "url", "file", "summary", "name", "id", "qq"} {
+			if v := dataString(data, key); v != "" {
+				out.Data[key] = v
+			}
+		}
+		if typ == "image" && out.Data["url"] == "" {
+			out.Data["url"] = out.Data["file"]
+		}
+		if typ == "image" && out.Data["summary"] == "" {
+			out.Data["summary"] = "[图片]"
+		}
+		if typ == "text" {
+			content.WriteString(out.Data["text"])
+		} else if typ == "image" {
+			content.WriteString(out.Data["summary"])
+		}
+		if typ != "" {
+			segments = append(segments, out)
+		}
+	}
+	if len(segments) == 0 {
+		return nil, fallback
+	}
+	return segments, content.String()
+}
+
+var cqImage = regexp.MustCompile(`\[CQ:image,([^\]]+)\]`)
+
+func parseCQMessage(value string) ([]adaptertypes.Segment, string) {
+	if !cqImage.MatchString(value) {
+		return nil, value
+	}
+	segments := make([]adaptertypes.Segment, 0)
+	content := ""
+	last := 0
+	for _, match := range cqImage.FindAllStringSubmatchIndex(value, -1) {
+		if match[0] > last {
+			text := value[last:match[0]]
+			segments = append(segments, adaptertypes.Segment{Type: "text", Data: map[string]string{"text": text}})
+			content += text
+		}
+		data := map[string]string{"summary": "[图片]"}
+		for _, pair := range strings.Split(value[match[2]:match[3]], ",") {
+			key, val, ok := strings.Cut(pair, "=")
+			if ok && (key == "url" || key == "file") {
+				data[key] = val
+			}
+		}
+		if data["url"] == "" {
+			data["url"] = data["file"]
+		}
+		segments = append(segments, adaptertypes.Segment{Type: "image", Data: data})
+		content += "[图片]"
+		last = match[1]
+	}
+	if last < len(value) {
+		text := value[last:]
+		segments = append(segments, adaptertypes.Segment{Type: "text", Data: map[string]string{"text": text}})
+		content += text
+	}
+	return segments, content
 }
 
 func (r *Runtime) heartbeatDeadline() time.Time {
@@ -617,6 +700,9 @@ func errorCode(err error) string {
 func dataString(data map[string]any, key string) string {
 	if data == nil || data[key] == nil {
 		return ""
+	}
+	if n, ok := data[key].(float64); ok {
+		return fmt.Sprintf("%.f", n)
 	}
 	return fmt.Sprint(data[key])
 }

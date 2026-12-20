@@ -3,6 +3,8 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -11,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	adaptertypes "easybot/internal/adapter/types"
 	"easybot/internal/model"
 	"easybot/internal/store"
 
-	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -107,7 +109,7 @@ func dialPlugin(t *testing.T, manager *Manager, token string, serverIDs ...strin
 	if op, _ := hello["op"].(float64); OpCode(op) != OpHello {
 		t.Fatalf("first packet must be Hello, got %#v", hello)
 	}
-	for _, field := range []string{"version", "session_id", "token", "interval"} {
+	for _, field := range []string{"op", "version", "system", "dotnet", "session_id", "token", "interval"} {
 		if _, ok := hello[field]; !ok {
 			t.Fatalf("hello is missing %q: %#v", field, hello)
 		}
@@ -116,8 +118,9 @@ func dialPlugin(t *testing.T, manager *Manager, token string, serverIDs ...strin
 	if err != nil || len(servers) == 0 {
 		t.Fatalf("loading test server: %v", err)
 	}
-	connectionID, _ := hello["session_id"].(string)
-	nonce, _ := hello["token"].(string)
+	if len(hello) != 7 || hello["token"] == token || hello["token"] == "" || hello["session_id"] == "" || hello["interval"] != float64(120) {
+		t.Fatal("unexpected Java Bridge Hello fields")
+	}
 	serverID := servers[0].ID
 	if len(serverIDs) > 0 {
 		serverID = serverIDs[0]
@@ -126,12 +129,8 @@ func dialPlugin(t *testing.T, manager *Manager, token string, serverIDs ...strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	timestamp := time.Now().Unix()
 	if err := conn.WriteJSON(map[string]any{
-		"op": OpIdentify, "protocol_version": ProtocolVersion, "connection_id": connectionID,
-		"server_id": serverID, "timestamp": timestamp,
-		"proof": Proof(token, connectionID, nonce, serverID, timestamp),
-		"token": token, "plugin_version": "2.3.0", "server_description": "Paper 1.21",
+		"op": 1, "token": token, "plugin_version": "2.3.0", "server_description": "Paper 1.21",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +141,7 @@ func dialPlugin(t *testing.T, manager *Manager, token string, serverIDs ...strin
 	if op, _ := success["op"].(float64); OpCode(op) != OpIdentifySuccess {
 		t.Fatalf("expected IdentifySuccess, got %#v", success)
 	}
-	if success["server_name"] != record.Name {
+	if len(success) != 3 || success["server_name"] != record.Name || success["support_get_plugin_list"] != false {
 		t.Fatalf("unexpected server_name: %#v", success)
 	}
 	return conn
@@ -159,7 +158,7 @@ func TestPluginHandshakeAndChatForwardingToSocial(t *testing.T) {
 
 	packet := map[string]any{"op": OpPacket, "callback_id": "cb-1", "exec_op": ExecSyncMessage,
 		"player": map[string]any{"player_name": "Steve", "player_uuid": "uuid-1"}, "message": "大家好", "use_command": false}
-	if err := conn.WriteJSON(envelopePacketForTest(manager, serverID, 1, packet)); err != nil {
+	if err := conn.WriteJSON(packet); err != nil {
 		t.Fatal(err)
 	}
 
@@ -177,6 +176,158 @@ func TestPluginHandshakeAndChatForwardingToSocial(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("minecraft chat was never forwarded to the social adapter")
+}
+
+func TestSendToChatImageUsesModSegmentFormat(t *testing.T) {
+	_, manager, _, _, serverID, _ := newTestStack(t)
+	conn := dialPlugin(t, manager, testToken)
+	defer conn.Close()
+	err := manager.SendToChatSegments(serverID, "[群] Alice:", []adaptertypes.Segment{
+		{Type: "text", Data: map[string]string{"text": "[群] Alice:"}},
+		{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packet map[string]any
+	if err := conn.ReadJSON(&packet); err != nil {
+		t.Fatal(err)
+	}
+	extra, ok := packet["extra"].([]any)
+	if !ok || len(extra) != 2 {
+		t.Fatalf("unexpected extra %#v", packet["extra"])
+	}
+	image, ok := extra[1].(map[string]any)
+	if !ok || image["type"] != float64(3) || image["url"] != "https://img.test/a.png" || image["summary"] != "[图片]" {
+		t.Fatalf("unexpected image segment %#v", image)
+	}
+}
+
+func TestSocialImageRoutesKeepTextAroundImageInPlace(t *testing.T) {
+	tests := []struct {
+		name, sender, content, format string
+		segments                      []adaptertypes.Segment
+		wantText                      string
+		wantExtra                     []map[string]any
+	}{
+		{
+			name:   "interleaved text around image",
+			sender: "Alice", content: "看[图片]图",
+			segments: []adaptertypes.Segment{
+				{Type: "text", Data: map[string]string{"text": "看"}},
+				{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+				{Type: "text", Data: map[string]string{"text": "图"}},
+			},
+			wantText: "[999] Alice: 看图",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "[999] Alice: 看"},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+				{"type": float64(2), "text": "图"},
+			},
+		},
+		{
+			name:   "image only",
+			sender: "Alice", content: "[图片]",
+			segments: []adaptertypes.Segment{{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}}},
+			wantText: "[999] Alice:",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "[999] Alice: "},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+			},
+		},
+		{
+			name:   "image before trailing text",
+			sender: "Alice", content: "[图片]后",
+			segments: []adaptertypes.Segment{
+				{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+				{Type: "text", Data: map[string]string{"text": "后"}},
+			},
+			wantText: "[999] Alice: 后",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "[999] Alice: "},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+				{"type": float64(2), "text": "后"},
+			},
+		},
+		{
+			name:   "sender equals body and template has suffix",
+			sender: "看图", content: "看[图片]图", format: "{sender}：{content}！",
+			segments: []adaptertypes.Segment{
+				{Type: "text", Data: map[string]string{"text": "看"}},
+				{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+				{Type: "text", Data: map[string]string{"text": "图"}},
+			},
+			wantText: "看图：看图！",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "看图：看"},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+				{"type": float64(2), "text": "图！"},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db, manager, router, _, _, ruleID := newTestStack(t)
+			if test.format != "" {
+				rule, err := db.Get(context.Background(), "sync-rules", ruleID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var detail Route
+				if err := json.Unmarshal([]byte(rule.Detail), &detail); err != nil {
+					t.Fatal(err)
+				}
+				detail.SocialFmt = test.format
+				raw, _ := json.Marshal(detail)
+				rule.Detail = string(raw)
+				if _, err := db.Save(context.Background(), rule); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn := dialPlugin(t, manager, testToken)
+			defer conn.Close()
+			router.OnSocialEventSegments("image-event", adapterOf(t, manager), "999", test.sender, test.content, test.segments)
+			var packet map[string]any
+			if err := conn.ReadJSON(&packet); err != nil {
+				t.Fatal(err)
+			}
+			if packet["text"] != test.wantText {
+				t.Fatalf("formatted body = %#v, want %q", packet["text"], test.wantText)
+			}
+			extra, ok := packet["extra"].([]any)
+			if !ok || len(extra) != len(test.wantExtra) {
+				t.Fatalf("unexpected image route payload %#v", packet)
+			}
+			for i, want := range test.wantExtra {
+				got := extra[i].(map[string]any)
+				for key, value := range want {
+					if got[key] != value {
+						t.Fatalf("extra[%d][%q] = %#v, want %#v in %#v", i, key, got[key], value, extra)
+					}
+				}
+			}
+			if strings.Contains(fmt.Sprint(packet["text"]), "看图看图") {
+				t.Fatalf("message body duplicated: %#v", packet)
+			}
+		})
+	}
+}
+
+func TestSocialPlainTextRouteOmitsExtra(t *testing.T) {
+	_, manager, router, _, _, _ := newTestStack(t)
+	conn := dialPlugin(t, manager, testToken)
+	defer conn.Close()
+	router.OnSocialEvent("text-event", adapterOf(t, manager), "999", "Alice", "hello")
+	var packet map[string]any
+	if err := conn.ReadJSON(&packet); err != nil {
+		t.Fatal(err)
+	}
+	if packet["text"] != "[999] Alice: hello" {
+		t.Fatalf("unexpected formatted text %#v", packet["text"])
+	}
+	if _, exists := packet["extra"]; exists {
+		t.Fatalf("plain text unexpectedly contains extra: %#v", packet["extra"])
+	}
 }
 
 func TestMinecraftCommandsAreNotForwardedToSocial(t *testing.T) {
@@ -251,14 +402,8 @@ func TestUnknownTokenIsRejected(t *testing.T) {
 	if err := conn.WriteJSON(map[string]any{"op": OpIdentify, "token": "wrong", "plugin_version": "2.3.0"}); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		if _, _, err := conn.ReadMessage(); err != nil {
-			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
-				return
-			}
-			return
-		}
-		t.Fatal("host kept the socket open for an invalid token")
+	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+		t.Fatalf("expected policy rejection for an invalid token, got %v", err)
 	}
 }
 
@@ -316,15 +461,9 @@ func TestRenderKeepsUnknownPlaceholders(t *testing.T) {
 func TestPluginJoinIsAdmittedWithoutBinding(t *testing.T) {
 	_, manager, _, _, _, _ := newTestStack(t)
 	conn := dialPlugin(t, manager, testToken)
-	manager.mu.RLock()
-	serverID := ""
-	for id := range manager.sessions {
-		serverID = id
-	}
-	manager.mu.RUnlock()
 	packet := map[string]any{"op": OpPacket, "callback_id": "join-1", "exec_op": ExecPlayerJoin,
 		"player": map[string]any{"player_name": "Steve", "player_uuid": "uuid-1"}}
-	if err := conn.WriteJSON(envelopePacketForTest(manager, serverID, 1, packet)); err != nil {
+	if err := conn.WriteJSON(packet); err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -398,79 +537,82 @@ func TestDisconnectServerClosesSession(t *testing.T) {
 	}
 }
 
-func TestV2HandshakeReplayProtectionAndStatus(t *testing.T) {
-	db, _, _, _, serverID, _ := newTestStack(t)
-	manager := NewManager(db, slog.New(slog.NewTextHandler(io.Discard, nil)), Callbacks{})
-	server := httptest.NewServer(manager)
-	defer server.Close()
-	defer manager.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
-	if err != nil {
+func TestJavaHandshakeHeartbeatAndRejectReplayedIdentify(t *testing.T) {
+	_, manager, _, _, serverID, _ := newTestStack(t)
+	conn := dialPlugin(t, manager, testToken)
+	before, err := manager.Status(serverID)
+	if err != nil || before.ProtocolVersion != 1 || before.ConnectionID == "" || before.LastSeenAt == nil {
+		t.Fatalf("status=%#v err=%v", before, err)
+	}
+	for i := 0; i < 2; i++ {
+		// Two local frames can arrive within the same Windows clock tick.
+		stale := time.Now().Add(-time.Minute)
+		manager.mu.Lock()
+		before.LastSeenAt = &stale
+		manager.statuses[serverID] = before
+		manager.mu.Unlock()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"op":2}`)); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(time.Second)
+		for {
+			after, err := manager.Status(serverID)
+			if err != nil || after.State != "online" || after.LastSeenAt == nil {
+				t.Fatalf("heartbeat status=%#v err=%v", after, err)
+			}
+			if after.LastSeenAt.After(*before.LastSeenAt) {
+				before = after
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("heartbeat was not recorded")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	for _, frame := range []string{
+		`{"op":4,"exec_op":"SERVER_STATE_CHANGED","callback_id":"","players":"Steve,Alex,"}`,
+		`{"op":4,"exec_op":"NEED_SYNC_SETTING","callback_id":""}`,
+	} {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var update map[string]any
+	if err := conn.ReadJSON(&update); err != nil || update["op"] != float64(4) || update["exec_op"] != "SYNC_SETTINGS_UPDATED" || update["sync_money"] != float64(0) || update["sync_mode"] != float64(0) || update["callback_id"] == "" {
+		t.Fatalf("settings=%v err=%v", update, err)
+	}
+	after, err := manager.Status(serverID)
+	if err != nil || after.State != "online" || !after.PlayersKnown || after.OnlinePlayers != 2 {
+		t.Fatalf("Bukkit online player count=%#v err=%v", after, err)
+	}
+	if err := conn.WriteJSON(IdentifyPacket{Op: OpIdentify, Token: testToken}); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	var hello HelloPacket
-	if err := conn.ReadJSON(&hello); err != nil {
-		t.Fatal(err)
-	}
-	if hello.ProtocolVersion != ProtocolVersion || hello.AuthMethod != "hmac-sha256" {
-		t.Fatalf("unexpected hello: %#v", hello)
-	}
-	timestamp := time.Now().Unix()
-	identify := IdentifyPacket{Op: OpIdentify, ProtocolVersion: ProtocolVersion, ConnectionID: hello.SessionID,
-		ServerID: serverID, Timestamp: timestamp, Proof: Proof(testToken, hello.SessionID, hello.Token, serverID, timestamp), PluginVersion: "MCDReforged/0.1.0"}
-	if err := conn.WriteJSON(identify); err != nil {
-		t.Fatal(err)
-	}
-	var success IdentifySuccessPacket
-	if err := conn.ReadJSON(&success); err != nil {
-		t.Fatal(err)
-	}
-	if success.Op != OpIdentifySuccess {
-		t.Fatalf("unexpected identify result: %#v", success)
-	}
-	status, err := manager.Status(serverID)
-	if err != nil || status.ProtocolVersion != ProtocolVersion {
-		t.Fatalf("status=%#v err=%v", status, err)
-	}
-	frame := envelopeForTest(hello.SessionID, serverID, 1)
-	if err := conn.WriteJSON(frame); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if !manager.Online(serverID) {
-		t.Fatal("valid heartbeat frame disconnected the bridge")
-	}
-	if err := conn.WriteJSON(envelopeForTest(hello.SessionID, serverID, 1)); err != nil {
-		t.Fatal(err)
+	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseProtocolError) {
+		t.Fatalf("repeated Identify: %v", err)
 	}
 	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if !manager.Online(serverID) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	for manager.Online(serverID) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("replayed sequence did not close the connection")
+	if manager.Online(serverID) {
+		t.Fatal("replayed Identify did not disconnect")
+	}
 }
 
-func envelopePacketForTest(manager *Manager, serverID string, sequence int, payload any) map[string]any {
-	manager.mu.RLock()
-	var connectionID string
-	for _, session := range manager.sessions {
-		connectionID = session.id
+func TestVersionedEnvelopeCannotBeReplayedAsFlatPacket(t *testing.T) {
+	_, m, _, social, _, _ := newTestStack(t)
+	conn := dialPlugin(t, m, testToken)
+	if err := conn.WriteJSON(map[string]any{"protocol_version": 2, "sequence": 1, "op": 4, "exec_op": "SYNC_MESSAGE", "message": "invalid", "payload": map[string]int{"op": 2}}); err != nil {
+		t.Fatal(err)
 	}
-	manager.mu.RUnlock()
-	encoded, _ := json.Marshal(payload)
-	return map[string]any{"protocol_version": ProtocolVersion, "connection_id": connectionID, "server_id": serverID,
-		"request_id": uuid.NewString(), "timestamp": time.Now().Unix(), "sequence": sequence, "type": "packet", "payload": json.RawMessage(encoded)}
-}
-
-func envelopeForTest(connectionID, serverID string, sequence int) map[string]any {
-	return map[string]any{"op": OpHeartBeat, "protocol_version": ProtocolVersion,
-		"connection_id": connectionID, "server_id": serverID, "request_id": uuid.NewString(),
-		"timestamp": time.Now().Unix(), "sequence": sequence, "type": "heartbeat", "payload": map[string]any{"op": OpHeartBeat}}
+	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseProtocolError) {
+		t.Fatalf("unexpected envelope result: %v", err)
+	}
+	if _, ok := social.last(); ok {
+		t.Fatal("versioned frame was forwarded")
+	}
 }
 
 func TestRequiredBindingRejectsUnboundAndAllowsBoundPlayer(t *testing.T) {
@@ -487,7 +629,7 @@ func TestRequiredBindingRejectsUnboundAndAllowsBoundPlayer(t *testing.T) {
 		conn := dialPlugin(t, manager, testToken)
 		defer conn.Close()
 		packet := map[string]any{"op": OpPacket, "callback_id": callbackID, "exec_op": ExecPlayerJoin, "player": map[string]any{"player_name": "Steve", "player_uuid": "uuid-required"}}
-		if err := conn.WriteJSON(envelopePacketForTest(manager, serverID, 1, packet)); err != nil {
+		if err := conn.WriteJSON(packet); err != nil {
 			t.Fatal(err)
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -512,26 +654,132 @@ func TestRequiredBindingRejectsUnboundAndAllowsBoundPlayer(t *testing.T) {
 	}
 }
 
-func TestSecureBridgeRejectsLegacyTokenOnlyIdentify(t *testing.T) {
-	db, _, _, _, _, _ := newTestStack(t)
-	manager := NewManager(db, slog.New(slog.NewTextHandler(io.Discard, nil)), Callbacks{})
+func TestIdentifyRejectsMissingAmbiguousOrVersionedCredentials(t *testing.T) {
+	db, manager, _, _, id, _ := newTestStack(t)
 	server := httptest.NewServer(manager)
 	defer server.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	for _, tc := range []struct {
+		name   string
+		packet map[string]any
+		code   int
+	}{
+		{"missing", map[string]any{"op": 1}, 1008},
+		{"empty", map[string]any{"op": 1, "token": ""}, 1008},
+		{"wrong op", map[string]any{"op": 2, "token": testToken}, 1002},
+		{"v2 proof", map[string]any{"op": 1, "protocol_version": 2, "server_id": id, "proof": "obsolete"}, 1002},
+		{"mixed", map[string]any{"op": 1, "protocol_version": 2, "token": testToken}, 1002},
+		{"duplicate", map[string]any{"op": 1, "token": testToken, "server_id": id}, 1008},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "duplicate" {
+				if _, err := db.Save(context.Background(), model.Record{Kind: "servers", Name: "duplicate", Enabled: true, Detail: `{"token":"` + testToken + `"}`}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/bridge", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			var hello HelloPacket
+			if err := conn.ReadJSON(&hello); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.WriteJSON(tc.packet); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, tc.code) || strings.Contains(err.Error(), testToken) {
+				t.Fatalf("unexpected rejection: %v", err)
+			}
+			if manager.Online(id) {
+				t.Fatal("invalid client registered")
+			}
+		})
+	}
+}
+
+func TestJavaBindingQueriesUseAuthenticatedServer(t *testing.T) {
+	db, m, _, _, sid, _ := newTestStack(t)
+	ctx := context.Background()
+	other, err := db.Save(ctx, model.Record{Kind: "servers", Name: "other", Enabled: true, Detail: `{"token":"other-token"}`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	var hello HelloPacket
-	if err := conn.ReadJSON(&hello); err != nil {
+	for _, pair := range [][2]string{{sid, "Steve"}, {sid, "Alex"}, {other.ID, "Other"}} {
+		ch, err := db.StartBinding(ctx, "", pair[1], pair[0], time.Minute, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ConfirmBindingForServer(ctx, pair[0], ch.Code, "qq", "123", "Alice", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.call.OnGetSocialAccount = func(id, name string) (model.Binding, error) {
+		return db.SocialAccountForPlayer(ctx, id, "name:"+strings.ToLower(name))
+	}
+	conn := dialPlugin(t, m, testToken, sid)
+	for _, op := range []string{"GET_SOCIAL_ACCOUNT", "GET_BIND_INFO", "QUERY_BIND_STATUS", "CONFIRM_BIND"} {
+		if err := conn.WriteJSON(map[string]any{"op": 4, "exec_op": op, "callback_id": "cb", "player_name": "Steve", "server_id": other.ID}); err != nil {
+			t.Fatal(err)
+		}
+		var response map[string]any
+		if err := conn.ReadJSON(&response); err != nil || response["op"] != float64(5) || response["callback_id"] != "cb" || response["exec_op"] != op {
+			t.Fatalf("%v %v", response, err)
+		}
+		switch op {
+		case "GET_SOCIAL_ACCOUNT":
+			if response["uuid"] != "123" || response["name"] != "Alice" || response["platform"] != "qq" {
+				t.Fatal(response)
+			}
+		case "GET_BIND_INFO":
+			if response["id"] != "123" || (response["bind_names"] != "steve,alex" && response["bind_names"] != "alex,steve") {
+				t.Fatal(response)
+			}
+		case "QUERY_BIND_STATUS":
+			accounts, ok := response["social_accounts"].([]any)
+			if !ok || len(accounts) != 1 || response["is_bound"] != true || accounts[0].(map[string]any)["uuid"] != "123" {
+				t.Fatal(response)
+			}
+		case "CONFIRM_BIND":
+			if response["success"] != false || response["error"] != true {
+				t.Fatal(response)
+			}
+		}
+	}
+}
+
+func TestJavaRunCommandMatchesCallbackOnCurrentConnection(t *testing.T) {
+	_, m, _, _, id, _ := newTestStack(t)
+	conn := dialPlugin(t, m, testToken)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		raw, err := m.RunCommand(ctx, id, "", "list")
+		var reply struct {
+			Success bool
+			Text    string
+		}
+		if err == nil && (json.Unmarshal(raw, &reply) != nil || !reply.Success || reply.Text != "two players") {
+			err = errors.New("incorrect command reply")
+		}
+		result <- err
+	}()
+	var packet map[string]any
+	if err := conn.ReadJSON(&packet); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.WriteJSON(map[string]any{"op": OpIdentify, "token": testToken}); err != nil {
-		t.Fatal(err)
+	cb, ok := packet["callback_id"].(string)
+	if !ok || cb == "" || len(packet) != 6 || packet["op"] != float64(4) || packet["exec_op"] != "RUN_COMMAND" || packet["player_name"] != "" || packet["command"] != "list" || packet["enable_papi"] != false {
+		t.Fatal(packet)
 	}
-	_, _, err = conn.ReadMessage()
-	if err == nil {
-		t.Fatal("legacy token-only authentication unexpectedly succeeded")
+	for _, key := range []string{"wrong", cb} {
+		if err := conn.WriteJSON(map[string]any{"op": 5, "exec_op": "RUN_COMMAND", "callback_id": key, "success": key == cb, "text": "two players"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
 	}
 }

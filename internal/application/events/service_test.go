@@ -350,3 +350,12 @@ func TestBridgePlayerJoinUsesBindingAdmission(t *testing.T) {
 		t.Fatalf("join event = %+v", bindings.joined)
 	}
 }
+
+func TestBridgeReportPlayerIsPreLogin(t *testing.T) {
+	service, db, _, servers, _ := newBindingRuntimeFixture(t, true)
+	service.BridgeCallbacks().OnReportPlayer(servers[1].ID, bridge.PlayerInfo{PlayerName: "Steve", PlayerUUID: "uuid-steve"})
+	got, err := db.Observations(context.Background())
+	if err != nil || len(got) != 1 || got[0].ServerID != servers[1].ID || got[0].Name != "Steve" || got[0].Identity != "uuid-steve" || got[0].Joined {
+		t.Fatalf("pre-login observation=%v err=%v", got, err)
+	}
+}

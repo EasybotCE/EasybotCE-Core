@@ -48,6 +48,10 @@ func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
 }
 
 func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
+	return s.saveRecord(ctx, s.db, item)
+}
+
+func (s *Store) saveRecord(ctx context.Context, db executor, item Record) (Record, error) {
 	if !Kinds[item.Kind] {
 		return item, errors.New("unsupported record kind")
 	}
@@ -58,11 +62,11 @@ func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 	if item.ID == "" {
 		item.ID = uuid.NewString()
 		item.CreatedAt, item.UpdatedAt = now, now
-		_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO records(id,kind,name,detail,enabled,created_at,updated_at,server_id) VALUES(?,?,?,?,?,?,?,?)`), item.ID, item.Kind, item.Name, item.Detail, item.Enabled, item.CreatedAt, item.UpdatedAt, item.ServerID)
+		_, err := db.ExecContext(ctx, s.query(`INSERT INTO records(id,kind,name,detail,enabled,created_at,updated_at,server_id) VALUES(?,?,?,?,?,?,?,?)`), item.ID, item.Kind, item.Name, item.Detail, item.Enabled, item.CreatedAt, item.UpdatedAt, item.ServerID)
 		return item, err
 	}
 	item.UpdatedAt = now
-	result, err := s.db.ExecContext(ctx, s.query(`UPDATE records SET name=?,detail=?,enabled=?,updated_at=?,server_id=? WHERE id=? AND kind=?`), item.Name, item.Detail, item.Enabled, item.UpdatedAt, item.ServerID, item.ID, item.Kind)
+	result, err := db.ExecContext(ctx, s.query(`UPDATE records SET name=?,detail=?,enabled=?,updated_at=?,server_id=? WHERE id=? AND kind=?`), item.Name, item.Detail, item.Enabled, item.UpdatedAt, item.ServerID, item.ID, item.Kind)
 	if err != nil {
 		return item, err
 	}
@@ -105,6 +109,7 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 			return sql.ErrNoRows
 		}
 		statements := []string{
+			`DELETE FROM workspace_state WHERE owner_id=?`,
 			`DELETE FROM server_social_groups WHERE adapter_id=?`,
 			`DELETE FROM social_groups WHERE adapter_id=?`,
 			`DELETE FROM social_inbox WHERE adapter_id=?`,
@@ -112,6 +117,7 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 		if kind == "servers" {
 			// Audit records retain their server ID after its configuration is gone.
 			statements = []string{
+				`DELETE FROM workspace_state WHERE owner_id=?`,
 				`DELETE FROM server_social_groups WHERE server_id=?`,
 				`DELETE FROM server_binding_settings WHERE server_id=?`,
 				`DELETE FROM records WHERE server_id=? AND kind IN ('commands','command-identities')`,

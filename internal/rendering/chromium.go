@@ -24,6 +24,7 @@ import (
 )
 
 type ChromiumConfig struct {
+	ManagedDir      string
 	Executable      string
 	MaxConcurrent   int
 	DefaultTimeout  time.Duration
@@ -132,7 +133,7 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	if r.allocCtx != nil {
 		return r.allocCtx, nil
 	}
-	path := r.executablePath()
+	path := r.executable()
 	if path == "" {
 		return nil, ErrUnavailable
 	}
@@ -419,10 +420,13 @@ func urlPathUnescape(v string) (string, error) {
 }
 func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	checked := time.Now().UTC()
-	path := r.executablePath()
-	st := RuntimeStatus{CheckedAt: checked, Executable: path}
+	path, source := r.executableSelection()
+	st := RuntimeStatus{CheckedAt: checked, Executable: path, Source: source}
 	if path == "" {
 		st.Error = "Chromium executable not found"
+		if configured := strings.TrimSpace(r.cfg.Executable); configured != "" {
+			st.Error = fmt.Sprintf("configured Chromium executable %q was not found, and no system or managed browser is available", configured)
+		}
 		r.setStatus(st)
 		return st
 	}
@@ -464,16 +468,8 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 func (r *ChromiumRenderer) setStatus(st RuntimeStatus) { r.mu.Lock(); r.status = st; r.mu.Unlock() }
 func (r *ChromiumRenderer) Status() RuntimeStatus      { r.mu.Lock(); defer r.mu.Unlock(); return r.status }
 func (r *ChromiumRenderer) executablePath() string {
-	return resolveChromiumExecutable(r.cfg.Executable, os.Stat, detectChromium)
-}
-
-func resolveChromiumExecutable(configured string, stat func(string) (os.FileInfo, error), fallback func() string) string {
-	if path := strings.TrimSpace(configured); path != "" {
-		if st, err := stat(path); err == nil && !st.IsDir() {
-			return path
-		}
-	}
-	return fallback()
+	path, _ := r.executableSelection()
+	return path
 }
 
 func newProbeProfile(base string) (string, error) {

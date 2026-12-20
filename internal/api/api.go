@@ -106,12 +106,19 @@ type PluginResource struct {
 }
 
 type ManagerOptions struct {
+	Router    *bridge.Router
+	Host      *runtime.HostMonitor
+	Download  *rendering.Download
 	Templates TemplateManager
 	Renderer  TemplateRenderer
 	Plugins   PluginManager
 }
 
 type server struct {
+	cleanup         application.Cleanup
+	syncMu          sync.Mutex
+	accessMu        sync.Mutex
+	managers        ManagerOptions
 	templates       TemplateManager
 	renderer        TemplateRenderer
 	plugins         PluginManager
@@ -163,7 +170,11 @@ func NewForListenerWithBridge(db *store.Store, logger *slog.Logger, logs *runtim
 }
 
 func NewForListenerWithManagers(db *store.Store, logger *slog.Logger, logs *runtime.Logs, adapters *onebot11.Manager, bridges *bridge.Manager, address, password, userID string, listener application.BridgeListener, managers ManagerOptions, writers ...*runtime.AsyncLogWriter) http.Handler {
-	s := &server{templates: managers.Templates, renderer: managers.Renderer, plugins: managers.Plugins, store: db, bindings: application.NewBindings(db), logger: logger, logs: logs, adapterManager: adapters, bridgeManager: bridges}
+	s := &server{managers: managers, templates: managers.Templates, renderer: managers.Renderer, plugins: managers.Plugins, store: db, bindings: application.NewBindings(db), logger: logger, logs: logs, adapterManager: adapters, bridgeManager: bridges}
+	s.cleanup.DB = db
+	if adapters != nil {
+		s.cleanup.Runtime = adapters
+	}
 	var adapterRuntime application.AdapterRuntime
 	if adapters != nil {
 		adapterRuntime = adapters
@@ -226,6 +237,7 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"counts":        counts,
+		"resources":     s.managers.Host.Snapshot(),
 		"recent":        s.logs.Recent(8),
 		"uptime":        elapsed.Round(time.Second).String(),
 		"uptimeSeconds": int64(elapsed / time.Second),

@@ -1,5 +1,7 @@
 # EasyBot 后续版本产品策划书
 
+> 本文记录历史方案。Core 已改用原版 easybot-bridge 1.7.x 协议，本文中的 v2 设计已停用。接入方式见 [Bridge 部署说明](BRIDGE_MCDR.md) 和 [API 调用手册](API_CALLS.md)。
+
 > 当前阶段按用户收敛后的范围推进：已完成产品入口、OneBot 11、QQ Bot Gateway、群/频道设置、持久化收件箱、文本命令及权限/限流/模拟/审计。真实账号待测（用户暂无账号），Minecraft 及其他排除项继续暂缓。详情及验证边界见 [SOCIAL_STAGE.md](SOCIAL_STAGE.md)。下文全产品规划不表示本期开发范围。
 
 版本：v1.0  

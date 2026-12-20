@@ -253,9 +253,6 @@ func decodeSnapshotBlock(operation string, raw []byte, err error) SnapshotBlock 
 	if json.Unmarshal(raw, &data) != nil || data == nil {
 		return failedSnapshotBlock(operation, errors.New("invalid callback"))
 	}
-	if payload, ok := data["payload"].(map[string]any); ok {
-		data = payload
-	}
 	if success, ok := data["success"].(bool); ok && !success {
 		return failedSnapshotBlock(operation, errors.New("plugin rejected query"))
 	}

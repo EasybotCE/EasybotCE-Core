@@ -75,23 +75,27 @@ func TestDetectChromiumWithPrioritizesEnvAndWindowsStandardPaths(t *testing.T) {
 	})
 }
 
-func TestChromiumRendererFallsBackFromInvalidExplicitExecutable(t *testing.T) {
+func TestChromiumExecutableSelectionReportsSourceAndFallsBack(t *testing.T) {
 	valid := filepath.Join(t.TempDir(), "browser.exe")
+	managed := filepath.Join(t.TempDir(), "managed.exe")
 	stat := func(path string) (os.FileInfo, error) {
-		if path == valid {
+		if path == valid || path == managed || path == "system-browser" {
 			return fakeFileInfo{}, nil
 		}
 		return nil, os.ErrNotExist
 	}
-	fallback := func() string { return "system-browser" }
-	if got := resolveChromiumExecutable("  "+valid+"  ", stat, fallback); got != valid {
-		t.Fatalf("trimmed configured path = %q, want %q", got, valid)
+	system := func() string { return "system-browser" }
+	if got, source := selectChromiumExecutable("  "+valid+"  ", managed, stat, system); got != valid || source != "configured" {
+		t.Fatalf("configured executable = %q (%s), want %q (configured)", got, source, valid)
 	}
-	if got := resolveChromiumExecutable("  C:\\missing\\browser.exe  ", stat, fallback); got != "system-browser" {
-		t.Fatalf("invalid configured path = %q, want system-browser fallback", got)
+	if got, source := selectChromiumExecutable("  C:\\missing\\browser.exe  ", managed, stat, system); got != "system-browser" || source != "system" {
+		t.Fatalf("system fallback = %q (%s), want system-browser (system)", got, source)
 	}
-	if got := resolveChromiumExecutable("   ", stat, fallback); got != "system-browser" {
-		t.Fatalf("blank configured path = %q, want system-browser fallback", got)
+	if got, source := selectChromiumExecutable("   ", managed, stat, func() string { return "" }); got != managed || source != "managed" {
+		t.Fatalf("managed fallback = %q (%s), want %q (managed)", got, source, managed)
+	}
+	if got, source := selectChromiumExecutable("   ", "", stat, func() string { return "" }); got != "" || source != "" {
+		t.Fatalf("missing executable = %q (%s), want no selection", got, source)
 	}
 }
 

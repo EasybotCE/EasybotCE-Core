@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-func TestSnapshotQueryUsesAuthenticatedV2EnvelopeAndCallback(t *testing.T) {
+func TestSnapshotQueryUsesAuthenticatedFlatPacketAndCallback(t *testing.T) {
 	_, manager, _, _, serverID, _ := newTestStack(t)
 	conn := dialPlugin(t, manager, testToken, serverID)
-	for sequence, operation := range []string{"GET_SERVER_INFO", "GET_EXTENSIONS", "PLAYER_LIST"} {
+	for _, operation := range []string{"GET_SERVER_INFO", "GET_EXTENSIONS", "PLAYER_LIST"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		result := make(chan []byte, 1)
 		failure := make(chan error, 1)
@@ -28,17 +28,13 @@ func TestSnapshotQueryUsesAuthenticatedV2EnvelopeAndCallback(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		if packet["protocol_version"] != float64(ProtocolVersion) || packet["server_id"] != serverID || packet["connection_id"] == "" {
-			cancel()
-			t.Fatalf("missing authenticated envelope: %#v", packet)
-		}
-		payload, ok := packet["payload"].(map[string]any)
-		if !ok || payload["exec_op"] != operation || payload["callback_id"] == "" {
+		id, ok := packet["callback_id"].(string)
+		if len(packet) != 3 || packet["op"] != float64(4) || packet["exec_op"] != operation || !ok || id == "" || !manager.Online(serverID) {
 			cancel()
 			t.Fatalf("invalid observation packet: %#v", packet)
 		}
-		response := map[string]any{"op": OpCallBack, "exec_op": operation, "callback_id": payload["callback_id"], "server_name": "测试服", "extensions": map[string]any{}, "list": []any{}}
-		if err := conn.WriteJSON(envelopePacketForTest(manager, serverID, sequence+1, response)); err != nil {
+		response := map[string]any{"op": OpCallBack, "exec_op": operation, "callback_id": id, "server_name": "测试服", "extensions": map[string]any{}, "list": []any{}}
+		if err := conn.WriteJSON(response); err != nil {
 			cancel()
 			t.Fatal(err)
 		}
@@ -48,7 +44,7 @@ func TestSnapshotQueryUsesAuthenticatedV2EnvelopeAndCallback(t *testing.T) {
 			if err := json.Unmarshal(raw, &decoded); err != nil {
 				t.Fatal(err)
 			}
-			if decoded["callback_id"] != payload["callback_id"] {
+			if decoded["callback_id"] != id {
 				t.Fatalf("wrong callback: %s", raw)
 			}
 		case err := <-failure:

@@ -1,17 +1,14 @@
-// Package bridge implements the EasyBot Bridge protocol used by the original
-// Minecraft server plugins. The wire format is JSON over WebSocket; every
-// packet carries an integer "op" discriminator and the field names are
-// snake_case, matching EasyBot.Bridge.Packet in the recovered sources.
+// Package bridge implements the EasyBot Java Bridge 1.7.x JSON WebSocket protocol.
 package bridge
 
 import (
+	adaptertypes "easybot/internal/adapter/types"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
-// OpCode mirrors EasyBot.Bridge.Packet.OpCode. The order is part of the wire
-// protocol: the original serializes the enum as a number, so these values must
-// never be reordered.
+// OpCode values match the numeric Java OpCodeAdapter wire format.
 type OpCode int
 
 const (
@@ -27,34 +24,28 @@ const (
 // send small JSON documents; chat lines are clipped well below this.
 const maxFrameSize = 1 << 20
 
-// HelloPacket is sent by the host immediately after the socket opens. Token is
-// a per-connection nonce and is NOT the server token used for authentication.
-const ProtocolVersion = 2
+// ProtocolVersion identifies the original flat protocol in the Core status API
+// only. The Java client does not negotiate or transmit a protocol version.
+const ProtocolVersion = 1
 
+// HelloPacket.Token is a random per-connection value, never a server credential.
 type HelloPacket struct {
-	ProtocolVersion int    `json:"protocol_version"`
-	AuthMethod      string `json:"auth_method"`
-	Op              OpCode `json:"op"`
-	Version         string `json:"version"`
-	System          string `json:"system"`
-	Dotnet          string `json:"dotnet"`
-	SessionID       string `json:"session_id"`
-	Token           string `json:"token"`
-	Interval        int    `json:"interval"`
+	Op        OpCode `json:"op"`
+	Version   string `json:"version"`
+	System    string `json:"system"`
+	Dotnet    string `json:"dotnet"`
+	SessionID string `json:"session_id"`
+	Token     string `json:"token"`
+	Interval  int    `json:"interval"`
 }
 
 // IdentifyPacket is the plugin's answer to HelloPacket. Token is the long-lived
 // per-server token configured inside the Minecraft plugin.
 type IdentifyPacket struct {
-	ProtocolVersion   int      `json:"protocol_version"`
-	ConnectionID      string   `json:"connection_id"`
-	ServerID          string   `json:"server_id"`
-	Timestamp         int64    `json:"timestamp"`
-	Proof             string   `json:"proof"`
-	Capabilities      []string `json:"capabilities,omitempty"`
-	Op                OpCode   `json:"op"`
-	PluginVersion     string   `json:"plugin_version"`
-	ServerDescription string   `json:"server_description"`
+	Token             string `json:"token"`
+	Op                OpCode `json:"op"`
+	PluginVersion     string `json:"plugin_version"`
+	ServerDescription string `json:"server_description"`
 }
 
 // IdentifySuccessPacket confirms authentication and tells the plugin which
@@ -143,6 +134,26 @@ type SendToChatPacket struct {
 	Extra      []any  `json:"extra,omitempty"`
 }
 
+func bridgeSegments(segments []adaptertypes.Segment) []any {
+	types := map[string]int{"text": 2, "image": 3, "at": 4, "file": 5, "reply": 6, "face": 7}
+	out := make([]any, 0, len(segments))
+	for _, segment := range segments {
+		typ, ok := types[segment.Type]
+		if !ok {
+			continue
+		}
+		item := map[string]any{"type": typ}
+		for key, value := range segment.Data {
+			item[key] = value
+		}
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // RunCommandPacket asks the plugin to execute a command as a player or from the
 // console when PlayerName is empty.
 type RunCommandPacket struct {
@@ -160,6 +171,9 @@ const (
 	ExecSyncEnterExitMessage = "SYNC_ENTER_EXIT_MESSAGE"
 	ExecSyncDeathMessage     = "SYNC_DEATH_MESSAGE"
 	ExecPlayerJoin           = "PLAYER_JOIN"
+	ExecNeedSyncSetting      = "NEED_SYNC_SETTING"
+	ExecGetBindInfo          = "GET_BIND_INFO"
+	ExecQueryBindStatus      = "QUERY_BIND_STATUS"
 	ExecStartBind            = "START_BIND"
 	ExecGetSocialAccount     = "GET_SOCIAL_ACCOUNT"
 	ExecReportPlayer         = "REPORT_PLAYER"
@@ -168,16 +182,27 @@ const (
 
 // exec_op values used by the host-to-Minecraft direction.
 const (
-	ExecSendToChat    = "SEND_TO_CHAT"
-	ExecRunCommand    = "RUN_COMMAND"
-	ExecGetServerInfo = "GET_SERVER_INFO"
+	ExecSyncSettingsUpdated = "SYNC_SETTINGS_UPDATED"
+	ExecSendToChat          = "SEND_TO_CHAT"
+	ExecRunCommand          = "RUN_COMMAND"
+	ExecGetServerInfo       = "GET_SERVER_INFO"
 )
 
-// decodeHeader reads only the routing fields of an op=OpPacket frame.
+// Reject versioned envelopes even if they also repeat an operation at the top level.
 func decodeHeader(raw []byte) (PacketHeader, error) {
-	var header PacketHeader
-	err := json.Unmarshal(raw, &header)
-	return header, err
+	var frame struct {
+		PacketHeader
+		Version json.RawMessage `json:"protocol_version"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		return PacketHeader{}, err
+	}
+	if frame.Version != nil || frame.Payload != nil || frame.Op < OpIdentify || frame.Op > OpCallBack ||
+		(frame.Op == OpPacket && frame.ExecOp == "") {
+		return PacketHeader{}, errors.New("invalid Bridge packet")
+	}
+	return frame.PacketHeader, nil
 }
 
 // clampChatLine trims control characters that would let a remote chat line

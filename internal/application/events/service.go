@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"easybot/internal/adapter/onebot11"
+	adaptertypes "easybot/internal/adapter/types"
 	"easybot/internal/bridge"
 	"easybot/internal/model"
 	"easybot/internal/plugin"
@@ -43,6 +44,10 @@ type MessageSender interface {
 type Router interface {
 	OnSocialEvent(eventID, adapterID, groupID, senderName, content string)
 	OnMinecraftChat(string, bridge.SyncMessagePacket)
+}
+
+type SegmentRouter interface {
+	OnSocialEventSegments(eventID, adapterID, groupID, senderName, content string, segments []adaptertypes.Segment)
 }
 
 // Service connects runtime callbacks to existing application use cases.
@@ -94,6 +99,9 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 			return nil
 		}
 	}
+	if event.Type == "message" && !event.IsBot && event.SenderID != event.SelfID {
+		h.observe(model.Observation{AdapterID: id, PeerID: event.PeerID, PeerType: event.MessageType, Platform: model.Platform(event.Platform), Identity: event.SenderID, Name: event.SenderName})
+	}
 	if h.handleBindingCommand(id, event) {
 		return nil
 	}
@@ -122,19 +130,27 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	if h.socialConsumer != nil {
 		h.socialConsumer(event)
 	}
-	h.adapterLogger.Info("适配器事件", "event", event.Type, "adapter", id)
+	h.adapterLogger.Debug("适配器事件", "event", event.Type, "adapter", id)
 	if event.Type != "message" || event.MessageType != "group" {
 		return nil
 	}
 	if event.SelfID != "" && event.SenderID == event.SelfID {
 		return nil
 	}
-	if h.router != nil {
+	if h.router != nil && !event.IsBot {
 		content := event.Content
 		if event.OriginalContent != "" {
 			content = event.OriginalContent
 		}
-		h.router.OnSocialEvent(event.ID, id, event.PeerID, event.SenderName, content)
+		if segmented, ok := h.router.(SegmentRouter); ok {
+			segments := event.Segments
+			if content != event.Content && len(segments) > 0 {
+				segments = []adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": content}}}
+			}
+			segmented.OnSocialEventSegments(event.ID, id, event.PeerID, event.SenderName, content, segments)
+		} else {
+			h.router.OnSocialEvent(event.ID, id, event.PeerID, event.SenderName, content)
+		}
 	}
 	return nil
 }
@@ -170,6 +186,31 @@ func (h *Service) handleBindingCommand(id string, event onebot11.Event) bool {
 	message := "绑定失败：验证码无效、已过期或账号冲突。"
 	if bindErr == nil {
 		message = "绑定成功。"
+	}
+	if db, ok := h.records.(interface {
+		ChallengeServer(context.Context, string) string
+		BindingPolicy(context.Context, string) (model.BindingPolicy, error)
+		ServerSocialGroup(context.Context, string, string, string, string) (model.ServerSocialGroup, error)
+	}); ok {
+		sid := db.ChallengeServer(h.ctx, strings.ToUpper(fields[1]))
+		if link, e := db.ServerSocialGroup(h.ctx, sid, id, event.MessageType, event.PeerID); e == nil && link.Enabled {
+			if p, e := db.BindingPolicy(h.ctx, sid); e == nil {
+				custom := ""
+				switch {
+				case bindErr == nil:
+					custom = p.Success
+				case errors.Is(bindErr, model.ErrBindingConflict), errors.Is(bindErr, model.ErrCrossPlatformConfirmationRequired):
+					custom = p.Conflict
+				case errors.Is(bindErr, model.ErrBindingLimit):
+					custom = p.Limit
+				case errors.Is(bindErr, model.ErrChallengeInvalid):
+					custom = p.Expired
+				}
+				if custom != "" {
+					message = custom
+				}
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
 	defer cancel()
@@ -213,6 +254,9 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 				h.router.OnMinecraftChat(serverID, packet)
 			}
 		},
+		OnReportPlayer: func(serverID string, player bridge.PlayerInfo) {
+			h.observe(model.Observation{ServerID: serverID, Identity: player.PlayerUUID, Name: player.PlayerName})
+		},
 		OnEnterExit: func(serverID string, packet bridge.SyncEnterExitMessagePacket) {
 			state := "left"
 			eventType := "server.player.leave"
@@ -220,6 +264,11 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 				state = "joined"
 				eventType = "server.player.join"
 			}
+			identity := packet.Player.PlayerUUID
+			if identity == "" && packet.Player.PlayerName != "" {
+				identity = "name:" + strings.ToLower(packet.Player.PlayerName)
+			}
+			h.observe(model.Observation{ServerID: serverID, Identity: identity, Name: packet.Player.PlayerName, Joined: packet.IsEnter})
 			h.bridgeLogger.Info("玩家状态变化", "player", packet.Player.PlayerName, "state", state, "server", serverID)
 			h.publish(serverID, eventType, "bridge", packet.Player.PlayerUUID, map[string]any{
 				"playerName": packet.Player.PlayerName, "playerUuid": packet.Player.PlayerUUID,
@@ -266,5 +315,15 @@ func (h *Service) publish(serverID, eventType, source, actor string, payload any
 	}
 	if result.Delivered > 0 && len(result.Errors) > 0 {
 		h.bridgeLogger.Warn("插件事件处理器失败", "event", eventType, "server", serverID, "errors", len(result.Errors))
+	}
+}
+
+func (h *Service) observe(v model.Observation) {
+	if db, ok := h.records.(interface {
+		Observe(context.Context, model.Observation) error
+	}); ok {
+		if e := db.Observe(h.ctx, v); e != nil {
+			h.adapterLogger.Warn("记录访问失败", "error", e)
+		}
 	}
 }

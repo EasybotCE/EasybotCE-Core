@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -192,7 +193,44 @@ func (s *server) serverGroups(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, groups)
+	type groupView struct {
+		model.ServerSocialGroup
+		RelayIDs []string `json:"relayIds,omitempty"`
+		Cleanup  bool     `json:"cleanupReferenced,omitempty"`
+	}
+	sid := r.PathValue("serverId")
+	rules, err := s.store.List(r.Context(), "sync-rules")
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	relays := map[[2]string][]string{}
+	for _, row := range rules {
+		var route bridge.Route
+		if json.Unmarshal([]byte(row.Detail), &route) == nil && route.ServerID == sid {
+			key := [2]string{route.AdapterID, route.GroupID}
+			relays[key] = append(relays[key], row.ID)
+		}
+	}
+	out := make([]groupView, 0, len(groups))
+	for _, g := range groups {
+		v := groupView{ServerSocialGroup: g}
+		if g.Linked && g.PeerType == "group" {
+			v.RelayIDs = relays[[2]string{g.AdapterID, g.PeerID}]
+			var policy application.CleanupPolicy
+			if err = s.store.State(r.Context(), "cleanup", g.AdapterID, g.PeerID, &policy); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			ids := map[string]bool{}
+			if policy.Version != "" {
+				_ = policy.Rule.Validate(ids, 1)
+				v.Cleanup = ids[sid]
+			}
+		}
+		out = append(out, v)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) saveServerGroup(w http.ResponseWriter, r *http.Request) {
@@ -356,34 +394,31 @@ func (s *server) serverBindingAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, items)
 }
 func (s *server) serverBindingSettings(w http.ResponseWriter, r *http.Request) {
-	storage, err := s.scoped()
-	if err != nil {
-		writeStoreError(w, err)
+	p, e := s.store.BindingPolicy(r.Context(), r.PathValue("serverId"))
+	if e != nil {
+		writeStoreError(w, e)
 		return
 	}
-	limit, err := storage.ServerBindingSettings(r.Context(), r.PathValue("serverId"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"maxPlayersPerAccount": limit, "minPlayersPerAccount": model.MinPlayersPerAccount, "maxPlayersLimit": model.MaxPlayersPerAccount})
+	writeJSON(w, 200, p)
 }
 func (s *server) updateServerBindingSettings(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		MaxPlayersPerAccount int `json:"maxPlayersPerAccount"`
-	}
-	if !decode(w, r, &body) {
+	id := r.PathValue("serverId")
+	p, e := s.store.BindingPolicy(r.Context(), id)
+	if e != nil {
+		writeStoreError(w, e)
 		return
 	}
-	storage, err := s.scoped()
-	if err != nil {
-		writeStoreError(w, err)
+	if !decode(w, r, &p) {
 		return
 	}
-	limit, err := storage.SetServerBindingSettings(r.Context(), r.PathValue("serverId"), body.MaxPlayersPerAccount)
-	if err != nil {
-		writeStoreError(w, err)
+	if p.Lifetime < 60 || p.Lifetime > 1800 || p.Attempts < 1 || p.Attempts > 10 || len(p.Kick)+len(p.Success)+len(p.Expired)+len(p.Conflict)+len(p.Limit) > 12000 {
+		writeJSON(w, 400, map[string]string{"message": "绑定策略参数超出范围"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"maxPlayersPerAccount": limit, "minPlayersPerAccount": model.MinPlayersPerAccount, "maxPlayersLimit": model.MaxPlayersPerAccount})
+	p.Min, p.Max = 1, 32
+	if e = s.store.SaveBindingPolicy(r.Context(), id, p); e != nil {
+		writeStoreError(w, e)
+		return
+	}
+	s.serverBindingSettings(w, r)
 }

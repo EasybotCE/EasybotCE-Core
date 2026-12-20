@@ -9,6 +9,17 @@ func (s *Records) validateCommandIdentity(ctx context.Context, item Record) erro
 	if item.Kind == "commands" {
 		var c TextCommand
 		_ = json.Unmarshal([]byte(item.Detail), &c)
+		for _, peer := range c.Conversations {
+			scoped, ok := s.repository.(interface {
+				ServerHasConversation(context.Context, string, string, string, string) (bool, error)
+			})
+			if !ok {
+				return &ValidationError{Message: "会话关联不可用"}
+			}
+			if linked, e := scoped.ServerHasConversation(ctx, item.ServerID, peer.AdapterID, peer.PeerType, peer.PeerID); e != nil || !linked {
+				return &ValidationError{Message: "请重新选择当前服务器已关联的会话"}
+			}
+		}
 		if c.Permission == "custom" {
 			identity, err := s.repository.Get(ctx, "command-identities", c.IdentityID)
 			if err != nil {
