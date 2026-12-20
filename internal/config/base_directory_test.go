@@ -312,3 +312,61 @@ func TestCreateIsClearedOnceDatabaseExists(t *testing.T) {
 		t.Fatalf("reload create=%v err=%v", settings.Create, err)
 	}
 }
+
+func TestCreateRejectsExistingNonSQLiteFile(t *testing.T) {
+	t.Setenv("EASYBOT_SQLITE_PATH", "")
+	t.Setenv("EASYBOT_DATABASE", "")
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	target := filepath.Join(base, "data", "core.db")
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("this is not a sqlite database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"auth":{"password":"preset"},"database":{"sqlitePath":"data/core.db","confirmed":true,"create":true}}`
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "不是 SQLite") {
+		t.Fatalf("non-SQLite file accepted: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != config {
+		t.Fatalf("config rewritten after rejecting the target: %s err=%v", content, err)
+	}
+}
+
+func TestCreateOnlyKeepConfirmedGuardAfterAutoClear(t *testing.T) {
+	t.Setenv("EASYBOT_SQLITE_PATH", "")
+	t.Setenv("EASYBOT_DATABASE", "")
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	target := filepath.Join(base, "data", "core.db")
+	config := `{"auth":{"password":"preset"},"database":{"sqlitePath":"data/core.db","create":true}}`
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, _, err := LoadFile(path)
+	if err != nil || !settings.Create {
+		t.Fatalf("create=%v err=%v", settings.Create, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyFixture(t, target)
+	if settings, _, err = LoadFile(path); err != nil || settings.Create {
+		t.Fatalf("create not cleared: create=%v err=%v", settings.Create, err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(content), `"create": true`) || !strings.Contains(string(content), `"confirmed": true`) {
+		t.Fatalf("auto-clear did not keep confirmed: %s err=%v", content, err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "database.create=true") {
+		t.Fatalf("lost database was not rejected: %v", err)
+	}
+}

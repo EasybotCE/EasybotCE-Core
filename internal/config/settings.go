@@ -145,22 +145,28 @@ func LoadFile(path string) (Settings, bool, error) {
 		if strings.TrimSpace(value.Database.SQLitePath) == "" {
 			return Settings{}, false, fmt.Errorf("%s: database.sqlitePath 不能为空", path)
 		}
-		if value.Database.Create {
-			// Once the file exists the explicit creation switch has done its job.
-			// Clearing it keeps a later accidental loss from silently creating an
-			// empty database.
-			if info, statErr := os.Stat(target); statErr == nil && info.Mode().IsRegular() {
-				value.Database.Create = false
-				clearedCreate = true
-			}
-		}
-		if err := checkSQLiteTarget(target, value.Database.Create); err != nil {
+		creating := value.Database.Create
+		// Validate the target with the switch as configured. Clearing `create`
+		// first would skip the header check for an existing file and let a typo
+		// point Core at an unrelated file.
+		if err := checkSQLiteTarget(target, creating); err != nil {
 			candidates, _ := defaultSQLiteCandidates(base)
 			hint := ""
 			if os.IsNotExist(err) {
 				hint = "。如确需新建空库，请先备份数据并设置 database.create=true"
 			}
 			return Settings{}, false, fmt.Errorf("%s: SQLite 数据库 %q 不可用: %w。默认位置候选库: %q，请核对 database.sqlitePath%s", path, target, err, candidates, hint)
+		}
+		if creating {
+			if info, statErr := os.Stat(target); statErr == nil && info.Mode().IsRegular() {
+				// Creation has already happened, so the switch has done its job.
+				// Keep the confirmed flag: without it, removing `create` would also
+				// remove the "confirmed database must exist" guard and a later loss
+				// could silently create an empty database.
+				value.Database.Create = false
+				value.Database.Confirmed = true
+				clearedCreate = true
+			}
 		}
 	}
 	// A packaged config can already have a user-supplied password. Never
@@ -206,6 +212,9 @@ func LoadFile(path string) (Settings, bool, error) {
 			if selected || generatedPassword {
 				return Settings{}, created, err
 			}
+			// Surface the unsaved switch: until it is written back, a later
+			// missing database may still be recreated.
+			slog.Default().Warn("无法写回 database.create，请手动移除该字段", "path", path, "error", err)
 		}
 	}
 	address, err := normalizeAddress(value.Server.Address, "管理服务")
