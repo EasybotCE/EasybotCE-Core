@@ -55,10 +55,13 @@ test('an installed browser is probed once and never downloaded automatically', a
 })
 
 test('only an unavailable managed browser offers explicit repair', async () => {
+  let runtimeChecks = 0
   const fetch = vi.fn(async (url: string, init: RequestInit) => {
-    if (url.endsWith('/runtime'))
+    if (url.endsWith('/runtime')) {
+      runtimeChecks++
       return Response.json({ available: false, executable: 'managed-chromium', source: 'managed', error: 'launch failed' })
-    if (init.method === 'POST') return Response.json({ state: 'downloading', total: 1024, bytes: 0, speed: 0 })
+    }
+    if (init.method === 'POST') return Response.json({ state: 'ready', total: 1024, bytes: 1024, speed: 0 })
     return Response.json({ state: 'ready', total: 1024, bytes: 1024, speed: 0 })
   })
   vi.stubGlobal('fetch', fetch)
@@ -70,6 +73,7 @@ test('only an unavailable managed browser offers explicit repair', async () => {
       expect.objectContaining({ method: 'POST', body: '{"repair":true}' }),
     ),
   )
+  await waitFor(() => expect(runtimeChecks).toBeGreaterThan(1))
 })
 
 test('a failing configured or system browser does not offer managed repair', async () => {

@@ -88,7 +88,7 @@ export function Renderer() {
       if (state === 'ready' && pendingInstall.current) reload()
       pendingInstall.current = false
     }
-  }, [active, state, reload])
+  }, [active, state, reload, download.data])
   const change = (method: string, repair = false) =>
     run(
       () => api(path, method, repair ? { repair: true } : undefined),
