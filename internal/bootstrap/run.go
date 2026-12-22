@@ -18,6 +18,7 @@ import (
 	"easybot/internal/application/events"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/managedserver"
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
 	"easybot/internal/runtime"
@@ -185,6 +186,16 @@ func Run() (code int) {
 		logs.New(runtime.PluginLogSource(pluginID, serverID)).Error("插件实例运行失败", "error", err)
 	})
 	defer pluginManager.Close()
+	managedServers, err := managedserver.New(filepath.Join(assetDir, "servers"), db, logs.New("managed-server"))
+	if err != nil {
+		logger.Error("托管服务器管理器初始化失败", "error", err)
+		return 1
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		managedServers.Shutdown(shutdownCtx)
+	}()
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
 	handlers.SetExtensionPublisher(pluginManager.Events())
@@ -216,7 +227,7 @@ func Run() (code int) {
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
+	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager, ManagedServers: managedServers}, writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
-import { Alert, Button, Input, Modal, Switch, Tabs } from 'antd'
-import { PlusOutlined, SendOutlined, CodeOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Input, Modal, Select, Space, Tabs, Tag, Progress, InputNumber, Switch, Table } from 'antd'
+import { PlusOutlined, SendOutlined, CodeOutlined, PlayCircleOutlined, PauseCircleOutlined, ReloadOutlined, CloudDownloadOutlined } from '@ant-design/icons'
 import {
   api,
   Blank,
@@ -25,6 +25,69 @@ import { Bindings, Commands, Links } from './ServerTools'
 import { ScopedAssets } from './Assets'
 
 type Player = string | Record<string, unknown> | null
+type Core = { id: string; name: string; kind: string; source: string }
+type GameVersion = { id: string; stable: boolean; source: string }
+type CoreVersion = { id: string; core: string; minecraftVersion: string; build?: string; channel?: string; stable?: boolean; name?: string; size?: number; downloadUrl?: string; sha256?: string; source: string }
+type ManagedJob = { id: string; serverId: string; state: string; stage: string; progress: number; message: string; error?: string }
+type ManagedInstance = { serverId: string; mode: string; bridgeState?: string; state: string; directory: string; core: string; minecraftVersion: string; pid?: number; console: string[]; eulaAccepted: boolean; error?: string }
+type ManagedBackup = { name: string; locked: boolean; size: number; createdAt: string }
+
+function HostedSetup({ done }: { done: (serverId: string) => void }) {
+  const t = useText()
+  const cores = useData<Core[]>('managed-servers/cores')
+  const [core, setCore] = useState('paper'), [mc, setMC] = useState(''), [version, setVersion] = useState<CoreVersion>(), [name, setName] = useState(''), [directory, setDirectory] = useState('my-server'), [vendor, setVendor] = useState('temurin'), [min, setMin] = useState(1024), [max, setMax] = useState(4096), [jvmArgs, setJvmArgs] = useState(''), [eula, setEula] = useState(false), [jobId, setJobId] = useState(() => { try { return localStorage.getItem('easybot_managed_install_job') || '' } catch { return '' } }), [busy, setBusy] = useState(false)
+  const gameVersions = useData<GameVersion[]>(`managed-servers/minecraft-versions?core=${encodeURIComponent(core)}`)
+  const versions = useData<CoreVersion[]>(core && mc ? `managed-servers/versions?core=${encodeURIComponent(core)}&minecraftVersion=${encodeURIComponent(mc)}` : '')
+  const job = useData<ManagedJob>(jobId ? `managed-jobs/${encodeURIComponent(jobId)}` : '', 1000)
+  const doneRef = useRef(done)
+  useEffect(() => { doneRef.current = done }, [done])
+  useEffect(() => { if (jobId) { try { localStorage.setItem('easybot_managed_install_job', jobId) } catch { void 0 } } }, [jobId])
+  useEffect(() => { if (gameVersions.data?.length && !gameVersions.data.some(item => item.id === mc)) { setMC(gameVersions.data[0].id); setVersion(undefined) } }, [gameVersions.data, mc])
+  useEffect(() => { if (job.data?.state === 'completed') { try { localStorage.removeItem('easybot_managed_install_job') } catch { void 0 }; doneRef.current(job.data.serverId) } }, [job.data?.state, job.data?.serverId])
+  const buildLabel = (item: CoreVersion) => {
+    const channel = item.stable ? t('稳定版', 'Stable') : item.channel || t('预览版', 'Preview')
+    const build = item.build && item.build !== item.id ? `${t('构建', 'Build')} ${item.build}` : `${t('版本', 'Version')} ${item.id}`
+    return `${item.source} · MC ${item.minecraftVersion} · ${build} · ${channel}${item.name ? ` · ${item.name}` : ''}`
+  }
+  return <div className="stack">
+    <Alert type="info" showIcon title={t('Core 会在本机管理服务端进程和文件。安装任务会持续显示下载、Java、Bridge 部署和失败原因。', 'Core manages the server process and files locally. The task shows download, Java, Bridge deployment, and failure details.')} />
+    <label>{t('服务器名称', 'Server name')}<Input value={name} onChange={e => setName(e.target.value)} /></label>
+    <label>{t('核心', 'Server core')}<Select value={core} onChange={v => { setCore(v); setMC(''); setVersion(undefined) }} options={(cores.data || []).map(c => ({ value: c.id, label: `${c.name} · ${c.source}` }))} /></label>
+    <label>{t('Minecraft 版本', 'Minecraft version')}<Select showSearch value={mc || undefined} onChange={v => { setMC(v); setVersion(undefined) }} options={(gameVersions.data || []).map(v => ({ value: v.id, label: `${v.id}${v.stable ? '' : ` · ${t('预览版', 'preview')}`}` }))} loading={!gameVersions.data && !gameVersions.error} placeholder={t('选择核心后加载版本目录', 'Choose a core to load versions')} /></label>
+    {gameVersions.error && <Alert type="error" title={gameVersions.error} action={<Button onClick={gameVersions.reload}>{t('重试', 'Retry')}</Button>} />}
+    <label>{t('上游构建', 'Upstream build')}<Select showSearch optionFilterProp="label" value={version?.id} onChange={v => setVersion(versions.data?.find(x => x.id === v))} options={(versions.data || []).map(v => ({ value: v.id, label: buildLabel(v) }))} loading={versions.data === undefined && !versions.error} placeholder={t('先选择 Minecraft 版本，再加载上游构建', 'Choose a Minecraft version to load upstream builds')} /></label>
+    {versions.error && <Alert type="error" title={versions.error} action={<Button onClick={versions.reload}>{t('重试', 'Retry')}</Button>} />}
+    <label>{t('服务器目录', 'Server directory')}<div className="managed-directory"><span>appdata/servers/</span><Input aria-label={t('托管服务器子目录', 'Managed server subdirectory')} value={directory} onChange={e => setDirectory(e.target.value)} placeholder="my-server" /></div></label>
+    <label>{t('Java 发行版', 'Java distribution')}<Select value={vendor} onChange={setVendor} options={[{ value: 'temurin', label: 'Eclipse Temurin' }, { value: 'microsoft', label: 'Microsoft Build of OpenJDK' }]} /></label>
+    <Space wrap><label>{t('最小内存 MB', 'Minimum memory MB')}<InputNumber min={512} max={262144} value={min} onChange={v => setMin(Number(v || 512))} /></label><label>{t('最大内存 MB', 'Maximum memory MB')}<InputNumber min={512} max={262144} value={max} onChange={v => setMax(Number(v || 512))} /></label></Space>
+    <label>{t('高级 JVM 参数（空格分隔）', 'Advanced JVM arguments (space separated)')}<Input value={jvmArgs} onChange={e => setJvmArgs(e.target.value)} placeholder="-XX:+UseG1GC -Dfile.encoding=UTF-8" /></label>
+    <Checkbox checked={eula} onChange={e => setEula(e.target.checked)}>{t('我已阅读并接受 Minecraft EULA', 'I have read and accept the Minecraft EULA')}</Checkbox>
+    <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noreferrer">{t('查看 EULA', 'Review the EULA')}</a>
+    {job.data && <div><Tag color={job.data.state === 'failed' ? 'error' : job.data.state === 'completed' ? 'success' : 'processing'}>{job.data.stage}</Tag><p>{job.data.message}</p><Progress percent={job.data.progress} status={job.data.state === 'failed' ? 'exception' : undefined} />{job.data.error && <Alert type="error" title={job.data.error} />}</div>}
+    <Space wrap>
+      <Button type="primary" loading={busy} disabled={!name.trim() || !version || !eula || min > max || !directory.trim() || !!jobId} icon={<CloudDownloadOutlined />} onClick={async () => { setBusy(true); try { const result = await api<ManagedJob>('managed-servers/install', 'POST', { server: { kind: 'servers', name: name.trim(), enabled: true, detail: '{}' }, core, minecraftVersion: mc, version, subdirectory: directory.trim(), javaVendor: vendor, minMemoryMb: min, maxMemoryMb: max, jvmArgs: jvmArgs.trim() ? jvmArgs.trim().split(/\s+/) : [], eulaAccepted: eula }); setJobId(result.id) } catch (e) { Modal.error({ title: t('安装任务创建失败', 'Could not start installation'), content: e instanceof Error ? e.message : String(e) }) } finally { setBusy(false) } }}>{t('开始下载并安装', 'Download and install')}</Button>
+      {jobId && job.data?.state !== 'completed' && <Button danger onClick={async () => { await api('managed-jobs/' + encodeURIComponent(jobId), 'DELETE'); job.reload() }}>{t('取消任务', 'Cancel task')}</Button>}
+      {jobId && (job.data?.state === 'failed' || job.data?.state === 'cancelled') && <Button onClick={async () => { await api<ManagedJob>('managed-jobs/' + encodeURIComponent(jobId) + '/retry', 'POST', {}); job.reload() }}>{t('重试安装', 'Retry installation')}</Button>}
+    </Space>
+  </div>
+}
+
+function ManagedOverview({ record, servers }: { record: Server; servers: Servers }) {
+  const t = useText(), base = `managed-servers/${id(record.id)}/`
+  const state = useData<ManagedInstance[]>('managed-servers', 2000)
+  const instance = state.data?.find(x => x.serverId === record.id)
+  const { run } = useAction()
+  const [command, setCommand] = useState('')
+  const [retention, setRetention] = useState(() => Number(config(record).backupRetention || 10))
+  const backups = useData<ManagedBackup[]>(base + 'backups?details=1')
+  const call = (operation: string) => run(async () => { await api(base + operation, 'POST', {}); state.reload(); servers.reload() })
+  return <div className="stack"><Panel title={t('本机进程管理', 'Local process management')}>{instance?.error && <Alert type="error" showIcon title={t('托管进程异常退出', 'Managed process exited unexpectedly')} description={instance.error} />}{instance?.bridgeState === 'not_available' && <Alert type="warning" showIcon title={t('普通托管模式', 'Standard hosting mode')} description={t('当前核心没有可用的 Bridge 制品。进程、控制台和备份仍可用，玩家事件、聊天、绑定和在线玩家等游戏内能力暂不可用。', 'No Bridge artifact is available for this core. Process management, console, and backups remain available. In-game capabilities such as player events, chat, bindings, and online player data are unavailable.')} />}{instance?.bridgeState === 'installed' && <Alert type="success" showIcon title={t('Bridge 已部署', 'Bridge deployed')} description={t('游戏事件能力由对应的插件或 Mod 提供，控制台仍直接使用本机进程流。', 'In-game capabilities are provided by the matching plugin or mod. The console still uses the local process streams directly.')} />}{instance?.bridgeState === 'pending' && <Alert type="info" showIcon title={t('Bridge 状态待确认', 'Bridge status pending')} /> }<Space wrap><Tag color={instance?.state === 'running' ? 'success' : 'default'}>{instance?.state || t('已停止', 'Stopped')}</Tag><span>{instance?.core} · Minecraft {instance?.minecraftVersion}</span>{instance?.pid && <small>PID {instance.pid}</small>}<Button icon={<PlayCircleOutlined />} onClick={() => void call('start')}>{t('启动', 'Start')}</Button><Button icon={<PauseCircleOutlined />} onClick={() => void call('stop')}>{t('停止', 'Stop')}</Button><Button icon={<ReloadOutlined />} onClick={() => void call('restart')}>{t('重启', 'Restart')}</Button><Button onClick={() => void run(async () => { await api(base + 'backups', 'POST', {}); backups.reload() })}>{t('创建停服备份', 'Create stopped-server backup')}</Button></Space><div className="facts"><div><small>{t('目录', 'Directory')}</small><b>{instance?.directory || '—'}</b></div><div><small>{t('控制台来源', 'Console source')}</small><b>{t('本机进程 stdout/stdin', 'Local process stdout/stdin')}</b></div></div></Panel>
+    <Panel title={t('本机进程控制台', 'Local process console')}><div className="terminal" role="log">{(instance?.console || []).map((line,i)=><div key={i}><MinecraftText text={line} /></div>)}</div><form className="prompt" onSubmit={e=>{e.preventDefault(); void run(async()=>{await api(base+'console','POST',{command});setCommand('');state.reload()})}}><span>›</span><input aria-label={t('控制台指令','Console command')} value={command} onChange={e=>setCommand(e.target.value)} disabled={instance?.state!=='running'} /><Button type="primary" htmlType="submit" disabled={instance?.state!=='running'||!command.trim()} icon={<SendOutlined />} /></form></Panel>
+    <Panel title={t('停服备份', 'Stopped-server backups')}><Space style={{ marginBottom: 12 }}><span>{t('保留数量', 'Retention')}</span><InputNumber min={1} max={100} value={retention} onChange={v => setRetention(Number(v || 10))} /><Button size="small" onClick={() => void run(() => api(base + 'backup-settings', 'PUT', { retention }))}>{t('保存策略', 'Save policy')}</Button></Space><Load query={backups}>{items => items.length ? <Table size="small" pagination={false} dataSource={items.map(file => ({ ...file, key: file.name }))} columns={[{ title: t('文件', 'File'), dataIndex: 'name' }, { title: t('大小', 'Size'), render: (_: unknown, row: ManagedBackup) => `${Math.round(row.size / 1024 / 1024 * 10) / 10} MiB` }, { title: t('操作', 'Actions'), render: (_: unknown, row: ManagedBackup) => <Space><a href={'/api/v1/' + base + 'backups/' + encodeURIComponent(row.name)}>{t('下载', 'Download')}</a><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/restore', 'POST', {}); state.reload(); backups.reload() })}>{t('恢复', 'Restore')}</Button><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/lock', 'PUT', { locked: !row.locked }); backups.reload() })}>{row.locked ? t('解锁', 'Unlock') : t('锁定', 'Lock')}</Button><Confirm label={t('删除备份', 'Delete backup')} question={row.locked ? t('该备份已锁定，不能删除。', 'This backup is locked and cannot be deleted.') : t('删除后无法恢复该备份文件。', 'This permanently deletes the backup file.')} disabled={row.locked} action={async () => { await api(base + 'backups/' + encodeURIComponent(row.name), 'DELETE'); backups.reload() }} /></Space> }]} /> : <Blank text={t('暂无备份', 'No backups')} />}</Load></Panel>
+    <Space><Confirm label={t('保留文件并删除记录', 'Delete record and keep files')} question={t('服务器进程会先停止，服务器文件会保留。', 'The process will stop first and server files will be kept.')} action={async () => { await api('managed-servers/' + id(record.id), 'DELETE', { confirm: true, deleteFiles: false }); servers.reload(); go('servers') }} /><Confirm label={t('永久删除服务器', 'Delete server files permanently')} question={t('服务器进程会先停止，目录和配置将永久删除。', 'The process will stop first and its directory will be permanently removed.')} action={async () => { await api('managed-servers/' + id(record.id), 'DELETE', { confirm: true, deleteFiles: true }); servers.reload(); go('servers') }} /></Space>
+    <Load query={state}>{items=>items.length ? null : <Blank text={t('本机托管状态尚未加载','Managed process state is unavailable')} />}</Load>
+  </div>
+}
 function PlayerRow({ player }: { player: Player }) {
   const t = useText()
   const field = (...keys: string[]) => {
@@ -61,7 +124,7 @@ type Snapshot = {
     error?: string
   }
 }
-function config(record?: Server): { address?: string; requireBinding?: boolean; kickMessage?: string } {
+function config(record?: Server): { address?: string; requireBinding?: boolean; kickMessage?: string; mode?: string; backupRetention?: number } {
   return JSON.parse(record?.detail || '{}') || {}
 }
 function Settings({ record, reload }: { record?: Server; reload: () => void }) {
@@ -290,6 +353,7 @@ function Workspace({ record, servers }: { record: Server; servers: Servers }) {
   const s = snapshot.data,
     b = record.bridge || s?.connection
   const online = b?.state === 'online' && record.enabled
+  const managed = config(record).mode === 'managed'
   const current = online && s?.connection.state === 'online' && s.connection.connectionId === b?.connectionId
   const players = (
     <Panel title={t('在线玩家', 'Online players')}>
@@ -360,8 +424,7 @@ function Workspace({ record, servers }: { record: Server; servers: Servers }) {
       </Panel>
       <div hidden={section !== 'overview'}>
         <div className="workspace-grid">
-          <Console base={base} online={online} />
-          {players}
+          {managed ? <ManagedOverview record={record} servers={servers} /> : <><Console base={base} online={online} />{players}</>}
         </div>
       </div>
       {section === 'players' && (
@@ -388,7 +451,7 @@ function Workspace({ record, servers }: { record: Server; servers: Servers }) {
 }
 export default function ServersPage({ sid, servers }: { sid?: string; servers: Servers }) {
   const t = useText(),
-    [open, show] = useState(false)
+    [open, show] = useState(false), [mode, setMode] = useState<'remote'|'managed'>('remote')
   return (
     <Load query={servers}>
       {(list) => {
@@ -428,16 +491,15 @@ export default function ServersPage({ sid, servers }: { sid?: string; servers: S
             <Modal
               open={open}
               destroyOnHidden
-              title={t('添加服务器', 'Add server')}
+              title={t('创建服务器', 'Create server')}
               footer={null}
-              onCancel={() => show(false)}
+              onCancel={() => { show(false); setMode('remote') }}
             >
-              <Settings
-                reload={() => {
-                  show(false)
-                  servers.reload()
-                }}
-              />
+              <div className="row" style={{ marginBottom: 16 }}>
+                <Button type={mode === 'managed' ? 'primary' : 'default'} onClick={() => setMode('managed')}>{t('安装并托管', 'Install and manage')}</Button>
+                <Button type={mode === 'remote' ? 'primary' : 'default'} onClick={() => setMode('remote')}>{t('远程接入', 'Remote connection')}</Button>
+              </div>
+              {mode === 'managed' ? <HostedSetup done={serverId => { show(false); setMode('remote'); servers.reload(); go('servers/' + id(serverId)) }} /> : <Settings reload={() => { show(false); servers.reload() }} />}
             </Modal>
           </Panel>
         )

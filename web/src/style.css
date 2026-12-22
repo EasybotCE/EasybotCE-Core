@@ -176,6 +176,26 @@ label .ant-select,
 label .ant-input-number {
   margin-top: 6px;
 }
+.managed-directory {
+  display: flex;
+  align-items: stretch;
+  margin-top: 6px;
+}
+.managed-directory > span {
+  display: flex;
+  align-items: center;
+  padding: 0 13px;
+  color: var(--dim);
+  background: var(--tint);
+  border: 1px solid var(--rule);
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+  white-space: nowrap;
+}
+.managed-directory > .ant-input {
+  margin: 0;
+  border-radius: 0 8px 8px 0;
+}
 label .ant-input-affix-wrapper .ant-input {
   margin: 0;
 }

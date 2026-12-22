@@ -14,6 +14,7 @@ import (
 	"easybot/internal/application"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/managedserver"
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
 	"easybot/internal/runtime"
@@ -106,12 +107,13 @@ type PluginResource struct {
 }
 
 type ManagerOptions struct {
-	Router    *bridge.Router
-	Host      *runtime.HostMonitor
-	Download  *rendering.Download
-	Templates TemplateManager
-	Renderer  TemplateRenderer
-	Plugins   PluginManager
+	Router         *bridge.Router
+	Host           *runtime.HostMonitor
+	Download       *rendering.Download
+	Templates      TemplateManager
+	Renderer       TemplateRenderer
+	Plugins        PluginManager
+	ManagedServers *managedserver.Manager
 }
 
 type server struct {
@@ -142,7 +144,7 @@ type server struct {
 }
 
 // Version is injected once at link time for both API responses and the startup banner.
-var Version = "v0.1.0-dev"
+var Version = "v0.1.2-dev.0"
 
 // Retained only for existing package-local test fixtures; throttling state is owned by application.Auth.
 type loginAttempt struct {

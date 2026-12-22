@@ -15,7 +15,7 @@
 
 写请求（POST、PUT、PATCH、DELETE）携带 Origin 时须与当前请求的协议、主机名和有效端口匹配。HTTP 80 和 HTTPS 443 可省略端口。反代可配置 `EASYBOT_PUBLIC_ORIGIN`，详见[部署说明](开发说明.md#反向代理)。来源不符返回 403。非空请求体须声明 JSON 类型，只有插件导入、模板 ZIP 导入和模板草稿上传使用带 boundary 的 multipart/form-data。类型错误返回 415。
 
-启动横幅、`GET /api/v1/health` 返回的 `version` 与 `GET /api/v1/app/info` 的 `data.app.version` 共用带 v 前缀的版本号，开发默认值为 `v0.1.0-dev`。
+启动横幅、`GET /api/v1/health` 返回的 `version` 与 `GET /api/v1/app/info` 的 `data.app.version` 共用带 v 前缀的版本号，开发默认值为 `v0.1.2-dev.0`。
 
 ## 2. 管理 API 登录
 
