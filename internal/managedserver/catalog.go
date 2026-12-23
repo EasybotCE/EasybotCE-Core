@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,7 @@ type Version struct {
 	Stable    bool   `json:"stable"`
 	Name      string `json:"name,omitempty"`
 	Size      int64  `json:"size,omitempty"`
+	Installer bool   `json:"installer,omitempty"`
 	Download  string `json:"downloadUrl,omitempty"`
 	SHA256    string `json:"sha256,omitempty"`
 	Source    string `json:"source"`
@@ -214,10 +216,22 @@ func (c *Catalog) Versions(ctx context.Context, core, minecraft string) ([]Versi
 			out = append(out, Version{ID: fmt.Sprint(build.ID), Build: fmt.Sprint(build.ID), Channel: build.Channel, Stable: strings.EqualFold(build.Channel, "STABLE"), Core: core, Minecraft: minecraft, Source: "PaperMC", Name: file.Name, Size: file.Size, Download: file.URL, SHA256: file.Checksums["sha256"]})
 		}
 	case "fabric":
+		var installers []struct {
+			Version string `json:"version"`
+			Stable  bool   `json:"stable"`
+		}
+		if err := c.get(ctx, "https://meta.fabricmc.net/v2/versions/installer", &installers); err != nil {
+			return nil, err
+		}
+		installer := firstStableInstaller(installers)
+		if installer == "" {
+			return nil, errors.New("Fabric 官方目录没有可用的 installer")
+		}
 		endpoint := "https://meta.fabricmc.net/v2/versions/loader/" + url.PathEscape(minecraft)
 		var loaders []struct {
 			Loader struct {
 				Version string `json:"version"`
+				Stable  bool   `json:"stable"`
 			} `json:"loader"`
 			Installer struct {
 				Version string `json:"version"`
@@ -228,10 +242,22 @@ func (c *Catalog) Versions(ctx context.Context, core, minecraft string) ([]Versi
 		}
 		for _, v := range loaders {
 			if v.Loader.Version != "" {
-				out = append(out, Version{ID: v.Loader.Version, Build: v.Loader.Version, Stable: true, Core: core, Minecraft: minecraft, Source: "FabricMC", Name: "fabric-server-mc." + minecraft + "-loader." + v.Loader.Version + ".jar", Download: "https://meta.fabricmc.net/v2/versions/loader/" + url.PathEscape(minecraft) + "/" + url.PathEscape(v.Loader.Version) + "/" + url.PathEscape(v.Installer.Version) + "/server/jar"})
+				out = append(out, Version{ID: v.Loader.Version, Build: v.Loader.Version, Stable: v.Loader.Stable, Core: core, Minecraft: minecraft, Source: "FabricMC", Name: "fabric-server-mc." + minecraft + "-loader." + v.Loader.Version + ".jar", Download: "https://meta.fabricmc.net/v2/versions/loader/" + url.PathEscape(minecraft) + "/" + url.PathEscape(v.Loader.Version) + "/" + url.PathEscape(installer) + "/server/jar"})
 			}
 		}
 	case "quilt":
+		var installers []struct {
+			Version  string            `json:"version"`
+			URL      string            `json:"url"`
+			FileSize int64             `json:"file_size"`
+			Hashes   map[string]string `json:"hashes"`
+		}
+		if err := c.get(ctx, "https://meta.quiltmc.org/v3/versions/installer", &installers); err != nil {
+			return nil, err
+		}
+		if len(installers) == 0 || installers[0].Version == "" || installers[0].URL == "" {
+			return nil, errors.New("Quilt 官方目录没有可用的 installer")
+		}
 		endpoint := "https://meta.quiltmc.org/v3/versions/loader/" + url.PathEscape(minecraft)
 		var loaders []struct {
 			Loader struct {
@@ -246,7 +272,8 @@ func (c *Catalog) Versions(ctx context.Context, core, minecraft string) ([]Versi
 		}
 		for _, v := range loaders {
 			if v.Loader.Version != "" {
-				out = append(out, Version{ID: v.Loader.Version, Build: v.Loader.Version, Stable: true, Core: core, Minecraft: minecraft, Source: "QuiltMC", Name: "quilt-server-mc." + minecraft + "-loader." + v.Loader.Version + ".jar", Download: "https://meta.quiltmc.org/v3/versions/loader/" + url.PathEscape(minecraft) + "/" + url.PathEscape(v.Loader.Version) + "/" + url.PathEscape(v.Installer.Version) + "/server/jar"})
+				installer := installers[0]
+				out = append(out, Version{ID: v.Loader.Version, Build: v.Loader.Version, Stable: !strings.Contains(strings.ToLower(v.Loader.Version), "beta"), Core: core, Minecraft: minecraft, Source: "QuiltMC Installer", Name: "quilt-installer-" + installer.Version + ".jar", Size: installer.FileSize, Installer: true, Download: installer.URL, SHA256: installer.Hashes["sha256"]})
 			}
 		}
 	case "purpur":
@@ -274,7 +301,7 @@ func (c *Catalog) Versions(ctx context.Context, core, minecraft string) ([]Versi
 		prefix := minecraft + "-"
 		for _, item := range metadata.Versioning.Versions {
 			if strings.HasPrefix(item, prefix) {
-				out = append(out, Version{ID: item, Build: item, Stable: true, Core: core, Minecraft: minecraft, Source: "MinecraftForge", Name: "forge-" + item + "-installer.jar", Download: "https://maven.minecraftforge.net/net/minecraftforge/forge/" + url.PathEscape(item) + "/forge-" + url.PathEscape(item) + "-installer.jar"})
+				out = append(out, Version{ID: item, Build: item, Stable: true, Core: core, Minecraft: minecraft, Source: "MinecraftForge", Name: "forge-" + item + "-installer.jar", Installer: true, Download: "https://maven.minecraftforge.net/net/minecraftforge/forge/" + url.PathEscape(item) + "/forge-" + url.PathEscape(item) + "-installer.jar"})
 			}
 		}
 	case "neoforge":
@@ -293,31 +320,33 @@ func (c *Catalog) Versions(ctx context.Context, core, minecraft string) ([]Versi
 			if item == "" || neoForgeGameVersion(item) != minecraft {
 				continue
 			}
-			out = append(out, Version{ID: item, Build: item, Stable: !strings.Contains(strings.ToLower(item), "alpha") && !strings.Contains(strings.ToLower(item), "beta") && !strings.Contains(strings.ToLower(item), "snapshot"), Core: core, Minecraft: minecraft, Source: "NeoForged", Name: "neoforge-" + item + "-installer.jar", Download: "https://maven.neoforged.net/releases/net/neoforged/neoforge/" + url.PathEscape(item) + "/neoforge-" + url.PathEscape(item) + "-installer.jar"})
+			out = append(out, Version{ID: item, Build: item, Stable: !strings.Contains(strings.ToLower(item), "alpha") && !strings.Contains(strings.ToLower(item), "beta") && !strings.Contains(strings.ToLower(item), "snapshot"), Core: core, Minecraft: minecraft, Source: "NeoForged", Name: "neoforge-" + item + "-installer.jar", Installer: true, Download: "https://maven.neoforged.net/releases/net/neoforged/neoforge/" + url.PathEscape(item) + "/neoforge-" + url.PathEscape(item) + "-installer.jar"})
 		}
 	case "bungeecord":
-		var builds struct {
-			Builds []struct {
-				Number   int    `json:"number"`
-				Result   string `json:"result"`
-				Building bool   `json:"building"`
-			} `json:"builds"`
-		}
-		if err := c.get(ctx, "https://ci.md-5.net/job/BungeeCord/api/json?tree=builds[number,result,building]", &builds); err != nil {
-			return nil, err
-		}
-		for _, build := range builds.Builds {
-			if build.Number <= 0 || build.Building || (build.Result != "" && build.Result != "SUCCESS") {
-				continue
-			}
-			id := fmt.Sprint(build.Number)
-			out = append(out, Version{ID: id, Build: id, Stable: true, Core: core, Minecraft: minecraft, Source: "SpigotMC Jenkins", Name: "BungeeCord-" + id + ".jar", Download: "https://ci.md-5.net/job/BungeeCord/" + id + "/artifact/bootstrap/target/BungeeCord.jar"})
-		}
+		out = append(out, Version{ID: "latest", Build: "latest", Stable: true, Core: core, Minecraft: minecraft, Source: "SpigotMC Jenkins", Name: "BungeeCord.jar", Download: "https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/artifact/bootstrap/target/BungeeCord.jar"})
 	default:
 		return nil, fmt.Errorf("未知核心类型")
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	// Keep the upstream order for builds. Fabric and Quilt already return the
+	// newest loader first, while PaperMC and the Maven-backed catalogs return
+	// their own build order. Re-sorting these identifiers lexicographically
+	// would place 0.9.x ahead of 0.20.x and make the first visible choice stale.
 	return out, nil
+}
+
+func firstStableInstaller(items []struct {
+	Version string `json:"version"`
+	Stable  bool   `json:"stable"`
+}) string {
+	for _, item := range items {
+		if item.Stable && item.Version != "" {
+			return item.Version
+		}
+	}
+	if len(items) > 0 {
+		return items[0].Version
+	}
+	return ""
 }
 
 func (c *Catalog) getXML(ctx context.Context, endpoint string, into any) error {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,5 +97,31 @@ func TestResolveKeepsManagedRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(root); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInstallerLaunchConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := findLaunchScript(dir); got != "run.sh" && got != "run.bat" {
+		t.Fatalf("launch script = %q", got)
+	}
+	if !safeLaunchScript("run.sh") || !safeLaunchScript("run.bat") || safeLaunchScript("custom.sh") {
+		t.Fatal("unexpected launch script validation")
+	}
+	req := InstallRequest{MinMemory: 1024, MaxMemory: 4096, JVMArgs: []string{"-Dfile.encoding=UTF-8"}}
+	if err := writeLaunchArguments(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "user_jvm_args.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-Xms1024M", "-Xmx4096M", "-Dfile.encoding=UTF-8"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("launch arguments %q missing from %q", want, data)
+		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -219,7 +220,21 @@ func (m *Manager) install(ctx context.Context, id, dir string, req InstallReques
 		m.mu.Unlock()
 	}
 	update("download", "正在下载 "+req.Core+" "+req.Version.ID, 5)
-	_ = os.Remove(filepath.Join(dir, "server.jar"))
+	artifactName := "server.jar"
+	if req.Version.Installer {
+		switch strings.ToLower(req.Core) {
+		case "quilt":
+			artifactName = "quilt-installer.jar"
+		case "forge":
+			artifactName = "forge-installer.jar"
+		case "neoforge":
+			artifactName = "neoforge-installer.jar"
+		default:
+			artifactName = "core-installer.jar"
+		}
+	}
+	artifactPath := filepath.Join(dir, artifactName)
+	_ = os.Remove(artifactPath)
 	tmp, err := os.CreateTemp(dir, ".core-*.part")
 	digest := sha256.New()
 	if err == nil {
@@ -241,7 +256,7 @@ func (m *Manager) install(ctx context.Context, id, dir string, req InstallReques
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), filepath.Join(dir, "server.jar"))
+		err = os.Rename(tmp.Name(), artifactPath)
 	}
 	if err != nil {
 		if tmp != nil {
@@ -264,8 +279,47 @@ func (m *Manager) install(ctx context.Context, id, dir string, req InstallReques
 		m.finishJob(id, err)
 		return
 	}
+	launchScript := ""
+	if req.Version.Installer {
+		switch strings.ToLower(req.Core) {
+		case "quilt":
+			update("configure", "正在使用 Quilt Installer 生成服务端文件", 91)
+			cmd := exec.CommandContext(ctx, javaPath, "-jar", artifactPath, "install", "server", req.MinecraftVersion, req.Version.ID, "--install-dir="+dir, "--download-server")
+			output, runErr := cmd.CombinedOutput()
+			if runErr != nil {
+				err = fmt.Errorf("Quilt Installer 执行失败: %w: %s", runErr, strings.TrimSpace(string(output)))
+			}
+			if err == nil {
+				if _, statErr := os.Stat(filepath.Join(dir, "server.jar")); statErr != nil {
+					err = fmt.Errorf("Quilt Installer 未生成 server.jar: %w", statErr)
+				}
+			}
+		case "forge", "neoforge":
+			update("configure", "正在使用 "+req.Core+" Installer 安装服务端", 91)
+			cmd := exec.CommandContext(ctx, javaPath, "-jar", artifactPath, "--installServer")
+			output, runErr := cmd.CombinedOutput()
+			if runErr != nil {
+				err = fmt.Errorf("%s Installer 执行失败: %w: %s", req.Core, runErr, strings.TrimSpace(string(output)))
+			} else {
+				launchScript = findLaunchScript(dir)
+				if launchScript == "" {
+					err = fmt.Errorf("%s Installer 未生成 run.bat 或 run.sh", req.Core)
+				} else if argsErr := writeLaunchArguments(dir, req); argsErr != nil {
+					err = fmt.Errorf("写入 %s 启动参数失败: %w", req.Core, argsErr)
+				}
+			}
+		default:
+			err = fmt.Errorf("不支持的安装器核心: %s", req.Core)
+		}
+		_ = os.Remove(artifactPath)
+		if err != nil {
+			m.finishJob(id, err)
+			return
+		}
+	}
 	detail := parseManaged(req.Server.Detail)
 	detail.JavaPath = javaPath
+	detail.LaunchScript = launchScript
 	bridgeInstalled, err := m.deployBridge(ctx, dir, req, detail.BridgeToken)
 	if err != nil {
 		m.finishJob(id, err)
@@ -436,9 +490,15 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	jar := filepath.Join(dir, "server.jar")
-	if _, err = os.Stat(jar); err != nil {
-		return fmt.Errorf("服务端核心文件不存在: %w", err)
+	if d.LaunchScript == "" {
+		jar := filepath.Join(dir, "server.jar")
+		if _, err = os.Stat(jar); err != nil {
+			return fmt.Errorf("服务端核心文件不存在: %w", err)
+		}
+	} else if !safeLaunchScript(d.LaunchScript) {
+		return errors.New("托管启动脚本路径无效")
+	} else if _, err = os.Stat(filepath.Join(dir, d.LaunchScript)); err != nil {
+		return fmt.Errorf("托管启动脚本不存在: %w", err)
 	}
 	m.mu.Lock()
 	if p := m.process[id]; p != nil && p.state == "running" {
@@ -453,10 +513,23 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 			return errors.New("未找到 Java 运行时，请重新安装并选择受支持的发行版")
 		}
 	}
-	args := []string{"-Xms" + fmt.Sprint(d.MinMemory) + "M", "-Xmx" + fmt.Sprint(d.MaxMemory) + "M"}
-	args = append(args, d.JVMArgs...)
-	args = append(args, "-jar", "server.jar", "nogui")
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), java, args...)
+	var command string
+	var args []string
+	if d.LaunchScript != "" {
+		if strings.EqualFold(filepath.Ext(d.LaunchScript), ".bat") {
+			command = "cmd.exe"
+			args = []string{"/d", "/c", d.LaunchScript + " nogui"}
+		} else {
+			command = "sh"
+			args = []string{d.LaunchScript, "nogui"}
+		}
+	} else {
+		command = java
+		args = []string{"-Xms" + fmt.Sprint(d.MinMemory) + "M", "-Xmx" + fmt.Sprint(d.MaxMemory) + "M"}
+		args = append(args, d.JVMArgs...)
+		args = append(args, "-jar", "server.jar", "nogui")
+	}
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), command, args...)
 	cmd.Dir = dir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -493,6 +566,37 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		}
 	}()
 	return nil
+}
+
+func findLaunchScript(dir string) string {
+	if runtime.GOOS == "windows" {
+		for _, name := range []string{"run.bat", "run.sh"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				return name
+			}
+		}
+		return ""
+	}
+	for _, name := range []string{"run.sh", "run.bat"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+func safeLaunchScript(name string) bool {
+	return name == "run.bat" || name == "run.sh"
+}
+
+func writeLaunchArguments(dir string, req InstallRequest) error {
+	lines := []string{
+		"# Managed by EasybotCE",
+		"-Xms" + fmt.Sprint(req.MinMemory) + "M",
+		"-Xmx" + fmt.Sprint(req.MaxMemory) + "M",
+	}
+	lines = append(lines, req.JVMArgs...)
+	return os.WriteFile(filepath.Join(dir, "user_jvm_args.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0600)
 }
 
 func (m *Manager) readOutput(id string, r io.Reader) {
@@ -836,6 +940,7 @@ type detail struct {
 	JVMArgs          []string `json:"jvmArgs"`
 	JavaPath         string   `json:"javaPath"`
 	JavaVendor       string   `json:"javaVendor"`
+	LaunchScript     string   `json:"launchScript,omitempty"`
 	BridgeToken      string   `json:"token,omitempty"`
 	BridgeState      string   `json:"bridgeState"`
 	BackupRetention  int      `json:"backupRetention"`
@@ -1196,7 +1301,7 @@ func download(ctx context.Context, raw string, dst io.Writer, progress func(int6
 	}
 }
 func trustedHost(host string) bool {
-	for _, allowed := range []string{"api.papermc.io", "fill.papermc.io", "fill-data.papermc.io", "meta.fabricmc.net", "meta.quiltmc.org", "api.purpurmc.org", "api.adoptium.net", "maven.minecraftforge.net", "maven.neoforged.net", "ci.md-5.net", "files.minecraftforge.net", "files.inectar.cn", "github.com", "objects.githubusercontent.com", "aka.ms"} {
+	for _, allowed := range []string{"api.papermc.io", "fill.papermc.io", "fill-data.papermc.io", "meta.fabricmc.net", "meta.quiltmc.org", "maven.quiltmc.org", "api.purpurmc.org", "api.adoptium.net", "maven.minecraftforge.net", "maven.neoforged.net", "ci.md-5.net", "files.minecraftforge.net", "files.inectar.cn", "github.com", "objects.githubusercontent.com", "aka.ms"} {
 		if host == allowed || strings.HasSuffix(host, "."+allowed) {
 			return true
 		}
