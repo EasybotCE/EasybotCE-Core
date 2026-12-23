@@ -132,7 +132,7 @@ func mysqlDSN(raw string) (string, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 21
+const SchemaVersion = 22
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -582,6 +582,21 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 		if err := s.markMigration(ctx, 21); err != nil {
+			return err
+		}
+	}
+	if version < 22 {
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS managed_server_jobs (
+			id VARCHAR(64) PRIMARY KEY, server_id VARCHAR(36) NOT NULL, state VARCHAR(32) NOT NULL,
+			stage VARCHAR(64) NOT NULL, progress INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL,
+			error TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL)`); err != nil {
+			return err
+		}
+		if err := s.ensureIndex(ctx, "managed_server_jobs", "idx_managed_server_jobs_updated", "updated_at"); err != nil {
+			return err
+		}
+		if err := s.markMigration(ctx, 22); err != nil {
 			return err
 		}
 	}
