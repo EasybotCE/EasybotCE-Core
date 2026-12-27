@@ -1,4 +1,5 @@
 import { BindingForm } from './Policy'
+import { serverHref } from './serverRoutes'
 import { Studio, DecisionView, type Decision } from './Studio'
 import { useCallback, useState } from 'react'
 import { Button, Input, Modal, Select, Switch, Tag } from 'antd'
@@ -116,7 +117,7 @@ export function Bindings({ base }: Props) {
     path = base + 'bindings',
     list = useData<Binding[]>(path)
   const scrollToBinding = useCallback((el: HTMLDivElement | null) => el?.scrollIntoView?.({ block: 'center' }), [])
-  const focus = new URLSearchParams(location.hash.split('?')[1]).get('focus')
+  const focus = new URLSearchParams(location.search).get('focus')
 
   const [uuid, set] = useState(''),
     [code, show] = useState(''),
@@ -267,7 +268,7 @@ export function Links({ base }: Props) {
                 </div>
                 <div className="row">
                   {v.peerType !== 'private' && (
-                    <a href={'#/groups/' + [v.adapterId, v.peerType, v.peerId].map(id).join('/')}>
+                    <a href={'/#/groups/' + [v.adapterId, v.peerType, v.peerId].map(id).join('/')}>
                       {t('群聊详情', 'Chat details')}
                     </a>
                   )}
@@ -513,7 +514,7 @@ function Records({ base, identity = false, serverName }: Props & { identity?: bo
               },
               () => {
                 set(undefined)
-                if (target) location.hash = '/servers/' + id(target) + '/commands'
+                if (target) location.assign(serverHref(target, 'commands'))
                 choose('')
                 rows.reload()
               },

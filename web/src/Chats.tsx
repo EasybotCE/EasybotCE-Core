@@ -16,6 +16,7 @@ import {
   type Servers,
 } from './common'
 import type { Chat, Relay } from './Sync'
+import { serverHref } from './serverRoutes'
 type Rule = { op: string; servers?: string[]; children?: Rule[]; n?: number }
 type Policy = { rule: Rule; graceHours: number; exempt: string[]; version: string }
 type Member = { id: string; name: string; joined: number; bot: boolean; role: string }
@@ -261,12 +262,12 @@ function Related({ server, chat, relay }: { server: Server; chat: Chat; relay?: 
           const v = list.find((x) => chatKey(x) === chatKey(chat))
           return (
             <div className="row">
-              <a href={'#/' + path + 'bindings'}>
+              <a href={serverHref(server.id, 'bindings')}>
                 {JSON.parse(server.detail || '{}')?.requireBinding
                   ? t('进服需绑定', 'Binding required')
                   : t('自由进入', 'Open')}
               </a>
-              <a href={'#/' + path + 'links'}>
+              <a href={serverHref(server.id, 'links')}>
                 {!v?.enabled
                   ? t('关联停用', 'Inactive')
                   : v.commandsEnabled

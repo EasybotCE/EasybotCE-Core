@@ -13,6 +13,7 @@ import {
   date,
   type Servers,
 } from './common'
+import { serverHref } from './serverRoutes'
 export type Chat = {
   adapterId: string
   peerId: string
@@ -398,7 +399,7 @@ export default function Sync({ servers }: { servers: Servers }) {
               <Alert
                 type="warning"
                 title={
-                  <a href={'#/servers/' + id(draft.serverId) + '/links'}>
+                  <a href={serverHref(draft.serverId, 'links')}>
                     {t(
                       '会话关联已停用，前往服务器启用',
                       'Conversation disabled. Enable it in server settings.',
@@ -414,7 +415,7 @@ export default function Sync({ servers }: { servers: Servers }) {
               </label>
             )}
             {active && !active.enabled && (
-              <a href={'#/servers/' + id(draft.serverId) + '/links'}>
+              <a href={serverHref(draft.serverId, 'links')}>
                 {t('前往服务器启用该关联', 'Enable the link on this server')}
               </a>
             )}

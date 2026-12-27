@@ -42,6 +42,7 @@ import { useTranslation } from 'react-i18next'
 import icon from '../../assets/icon.svg'
 import { preference, api, go, id, Load, PagePath, PageBoundary, useData, useText, type Server } from './common'
 import Dashboard from './Dashboard'
+import { legacyServerPath, serverPageLabels } from './serverRoutes'
 import './style.css'
 const Sync = lazy(() => import('./Sync'))
 const Directory = lazy(() => import('./Directory'))
@@ -202,6 +203,13 @@ function Login({ enter }: { enter: () => void }) {
   )
 }
 
+function route() {
+  if (location.pathname === '/servers' || location.pathname.startsWith('/servers/')) {
+    return location.pathname.slice(1).replace(/\/$/, '')
+  }
+  return location.hash.slice(2) || 'dashboard'
+}
+
 function Shell({ logout }: { logout: () => void }) {
   const t = useText(),
     { message } = App.useApp()
@@ -210,10 +218,11 @@ function Shell({ logout }: { logout: () => void }) {
   const [fold, collapse] = useState(false),
     [drawer, show] = useState(false)
   const reloadServers = servers.reload
-  const route = () => location.hash.slice(2) || 'dashboard'
   const [path, set] = useState(route)
   useEffect(() => {
     const change = () => {
+      const legacy = legacyServerPath(location.hash)
+      if (legacy) return location.replace(legacy)
       if (['groups', 'sync'].includes(route().split(/[/?]/)[0])) reloadServers()
       set(route())
       show(false)
@@ -229,7 +238,9 @@ function Shell({ logout }: { logout: () => void }) {
     params.delete('page')
     location.replace('#/players?' + params)
   }, [path])
-  const [page, sid] = path.split('?')[0].split('/')
+  const [page, sid, section = 'overview'] = path.split('?')[0].split('/')
+  const serverDetail = page === 'servers' && !!sid
+  const drawerNavigation = mobile || serverDetail
   const selected = page === 'servers' && sid ? page + '/' + sid : page
   const labels: Record<string, string> = {
     dashboard: t('仪表盘', 'Dashboard'),
@@ -290,7 +301,7 @@ function Shell({ logout }: { logout: () => void }) {
   )?.key
   const nav = (
     <div className="nav">
-      <Brand compact={!mobile && fold} />
+      <Brand compact={!drawerNavigation && fold} />
       <Menu
         key={page}
         items={items}
@@ -305,7 +316,7 @@ function Shell({ logout }: { logout: () => void }) {
                 .map((i) => String(i?.key))
         }
         onClick={(e) => {
-          go(e.key)
+          go(e.key.startsWith('servers/') ? e.key + '/overview' : e.key)
           show(false)
         }}
       />
@@ -323,17 +334,22 @@ function Shell({ logout }: { logout: () => void }) {
         }}
         icon={<LogoutOutlined />}
       >
-        {(mobile || !fold) && t('退出登录', 'Sign out')}
+        {(drawerNavigation || !fold) && t('退出登录', 'Sign out')}
       </Button>
     </div>
   )
-  const title = (current && current.name) || labels[page] || labels.dashboard
+  let title = (current && current.name) || labels[page] || labels.dashboard
+  if (current && section !== 'overview') {
+    const titles: Record<string, string> = serverPageLabels(t)
+    title = Object.hasOwn(titles, section) ? titles[section] : t('页面不存在', 'Page not found')
+  }
+  const documentTitle = current && section !== 'overview' ? title + ' · ' + current.name : title
   useEffect(() => {
-    document.title = title + ' · EasybotCE'
-  }, [title])
+    document.title = documentTitle + ' · EasybotCE'
+  }, [documentTitle])
   return (
     <Layout className="shell">
-      {mobile ? (
+      {drawerNavigation ? (
         <Drawer
           placement="left"
           styles={{ body: { padding: 0 } }}
@@ -354,13 +370,13 @@ function Shell({ logout }: { logout: () => void }) {
           <Button
             type="text"
             aria-label={t('切换导航', 'Toggle navigation')}
-            icon={mobile || fold ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            onClick={() => (mobile ? show(true) : collapse(!fold))}
+            icon={drawerNavigation || fold ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={() => (drawerNavigation ? show(true) : collapse(!fold))}
           />
-          <b>{title}</b>
+          {serverDetail ? <h1>{title}</h1> : <b>{title}</b>}
         </Layout.Header>
         <Layout.Content>
-          <div className="workspace" key={page === 'servers' ? selected : path.split('?')[0]}>
+          <div className="workspace" key={path.split('?')[0]}>
             <PageBoundary>
               {!(current || (page === 'groups' && sid)) && (
                 <PagePath
@@ -379,7 +395,7 @@ function Shell({ logout }: { logout: () => void }) {
                 ) : page === 'players' || page === 'people' ? (
                   <Directory kind={page} servers={servers} />
                 ) : page === 'servers' ? (
-                  <Servers servers={servers} sid={sid} />
+                  <Servers servers={servers} sid={sid} section={section} />
                 ) : page === 'logs' ? (
                   <Logs servers={servers} />
                 ) : page === 'accounts' || page === 'groups' ? (
@@ -455,4 +471,6 @@ function Root() {
     </ConfigProvider>
   )
 }
-createRoot(document.getElementById('root')!).render(<Root />)
+const legacy = legacyServerPath(location.hash)
+if (legacy) location.replace(legacy)
+else createRoot(document.getElementById('root')!).render(<Root />)

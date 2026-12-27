@@ -1,6 +1,10 @@
 import { useState, useRef, useEffect } from 'react'
-import { Alert, Button, Checkbox, Dropdown, Input, Modal, Select, Space, Tabs, Tag, Progress, InputNumber, Switch, Table } from 'antd'
-import { PlusOutlined, SendOutlined, CodeOutlined, DesktopOutlined, MoreOutlined, PlayCircleOutlined, PauseCircleOutlined, ReloadOutlined, CloudDownloadOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Input, Modal, Select, Space, Tag, Progress, InputNumber, Switch, Table } from 'antd'
+import {
+  PlusOutlined, SendOutlined, CodeOutlined, PlayCircleOutlined, PauseCircleOutlined, ReloadOutlined,
+  CloudDownloadOutlined, TeamOutlined, LinkOutlined, SafetyOutlined, AppstoreOutlined, PictureOutlined,
+  MessageOutlined, KeyOutlined, SettingOutlined, ArrowRightOutlined,
+} from '@ant-design/icons'
 import {
   api,
   Blank,
@@ -23,6 +27,7 @@ import Directory from './Directory'
 import { Access } from './Policy'
 import { Bindings, Commands, Links } from './ServerTools'
 import { ScopedAssets } from './Assets'
+import { serverHref, serverPageLabels, type ServerPage } from './serverRoutes'
 
 type Player = string | Record<string, unknown> | null
 type Core = { id: string; name: string; kind: string; source: string }
@@ -56,7 +61,7 @@ function HostedSetup({ done }: { done: (serverId: string) => void }) {
       <h3>{t('基本信息', 'Basic information')}</h3>
       <div className="fields">
         <label>{t('服务器名称', 'Server name')}<Input value={name} onChange={e => setName(e.target.value)} /></label>
-        <label>{t('服务器目录', 'Server directory')}<Input addonBefore="appdata/servers/" aria-label={t('托管服务器子目录', 'Managed server subdirectory')} value={directory} onChange={e => setDirectory(e.target.value)} placeholder="my-server" /></label>
+        <label>{t('服务器目录', 'Server directory')}<div className="managed-directory"><span>appdata/servers/</span><Input aria-label={t('托管服务器子目录', 'Managed server subdirectory')} value={directory} onChange={e => setDirectory(e.target.value)} placeholder="my-server" /></div></label>
       </div>
     </div>
     <div className="form-section">
@@ -88,9 +93,12 @@ function HostedSetup({ done }: { done: (serverId: string) => void }) {
   </div>
 }
 
-function ManagedOverview({ record, servers }: { record: Server; servers: Servers }) {
+function ManagedOverview({ record, servers, state }: {
+  record: Server
+  servers: Servers
+  state: ReturnType<typeof useData<ManagedInstance[]>>
+}) {
   const t = useText(), base = `managed-servers/${id(record.id)}/`
-  const state = useData<ManagedInstance[]>('managed-servers', 2000)
   const instance = state.data?.find(x => x.serverId === record.id)
   const { run } = useAction()
   const [command, setCommand] = useState('')
@@ -118,14 +126,76 @@ function ManagedOverview({ record, servers }: { record: Server; servers: Servers
       <Panel title={t('停服备份', 'Stopped-server backups')}><Space style={{ marginBottom: 12 }}><span>{t('保留数量', 'Retention')}</span><InputNumber min={1} max={100} value={retention} onChange={v => setRetention(Number(v || 10))} /><Button size="small" onClick={() => void run(() => api(base + 'backup-settings', 'PUT', { retention }))}>{t('保存策略', 'Save policy')}</Button><Button size="small" onClick={() => void run(async () => { await api(base + 'backups', 'POST', {}); backups.reload() })}>{t('立即备份', 'Back up now')}</Button></Space><Load query={backups}>{items => items.length ? <Table size="small" pagination={false} dataSource={items.map(file => ({ ...file, key: file.name }))} columns={[{ title: t('文件', 'File'), dataIndex: 'name' }, { title: t('大小', 'Size'), render: (_: unknown, row: ManagedBackup) => `${Math.round(row.size / 1024 / 1024 * 10) / 10} MiB` }, { title: t('操作', 'Actions'), render: (_: unknown, row: ManagedBackup) => <Space><a href={'/api/v1/' + base + 'backups/' + encodeURIComponent(row.name)}>{t('下载', 'Download')}</a><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/restore', 'POST', {}); state.reload(); backups.reload() })}>{t('恢复', 'Restore')}</Button><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/lock', 'PUT', { locked: !row.locked }); backups.reload() })}>{row.locked ? t('解锁', 'Unlock') : t('锁定', 'Lock')}</Button><Confirm label={t('删除备份', 'Delete backup')} question={row.locked ? t('该备份已锁定，不能删除。', 'This backup is locked and cannot be deleted.') : t('删除后无法恢复该备份文件。', 'This permanently deletes the backup file.')} disabled={row.locked} action={async () => { await api(base + 'backups/' + encodeURIComponent(row.name), 'DELETE'); backups.reload() }} /></Space> }]} /> : <Blank text={t('暂无备份', 'No backups')} />}</Load></Panel>
     </div>
     <aside className="managed-sidebar">
-      <Panel title={t('实例信息', 'Instance information')}><div className="managed-facts"><div><small>{t('核心', 'Core')}</small><b>{instance?.core || '—'}</b></div><div><small>{t('Minecraft 版本', 'Minecraft version')}</small><b>{instance?.minecraftVersion || '—'}</b></div><div><small>{t('服务器目录', 'Server directory')}</small><b>{instance?.directory || '—'}</b></div><div><small>{t('控制台来源', 'Console source')}</small><b>{t('本机进程 stdout/stdin', 'Local process stdout/stdin')}</b></div><div><small>{t('Bridge', 'Bridge')}</small><b>{instance?.bridgeState === 'installed' ? t('已部署', 'Deployed') : t('普通托管', 'Standard hosting')}</b></div></div></Panel>
       <Panel title={t('进程操作', 'Process actions')}><div className="managed-actions">{operationButtons}</div><p className="muted">{t('Core 重启后托管服务器保持停止，需要从此处逐服启动。', 'Hosted servers stay stopped after Core restarts and must be started here.')}</p></Panel>
-      <Panel title={t('功能组', 'Feature groups')}><div className="managed-links">{[['settings', t('服务器设置', 'Server settings')], ['players', t('玩家档案', 'Players')], ['plugins', t('插件管理', 'Plugins')], ['templates', t('图片模板', 'Image templates')]].map(([key, label]) => <Button key={key} type="text" onClick={() => go('servers/' + id(record.id) + '/' + key)}>{label}<span>→</span></Button>)}</div></Panel>
       <Panel title={t('危险操作', 'Danger zone')}><Space wrap><Confirm label={t('保留文件并删除记录', 'Delete record and keep files')} question={t('服务器进程会先停止，服务器文件会保留。', 'The process will stop first and server files will be kept.')} action={async () => { await api('managed-servers/' + id(record.id), 'DELETE', { confirm: true, deleteFiles: false }); servers.reload(); go('servers') }} /><Confirm label={t('永久删除服务器', 'Delete server files permanently')} question={t('服务器进程会先停止，目录和配置将永久删除。', 'The process will stop first and its directory will be permanently removed.')} action={async () => { await api('managed-servers/' + id(record.id), 'DELETE', { confirm: true, deleteFiles: true }); servers.reload(); go('servers') }} /></Space></Panel>
     </aside>
     <Load query={state}>{items => items.length ? null : <Blank text={t('本机托管状态尚未加载', 'Managed process state is unavailable')} />}</Load>
   </div>
 }
+
+function OverviewDetails({ record, managed, instance, online, bridge, gameVersion, onlinePlayers }: { record: Server; managed: boolean; instance?: ManagedInstance; online: boolean; bridge?: Server['bridge']; gameVersion?: string; onlinePlayers?: number }) {
+  const t = useText()
+  const values: [string, string | number | undefined][] = managed ? [
+    [t('运行状态', 'Process status'), instance?.state || t('状态加载中', 'Loading status')],
+    [t('服务端核心', 'Server core'), instance?.core || t('未上报', 'Not reported')],
+    [t('Minecraft 版本', 'Minecraft version'), instance?.minecraftVersion || t('未上报', 'Not reported')],
+    [t('进程 ID', 'Process ID'), instance?.pid ? `PID ${instance.pid}` : t('未运行', 'Stopped')],
+    [t('安装目录', 'Install directory'), instance?.directory || config(record).directory || t('未上报', 'Not reported')],
+    [t('控制台连接', 'Console connection'), t('本机进程标准输入/输出', 'Local process stdin/stdout')],
+    [t('游戏内能力', 'In-game capabilities'), instance?.bridgeState === 'installed' ? t('Bridge 已部署', 'Bridge deployed') : t('普通托管模式', 'Standard hosting mode')],
+    [t('服务器 ID', 'Server ID'), record.id],
+  ] : [
+    [t('运行状态', 'Runtime status'), online ? t('在线', 'Online') : t('离线', 'Offline')],
+    [t('服务器地址', 'Server address'), config(record).address || t('未配置', 'Not configured')],
+    [t('Bridge 状态', 'Bridge status'), bridge?.state || t('未连接', 'Disconnected')],
+    [t('游戏版本', 'Game version'), gameVersion || t('未上报', 'Not reported')],
+    [t('插件版本', 'Plugin version'), bridge?.pluginVersion || t('未上报', 'Not reported')],
+    [t('在线玩家', 'Players online'), onlinePlayers ?? t('未上报', 'Not reported')],
+    [t('最近心跳', 'Last heartbeat'), date(bridge?.lastSeenAt)],
+    [t('服务器 ID', 'Server ID'), record.id],
+  ]
+  return (
+    <Panel title={t('基本信息', 'Basic information')}>
+      <div className="server-basic-info">{values.map(([label, value]) => <div className="server-basic-row" key={label}><span>{label}</span><b>{value ?? t('未上报', 'Not reported')}</b></div>)}</div>
+    </Panel>
+  )
+}
+
+function FeatureGroups({ serverId }: { serverId: string }) {
+  const t = useText()
+  const labels = serverPageLabels(t)
+  const icons = {
+    players: <TeamOutlined />, bindings: <LinkOutlined />, lists: <SafetyOutlined />,
+    plugins: <AppstoreOutlined />, templates: <PictureOutlined />, commands: <CodeOutlined />,
+    links: <MessageOutlined />, token: <KeyOutlined />, settings: <SettingOutlined />,
+  }
+  const groups: [string, (keyof typeof icons)[]][] = [
+    [t('玩家与访问', 'Players and access'), ['players', 'bindings', 'lists']],
+    [t('服务器功能', 'Server features'), ['plugins', 'templates', 'commands']],
+    [t('连接与配置', 'Connections and settings'), ['links', 'token', 'settings']],
+  ]
+  return (
+    <Panel title={t('功能组', 'Feature groups')}>
+      <div className="server-feature-groups">
+        {groups.map(([name, pages]) => (
+          <section className="server-feature-group" key={name}>
+            <h3>{name}</h3>
+            <div className="server-feature-grid">
+              {pages.map((page) => (
+                <a className="server-feature-tile" key={page} href={serverHref(serverId, page)}>
+                  <span className="server-feature-icon" aria-hidden>{icons[page]}</span>
+                  <b>{labels[page]}</b>
+                  <span className="server-feature-open" aria-hidden>{t('前往', 'Open')} <ArrowRightOutlined /></span>
+                </a>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    </Panel>
+  )
+}
+
 function PlayerRow({ player }: { player: Player }) {
   const t = useText()
   const field = (...keys: string[]) => {
@@ -162,7 +232,7 @@ type Snapshot = {
     error?: string
   }
 }
-function config(record?: Server): { address?: string; requireBinding?: boolean; kickMessage?: string; mode?: string; backupRetention?: number } {
+function config(record?: Server): { address?: string; directory?: string; requireBinding?: boolean; kickMessage?: string; mode?: string; backupRetention?: number } {
   return JSON.parse(record?.detail || '{}') || {}
 }
 function Settings({ record, reload }: { record?: Server; reload: () => void }) {
@@ -206,7 +276,7 @@ function Settings({ record, reload }: { record?: Server; reload: () => void }) {
                 },
               )
               reload()
-              if (!record) go('servers/' + id(result.id))
+              if (!record) location.assign(serverHref(result.id))
             })
           }
         >
@@ -369,134 +439,143 @@ function Token({ base, snapshot }: { base: string; snapshot: Snapshot }) {
     </Panel>
   )
 }
-function Workspace({ record, servers }: { record: Server; servers: Servers }) {
-  const t = useText(),
-    section = location.hash.split('?')[0].split('/')[3] || 'overview',
-    select = (v: string) => go('servers/' + id(record.id) + '/' + v)
-  const base = 'servers/' + id(record.id) + '/',
-    snapshot = useData<Snapshot>(base + 'bridge', 12000)
-  const names = [
-    ['overview', t('概览', 'Overview')],
-    ['players', t('玩家', 'Players')],
-    ['bindings', t('绑定', 'Bindings')],
-    ['lists', t('黑白名单', 'Access lists')],
-    ['plugins', t('插件', 'Plugins')],
-    ['templates', t('图片模板', 'Templates')],
-    ['commands', t('命令', 'Commands')],
-    ['links', t('会话关联', 'Conversations')],
-    ['token', t('接入凭据', 'Credentials')],
-    ['settings', t('设置', 'Settings')],
-  ]
-  const missing = t('未上报', 'Not reported')
-  const s = snapshot.data,
-    b = record.bridge || s?.connection
-  const online = b?.state === 'online' && record.enabled
-  const managed = config(record).mode === 'managed'
-  const current = online && s?.connection.state === 'online' && s.connection.connectionId === b?.connectionId
-  const players = (
+type ServerProps = { record: Server; servers: Servers }
+
+function useBridgeSnapshot(record: Server) {
+  const snapshot = useData<Snapshot>('servers/' + id(record.id) + '/bridge', 12000)
+  const bridge = record.bridge || snapshot.data?.connection
+  const online = bridge?.state === 'online' && record.enabled
+  const connection = snapshot.data?.connection
+  const current = online && connection?.state === 'online' && connection.connectionId === bridge.connectionId
+  return { snapshot, bridge, online, current }
+}
+
+function OnlinePlayers({ snapshot, current }: ReturnType<typeof useBridgeSnapshot>) {
+  const t = useText()
+  return (
     <Panel title={t('在线玩家', 'Online players')}>
       <Load query={snapshot}>
         {({ players: p }) =>
           current && p.items?.length ? (
             p.items.map((v, i) => <PlayerRow player={v} key={i} />)
           ) : (
-            <Blank
-              text={
-                p.error ||
-                (!current || !p.summary.listKnown ? missing : t('暂无在线玩家', 'No players online'))
-              }
-            />
+            <Blank text={p.error || (!current || !p.summary.listKnown
+              ? t('未上报', 'Not reported') : t('暂无在线玩家', 'No players online'))} />
           )
         }
       </Load>
     </Panel>
   )
-  const modeLabel = managed ? t('本机托管', 'Local hosting') : t('远程 Bridge', 'Remote Bridge')
-  const detailMenu = {
-    items: names.filter(([key]) => key !== section && key !== 'overview').slice(0, 4).map(([key, label]) => ({ key, label })),
-    onClick: ({ key }: { key: string }) => select(key),
+}
+
+function Overview({ record, servers }: ServerProps) {
+  const t = useText()
+  const status = useBridgeSnapshot(record)
+  const { snapshot, bridge, online, current } = status
+  const managed = config(record).mode === 'managed'
+  const hosted = useData<ManagedInstance[]>(managed ? 'managed-servers' : '', 2000)
+  const instance = hosted.data?.find((item) => item.serverId === record.id)
+  const refresh = () => {
+    snapshot.reload()
+    if (managed) hosted.reload()
+    servers.reload()
   }
   return (
     <>
-      <PagePath
-        items={[
-          { title: t('服务器管理', 'Manage servers'), href: '#/servers' },
-          { title: record.name, href: section === 'overview' ? undefined : '#/servers/' + id(record.id) },
-          { title: names.find(([key]) => key === section)?.[1] || section },
-        ]}
-      />
-      <Panel
-        className="detail-heading"
-        title={<div className="server-detail-title"><span>{record.name}</span><Tag color={managed ? 'blue' : 'purple'}>{modeLabel}</Tag><small>{config(record).address || record.id}</small></div>}
-        extra={
-          <div className="server-detail-actions">
-            <Status online={online} />
-            <Button onClick={() => select('overview')} icon={<DesktopOutlined />}>{t('控制台', 'Console')}</Button>
-            <Button onClick={() => { snapshot.reload(); servers.reload() }}>{t('刷新', 'Refresh')}</Button>
-            <Dropdown menu={detailMenu}>
-              <Button icon={<MoreOutlined />}>{t('更多', 'More')}</Button>
-            </Dropdown>
-          </div>
-        }
-      >
-        <div className="facts">
-          {[
-            [t('地址', 'Address'), config(record).address],
-            ['Bridge', b?.state],
-            [t('游戏版本', 'Game version'), current ? s?.profile.data?.server_version : null],
-            [
-              t('插件版本', 'Plugin version'),
-              b?.pluginVersion || (current ? s?.profile.data?.plugin_version : null),
-            ],
-            [
-              t('在线人数', 'Online'),
-              current ? (s?.players.summary.online ?? (b?.playersKnown ? b.onlinePlayers : null)) : null,
-            ],
-            [t('最后心跳', 'Last seen'), date(b?.lastSeenAt)],
-          ].map(([k, v]) => (
-            <div key={k}>
-              <small>{k}</small>
-              <b>{v ?? missing}</b>
-            </div>
-          ))}
-        </div>
-        <Tabs activeKey={section} onChange={select} items={names.map(([key, label]) => ({ key, label }))} />
-      </Panel>
-      <div hidden={section !== 'overview'}>
-        <div className="workspace-grid">
-          {managed ? <ManagedOverview record={record} servers={servers} /> : <><Console base={base} online={online} />{players}</>}
+      <div className="between">
+        <PagePath items={[
+          { title: t('服务器管理', 'Manage servers'), href: '/servers' },
+          { title: record.name },
+          { title: t('概览', 'Overview') },
+        ]} />
+        <div className="row">
+          <Tag color={managed ? 'blue' : 'purple'}>{managed ? t('本机托管', 'Local hosting') : t('远程 Bridge', 'Remote Bridge')}</Tag>
+          {managed ? (
+            <Tag color={instance?.state === 'running' ? 'success' : 'default'}>
+              {instance?.state || t('状态加载中', 'Loading status')}
+            </Tag>
+          ) : <Status online={online} />}
+          <Button icon={<ReloadOutlined />} onClick={refresh}>{t('刷新', 'Refresh')}</Button>
         </div>
       </div>
-      {section === 'players' && (
-        <>
-          {players}
-          <Directory kind="players" servers={servers} server={record} />
-        </>
+      {managed ? (
+        <ManagedOverview record={record} servers={servers} state={hosted} />
+      ) : (
+        <div className="workspace-grid">
+          <Console base={'servers/' + id(record.id) + '/'} online={online} />
+          <OnlinePlayers {...status} />
+        </div>
       )}
-      {section === 'lists' && <Access base={base} />}
-      {section === 'token' && <Load query={snapshot}>{(snap) => <Token base={base} snapshot={snap} />}</Load>}
-      {section === 'settings' && (
-        <Panel title={t('服务器设置', 'Server settings')}>
-          <Settings record={record} reload={servers.reload} />
-        </Panel>
-      )}
-      {section === 'bindings' && <Bindings base={base} />}
-      {section === 'links' && <Links base={base} />}
-      {section === 'commands' && <Commands base={base} serverName={record.name} />}
-      {(section === 'plugins' || section === 'templates') && (
-        <ScopedAssets key={section} server={record} plugins={section === 'plugins'} />
-      )}
+      <div className="server-overview-details">
+        <OverviewDetails
+          record={record}
+          managed={managed}
+          instance={instance}
+          online={online}
+          bridge={bridge}
+          gameVersion={current ? snapshot.data?.profile.data?.server_version : undefined}
+          onlinePlayers={current ? snapshot.data?.players.summary.online ?? (bridge?.playersKnown ? bridge.onlinePlayers : undefined) : undefined}
+        />
+        <FeatureGroups serverId={record.id} />
+      </div>
     </>
   )
 }
-export default function ServersPage({ sid, servers }: { sid?: string; servers: Servers }) {
+
+function PlayersPage({ record, servers }: ServerProps) {
+  const status = useBridgeSnapshot(record)
+  return (
+    <>
+      <OnlinePlayers {...status} />
+      <Directory kind="players" servers={servers} server={record} />
+    </>
+  )
+}
+
+function CredentialsPage({ base }: { base: string }) {
+  const snapshot = useData<Snapshot>(base + 'bridge')
+  return <Load query={snapshot}>{(data) => <Token base={base} snapshot={data} />}</Load>
+}
+
+function FeaturePage({ record, servers, section }: ServerProps & { section: string }) {
+  const t = useText()
+  const base = 'servers/' + id(record.id) + '/'
+  const labels = serverPageLabels(t)
+  const pages: Record<Exclude<ServerPage, 'overview'>, React.ReactNode> = {
+    players: <PlayersPage record={record} servers={servers} />,
+    lists: <Access base={base} />,
+    token: <CredentialsPage base={base} />,
+    settings: <Panel title={t('服务器设置', 'Server settings')}><Settings record={record} reload={servers.reload} /></Panel>,
+    bindings: <Bindings base={base} />,
+    links: <Links base={base} />,
+    commands: <Commands base={base} serverName={record.name} />,
+    plugins: <ScopedAssets server={record} plugins />,
+    templates: <ScopedAssets server={record} plugins={false} />,
+  }
+  const page = Object.hasOwn(pages, section) ? section as keyof typeof pages : undefined
+  const missing = t('页面不存在', 'Page not found')
+  return (
+    <>
+      <PagePath items={[
+        { title: t('服务器管理', 'Manage servers'), href: '/servers' },
+        { title: record.name, href: serverHref(record.id) },
+        { title: page ? labels[page] : missing },
+      ]} />
+      {page ? pages[page] : <Blank text={missing} />}
+    </>
+  )
+}
+
+export default function ServersPage({ sid, servers, section = 'overview' }: { sid?: string; servers: Servers; section?: string }) {
   const t = useText(),
     [open, show] = useState(false), [mode, setMode] = useState<'remote'|'managed'>('remote')
   return (
     <Load query={servers}>
       {(list) => {
         const server = list.find((v) => id(v.id) === sid)
-        if (server) return <Workspace key={server.id} record={server} servers={servers} />
+        if (server) return section === 'overview'
+          ? <Overview record={server} servers={servers} />
+          : <FeaturePage record={server} servers={servers} section={section} />
         return (
           <Panel
             title={t('服务器管理', 'Manage servers')}
@@ -516,7 +595,7 @@ export default function ServersPage({ sid, servers }: { sid?: string; servers: S
             {list.length ? (
               list.map((v) => (
                 <div className="line" key={v.id}>
-                  <a href={'#/servers/' + id(v.id)}>{v.name}</a>
+                  <a href={serverHref(v.id)}>{v.name}</a>
                   <Status online={v.bridge?.state === 'online'} />
                 </div>
               ))
@@ -539,7 +618,7 @@ export default function ServersPage({ sid, servers }: { sid?: string; servers: S
                 <Button type={mode === 'managed' ? 'primary' : 'default'} onClick={() => setMode('managed')}>{t('安装并托管', 'Install and manage')}</Button>
                 <Button type={mode === 'remote' ? 'primary' : 'default'} onClick={() => setMode('remote')}>{t('远程接入', 'Remote connection')}</Button>
               </div>
-              {mode === 'managed' ? <HostedSetup done={serverId => { show(false); setMode('remote'); servers.reload(); go('servers/' + id(serverId)) }} /> : <Settings reload={() => { show(false); servers.reload() }} />}
+              {mode === 'managed' ? <HostedSetup done={serverId => location.assign(serverHref(serverId))} /> : <Settings reload={() => { show(false); servers.reload() }} />}
             </Modal>
           </Panel>
         )
