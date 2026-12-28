@@ -25,10 +25,25 @@ type Record struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// ManagedJobRecord stores a resumable local hosting task without coupling the
+// storage package to the managedserver package.
+type ManagedJobRecord struct {
+	ID        string
+	ServerID  string
+	State     string
+	Stage     string
+	Progress  int
+	Message   string
+	Error     string
+	Payload   string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 var Kinds = map[string]bool{
 	"command-identities": true,
 	"adapters":           true, "servers": true, "players": true, "social-accounts": true,
 	"groups": true, "whitelist": true, "blacklist": true, "commands": true,
 	"ai-providers": true, "image-templates": true, "plugins": true, "settings": true,
-	"sync-rules": true, "chat-images": true, "placeholders": true, "player-statistics": true, "skins": true,
+	"routes": true, "chat-images": true, "placeholders": true, "player-statistics": true, "skins": true,
 }

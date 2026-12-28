@@ -37,9 +37,17 @@ func TestWorkspaceThreeServers(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	for _, path := range []string{"directory/players", "chats", "sync", "servers/test/access", "chats/a/g/policy"} {
+	for _, path := range []string{"routes/events", "gateway/captures", "gateway/sessions", "routes/topology", "directory/players", "chats", "routes", "servers/test/access", "chats/a/g/policy"} {
 		call("GET", path, nil, 401)
 	}
+	call("GET", "sync", nil, 404)
+	var topo topology
+	if err := json.Unmarshal([]byte(call("GET", "routes/topology", nil, 200)), &topo); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", "routes/validate", topo, 200)
+	call("POST", "routes/apply", topo, 200)
+	call("POST", "routes/apply", topo, 409)
 	save := func(kind string) string {
 		v, e := db.Save(ctx, model.Record{Kind: kind, Name: kind, Detail: "{}", Enabled: true})
 		if e != nil {
@@ -76,10 +84,10 @@ func TestWorkspaceThreeServers(t *testing.T) {
 		call("POST", base+"bindings/confirm", map[string]string{"code": ch.Code, "accountId": "123", "platformType": "OneBot11"}, 201)
 		if i < 2 {
 			payload := map[string]any{"serverId": sid, "adapterId": a, "groupId": "main", "direction": []string{"both", "social2mc"}[i], "enabled": true}
-			call("POST", "sync", payload, 400)
+			call("POST", "routes", payload, 400)
 			payload["link"] = true
-			call("POST", "sync", payload, 200)
-			call("POST", "sync", payload, 400)
+			call("POST", "routes", payload, 200)
+			call("POST", "routes", payload, 400)
 			link, e := db.ServerSocialGroup(ctx, sid, a, "group", "main")
 			if e != nil || link.CommandsEnabled || !link.Enabled {
 				t.Fatal(link, e)
@@ -130,7 +138,7 @@ func TestWorkspaceThreeServers(t *testing.T) {
 		t.Fatal(out)
 	}
 	call("PUT", "servers/"+servers[0]+"/groups/"+a+"/group/main", map[string]bool{"linked": false}, 200)
-	if out := call("GET", "sync", nil, 200); strings.Count(out, "\"state\":\"invalid\"") != 1 {
+	if out := call("GET", "routes", nil, 200); strings.Count(out, "\"state\":\"invalid\"") != 1 {
 		t.Fatal(out)
 	}
 	if out := call("GET", "directory/bindings", nil, 200); strings.Count(out, "\"platformType\":\"qq\"") != 3 {

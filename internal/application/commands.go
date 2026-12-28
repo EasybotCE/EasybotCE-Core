@@ -20,7 +20,10 @@ import (
 )
 
 type CommandAction struct {
+	Command           string `json:"command,omitempty"`
+	Executor          string `json:"executor,omitempty"`
 	Type              string `json:"type"`
+	PAPIPlayer        string `json:"papiPlayer,omitempty"`
 	TemplateID        string `json:"templateId,omitempty"`
 	ItemKey           string `json:"itemKey,omitempty"`
 	TextFallback      string `json:"textFallback,omitempty"`
@@ -63,13 +66,14 @@ type CommandIdentity struct {
 	Rule    *CommandIdentityRule `json:"rule,omitempty"`
 }
 type CommandDecision struct {
-	ServerID  string   `json:"serverId,omitempty"`
-	CommandID string   `json:"commandId,omitempty"`
-	Matched   bool     `json:"matched"`
-	Allowed   bool     `json:"allowed"`
-	Reason    string   `json:"reason"`
-	Args      []string `json:"args"`
-	Reply     string   `json:"reply,omitempty"`
+	papiPlayer string
+	ServerID   string   `json:"serverId,omitempty"`
+	CommandID  string   `json:"commandId,omitempty"`
+	Matched    bool     `json:"matched"`
+	Allowed    bool     `json:"allowed"`
+	Reason     string   `json:"reason"`
+	Args       []string `json:"args"`
+	Reply      string   `json:"reply,omitempty"`
 }
 type CommandAudit = model.CommandAudit
 type CommandRepository interface {
@@ -99,17 +103,20 @@ type ImageTemplateExecutor interface {
 	SendCommandImage(context.Context, types.Event, []byte) error
 }
 type Commands struct {
-	repository CommandRepository
-	sender     CommandSender
-	images     ImageTemplateExecutor
-	events     CommandEventPublisher
-	plugins    PluginCommandSource
-	logger     *slog.Logger
-	mu         sync.Mutex
-	cooldown   map[string]time.Time
-	windows    map[string][]time.Time
-	slots      chan struct{}
-	now        func() time.Time
+	game         GameExecutor
+	notify       func(string, string, string)
+	repository   CommandRepository
+	sender       CommandSender
+	images       ImageTemplateExecutor
+	placeholders PlaceholderResolver
+	events       CommandEventPublisher
+	plugins      PluginCommandSource
+	logger       *slog.Logger
+	mu           sync.Mutex
+	cooldown     map[string]time.Time
+	windows      map[string][]time.Time
+	slots        chan struct{}
+	now          func() time.Time
 }
 
 // CommandEventPublisher forwards server-scoped command events to plugins.
@@ -214,8 +221,19 @@ func ParseCommandDefinition(detail string) (TextCommand, error) {
 func validateTextCommand(c TextCommand) error {
 	bad := func(message string) error { return &ValidationError{Message: message} }
 	if c.Action != nil {
-		if c.Action.Type != "text" && c.Action.Type != "image-template" {
+		if c.Action.Type != "text" && c.Action.Type != "image-template" && c.Action.Type != "papi" && c.Action.Type != "minecraft" {
 			return bad("命令动作类型无效")
+		}
+		if c.Action.Type == "minecraft" && !validGame(c.Action) {
+			return bad("需要单条预设游戏指令和有效执行身份，仅支持独立参数 {arg1} 至 {arg32}")
+		}
+		if c.Action.Type == "papi" {
+			if p := c.Action.PAPIPlayer; p != "" && p != "auto" && p != "bound" && p != "server" {
+				return bad("PAPI 玩家来源无效")
+			}
+			if n := len(papiTokens(c.Reply)); n == 0 || n > 32 {
+				return bad("PAPI 回复需要 1–32 个不同的 %扩展_参数% 占位符")
+			}
 		}
 		if c.Action.Type == "image-template" {
 			if c.Action.TemplateID == "" || c.Action.ItemKey == "" {
@@ -226,7 +244,7 @@ func validateTextCommand(c TextCommand) error {
 			}
 		}
 	}
-	replyRequired := c.Action == nil || c.Action.Type == "text"
+	replyRequired := c.Action == nil || (c.Action.Type != "image-template" && c.Action.Type != "minecraft")
 	if c.Keyword == "" || len(c.Keyword) > 256 || len(c.Prefix) > 32 || len(c.Aliases) > 32 || (replyRequired && len(c.Reply) == 0) || len(c.Reply) > 4000 {
 		return bad("关键词、别名或回复长度无效（回复最多 4000 字节）")
 	}
@@ -442,7 +460,12 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 		d.Reason = "permission_denied"
 		return d, c
 	}
-	if c.RequireBinding {
+	if needsPAPIPlayer(c) || (c.Action != nil && c.Action.Type == "minecraft" && c.Action.Executor == "player") {
+		d.papiPlayer, d.Reason = s.papiPlayer(ctx, e)
+		if d.Reason != "" {
+			return d, c
+		}
+	} else if c.RequireBinding {
 		if bound, reason := s.requireBound(ctx, e.ServerID, e); !bound {
 			d.Reason = reason
 			return d, c
@@ -452,11 +475,19 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 		d.Reason = "invalid_arguments"
 		return d, c
 	}
-	replacements := []string{"{sender}", e.SenderName, "{senderId}", e.SenderID, "{peerId}", e.PeerID, "{args}", strings.Join(d.Args, " ")}
-	for i, arg := range d.Args {
-		replacements = append(replacements, fmt.Sprintf("{arg%d}", i+1), arg)
+	d.Reply = commandReply(c.Reply, e, d.Args, nil)
+	if c.Action != nil && c.Action.Type == "minecraft" {
+		if e.MessageType != "group" || strings.ContainsAny(e.Content, "\r\n\x00") {
+			d.Reason = "game_unsafe"
+			return d, c
+		}
+		var ok bool
+		d.Reply, ok = gameLine(c.Action.Command, d.Args)
+		if !ok {
+			d.Reason = "game_unsafe"
+			return d, c
+		}
 	}
-	d.Reply = strings.NewReplacer(replacements...).Replace(c.Reply)
 	if len(d.Reply) > 4000 {
 		d.Reason = "reply_too_long"
 		d.Reply = ""
@@ -708,6 +739,7 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			case s.slots <- struct{}{}:
 				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				imageFailure := ""
+				papiFailure := ""
 				if c.Action != nil && c.Action.Type == "image-template" {
 					if s.images == nil {
 						err = fmt.Errorf("template renderer unavailable")
@@ -727,13 +759,26 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 							err = fmt.Errorf("%s; fallback: %w", err, fallbackErr)
 						}
 					}
+				} else if c.Action != nil && c.Action.Type == "minecraft" {
+					audit.State, audit.Reason = s.executeGame(sendCtx, e, d)
 				} else if s.sender == nil {
 					err = fmt.Errorf("sender unavailable")
+				} else if c.Action != nil && c.Action.Type == "papi" {
+					var reply string
+					reply, papiFailure = s.resolvePAPI(sendCtx, e, c, d)
+					if papiFailure == "" {
+						err = s.sendReply(sendCtx, e, reply)
+					} else {
+						err = errors.New(papiFailure)
+					}
 				} else {
 					err = s.sendReply(sendCtx, e, d.Reply)
 				}
 				cancel()
 				<-s.slots
+				if c.Action != nil && c.Action.Type == "minecraft" {
+					break
+				}
 				audit.State = "accepted"
 				audit.Reason = "platform_accepted"
 				if c.Action != nil && c.Action.Type == "image-template" {
@@ -746,6 +791,9 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 				if err != nil {
 					audit.State = "failed"
 					audit.Reason = "send_failed_or_unconfirmed"
+					if papiFailure != "" {
+						audit.Reason = papiFailure
+					}
 					if c.Action != nil && c.Action.Type == "image-template" {
 						audit.Reason = "image_delivery_failed"
 					}
@@ -759,6 +807,9 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			}
 		}
 		audit.DurationMS = time.Since(started).Milliseconds()
+		if s.notify != nil && audit.State != "rejected" {
+			s.notify(serverID, audit.ID, audit.State)
+		}
 		if err = s.repository.FinishCommand(ctx, audit); err != nil {
 			s.logger.Error("命令审计写入失败", "server_id", e.ServerID, "execution", audit.ID)
 			return err

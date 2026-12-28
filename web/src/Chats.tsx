@@ -15,7 +15,8 @@ import {
   type Server,
   type Servers,
 } from './common'
-import type { Chat, Relay } from './Sync'
+import type { Chat, Relay } from './Routes'
+import { serverHref } from './serverRoutes'
 type Rule = { op: string; servers?: string[]; children?: Rule[]; n?: number }
 type Policy = { rule: Rule; graceHours: number; exempt: string[]; version: string }
 type Member = { id: string; name: string; joined: number; bot: boolean; role: string }
@@ -261,20 +262,20 @@ function Related({ server, chat, relay }: { server: Server; chat: Chat; relay?: 
           const v = list.find((x) => chatKey(x) === chatKey(chat))
           return (
             <div className="row">
-              <a href={'#/' + path + 'bindings'}>
+              <a href={serverHref(server.id, 'bindings')}>
                 {JSON.parse(server.detail || '{}')?.requireBinding
                   ? t('进服需绑定', 'Binding required')
                   : t('自由进入', 'Open')}
               </a>
-              <a href={'#/' + path + 'links'}>
+              <a href={serverHref(server.id, 'links')}>
                 {!v?.enabled
                   ? t('关联停用', 'Inactive')
                   : v.commandsEnabled
                     ? t('允许命令', 'Commands') + ' ' + (v.allowedCommands.length || t('全部', 'All'))
                     : t('命令关闭', 'Commands off')}
               </a>
-              <a href={'#/sync?chat=' + id(JSON.stringify([chat.adapterId, chat.peerId]))}>
-                {t('互通', 'Relay')} · {relay?.state || '—'}
+              <a href={'#/routes?view=messages&chat=' + id(JSON.stringify([chat.adapterId, chat.peerId]))}>
+                {t('消息连接', 'Message route')} · {relay?.state || '—'}
               </a>
             </div>
           )
@@ -302,7 +303,7 @@ function Detail({ chat, servers }: { chat: Chat; servers: Servers }) {
     audit = useData<{ at: string; detail: Receipt & Policy }[]>(
       tab === 'audit' && supported ? base + 'audit' : '',
     ),
-    rules = useData<Relay[]>('sync')
+    rules = useData<Relay[]>('routes')
   const tabs = [
     ['overview', t('概览', 'Overview')],
     ['members', t('群成员', 'Members')],

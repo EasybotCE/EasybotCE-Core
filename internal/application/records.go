@@ -43,7 +43,9 @@ func NewRecords(repository RecordRepository, bridges ...ServerDisconnector) *Rec
 }
 
 // 群组只能从平台获取；保留数据库 kind 以兼容已有数据。
-func recordKindAvailable(kind string) bool { return kind != "groups" && model.Kinds[kind] }
+func recordKindAvailable(kind string) bool {
+	return kind != "routes" && kind != "groups" && model.Kinds[kind]
+}
 
 func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 	if !recordKindAvailable(kind) {
@@ -178,6 +180,7 @@ func (s *Records) Delete(ctx context.Context, kind, id string) error {
 func unavailableRecordKind() error {
 	return &ValidationError{Message: "群组列表由平台适配器 API 提供，不支持手动配置"}
 }
+
 // publicRecord 是 HTTP 层可见的记录形状：适配器隐去凭据，服务器隐去令牌。
 // 令牌只通过 Servers.Token 返回，避免列表与详情响应长期回显可伪造接入的密钥。
 func publicRecord(item Record) (Record, error) {

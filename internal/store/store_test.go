@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"easybot/internal/model"
 	"easybot/internal/runtime"
 	"github.com/go-sql-driver/mysql"
 
@@ -159,6 +160,22 @@ func TestExternalDatabaseContract(t *testing.T) {
 	var version int
 	if err := db.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("expected migration version %d, got %d, error %v", SchemaVersion, version, err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	job := model.ManagedJobRecord{ID: uuid.NewString(), ServerID: uuid.NewString(), State: "running", Stage: "download", Payload: "{}", CreatedAt: now, UpdatedAt: now}
+	for _, message := range []string{"", "download failed"} {
+		job.Error = message
+		if err := db.SaveManagedJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.GetManagedJob(ctx, job.ID)
+		if err != nil || got.Error != message {
+			t.Fatalf("managed job error = %q, want %q, read error = %v", got.Error, message, err)
+		}
+	}
+	if err := db.DeleteManagedJob(ctx, job.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := db.db.ExecContext(ctx,

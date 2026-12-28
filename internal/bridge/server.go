@@ -814,6 +814,34 @@ func (m *Manager) RunCommand(ctx context.Context, serverID, playerName, command 
 	})
 }
 
+// QueryPlaceholders uses the plugin's read-only query, never RUN_COMMAND.
+func (m *Manager) QueryPlaceholders(ctx context.Context, serverID, player, query string) (string, error) {
+	s := m.session(serverID)
+	if s == nil || !m.canSend(s) {
+		return "", ErrServerOffline
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	id := uuid.NewString()
+	raw, err := s.callPacket(ctx, id, map[string]any{
+		"op": OpPacket, "exec_op": ExecPlaceholderQuery, "callback_id": id,
+		"player_name": player, "query_text": query,
+	})
+	if err != nil {
+		return "", err
+	}
+	var reply struct {
+		Success bool    `json:"success"`
+		Text    *string `json:"text"`
+		Error   bool    `json:"error"`
+	}
+	if json.Unmarshal(raw, &reply) != nil || !reply.Success || reply.Error || reply.Text == nil {
+		return "", errors.New("plugin failed to resolve placeholders")
+	}
+	return *reply.Text, nil
+}
+
 // Online reports whether a server currently has an authenticated socket.
 func (m *Manager) Online(serverID string) bool {
 	return m.session(serverID) != nil
@@ -1152,4 +1180,46 @@ func (s *session) callPacket(ctx context.Context, callbackID string, packet any)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+var ErrPlayerUnsupported = errors.New("no player executor")
+var ErrPlayerOffline = errors.New("player offline")
+
+// Legacy Bukkit uses player_name only as PAPI context. Require explicit support
+// and keep capability, roster and command on one authenticated connection.
+func (m *Manager) RunBoundCommand(ctx context.Context, sid, player, line string) ([]byte, error) {
+	s := m.session(sid)
+	if s == nil || !m.canSend(s) || player == "" {
+		return nil, ErrServerOffline
+	}
+	query := func(op string, out any) bool {
+		id := uuid.NewString()
+		b, e := s.callPacket(ctx, id, map[string]any{"op": OpPacket, "callback_id": id, "exec_op": op})
+		return e == nil && json.Unmarshal(b, out) == nil
+	}
+	var profile struct {
+		Player bool `json:"supports_player_execution"`
+		Error  bool
+	}
+	if !query("GET_SERVER_INFO", &profile) || profile.Error || !profile.Player {
+		return nil, ErrPlayerUnsupported
+	}
+	var list struct {
+		List  []json.RawMessage
+		Error bool
+	}
+	if !query("PLAYER_LIST", &list) || list.Error {
+		return nil, ErrPlayerOffline
+	}
+	for _, raw := range list.List {
+		var p PlayerInfo
+		if json.Unmarshal(raw, &p) != nil {
+			_ = json.Unmarshal(raw, &p.PlayerName)
+		}
+		if p.PlayerName == player && m.canSend(s) && ctx.Err() == nil {
+			id := uuid.NewString()
+			return s.callPacket(ctx, id, map[string]any{"op": OpPacket, "callback_id": id, "exec_op": "RUN_PLAYER_COMMAND", "player_name": player, "command": line})
+		}
+	}
+	return nil, ErrPlayerOffline
 }

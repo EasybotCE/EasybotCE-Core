@@ -1,7 +1,7 @@
 {
   "name": "easybot-console",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.2-dev.0",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@ant-design/icons": "6.3.4",
+    "@xyflow/react": "13.1.0",
     "antd": "6.7.4",
     "i18next": "27.2.15",
     "react": "19.3.1",

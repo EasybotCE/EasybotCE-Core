@@ -1,6 +1,6 @@
 import { memo, type CSSProperties, type ReactNode } from 'react'
 
-const palette = [
+export const palette = [
   '#000000',
   '#0000AA',
   '#00AA00',
@@ -21,7 +21,7 @@ const palette = [
 
 // Accept legacy section signs and ampersand-prefixed formatting at word boundaries.
 // Keep ordinary query strings and unsupported sequences as literal text.
-const token =
+export const formatToken =
   /§(?:x(?:§[\da-f]){6}|#[\da-f]{6}|[\da-fk-or])|(?:(?<!\S)|(?<=&[\da-fk-or]))&(?:x(?:&[\da-f]){6}|#[\da-f]{6}|[\da-fk-or])/gi
 
 export default memo(function MinecraftText({ text }: { text: string }) {
@@ -38,7 +38,7 @@ export default memo(function MinecraftText({ text }: { text: string }) {
       </span>,
     )
   }
-  for (const hit of text.matchAll(token)) {
+  for (const hit of text.matchAll(formatToken)) {
     emit(hit.index)
     const code = hit[0].slice(1).toLowerCase()
     offset = hit.index + hit[0].length

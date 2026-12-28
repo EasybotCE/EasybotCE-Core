@@ -18,6 +18,8 @@ import (
 	"easybot/internal/application/events"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/gateway"
+	"easybot/internal/managedserver"
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
 	"easybot/internal/runtime"
@@ -185,6 +187,16 @@ func Run() (code int) {
 		logs.New(runtime.PluginLogSource(pluginID, serverID)).Error("插件实例运行失败", "error", err)
 	})
 	defer pluginManager.Close()
+	managedServers, err := managedserver.New(filepath.Join(assetDir, "servers"), db, logs.New("managed-server"))
+	if err != nil {
+		logger.Error("托管服务器管理器初始化失败", "error", err)
+		return 1
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		managedServers.Shutdown(shutdownCtx)
+	}()
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
 	handlers.SetExtensionPublisher(pluginManager.Events())
@@ -204,19 +216,23 @@ func Run() (code int) {
 		logger.Error("插件恢复启动失败", "error", err)
 	}
 	commands := application.NewCommands(db, adapters, logs.New("commands"))
+	commands.SetPlaceholderResolver(bridges)
 	commands.SetExtensionPublisher(pluginManager.Events())
 	commands.SetPluginCommands(pluginManager)
 	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter")), renderContext))
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)
 	router := bridge.NewRouter(db, bridges, adapters, bridgeLogger)
+	commands.SetGameExecutor(application.ServerGame{DB: db, Bridge: bridges, Local: managedServers}, router.CommandEvent)
 	handlers.Connect(adapters, router)
 	if err := adapters.StartEnabled(ctx); err != nil {
 		logger.Error("适配器初始化失败", "error", err)
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
+	gw := gateway.New(db.SaveGatewaySession, assetDir)
+	defer gw.Close()
+	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Gateway: gw, Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager, ManagedServers: managedServers}, writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),

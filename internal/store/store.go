@@ -132,7 +132,7 @@ func mysqlDSN(raw string) (string, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 21
+const SchemaVersion = 23
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -584,6 +584,36 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := s.markMigration(ctx, 21); err != nil {
 			return err
 		}
+	}
+	if version < 22 {
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS managed_server_jobs (
+			id VARCHAR(64) PRIMARY KEY, server_id VARCHAR(36) NOT NULL, state VARCHAR(32) NOT NULL,
+			stage VARCHAR(64) NOT NULL, progress INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL,
+			error TEXT NOT NULL, payload TEXT NOT NULL, created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL)`); err != nil {
+			return err
+		}
+		if err := s.ensureIndex(ctx, "managed_server_jobs", "idx_managed_server_jobs_updated", "updated_at"); err != nil {
+			return err
+		}
+		if err := s.markMigration(ctx, 22); err != nil {
+			return err
+		}
+	}
+	if version < 23 {
+		for _, ddl := range []string{
+			"CREATE TABLE IF NOT EXISTS route_config (id INTEGER PRIMARY KEY,revision BIGINT NOT NULL,detail TEXT NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS gateway_history (id VARCHAR(36) PRIMARY KEY,category VARCHAR(20) NOT NULL,at_ms BIGINT NOT NULL,detail TEXT NOT NULL)",
+			"INSERT INTO route_config(id,revision,detail) SELECT 1,0,'{}' WHERE NOT EXISTS (SELECT 1 FROM route_config WHERE id=1)",
+		} {
+			if _, err := s.db.ExecContext(ctx, ddl); err != nil {
+				return err
+			}
+		}
+		if err := s.ensureIndex(ctx, "gateway_history", "idx_gateway_history_time", "category,at_ms"); err != nil {
+			return err
+		}
+		return s.markMigration(ctx, 23)
 	}
 	return nil
 }

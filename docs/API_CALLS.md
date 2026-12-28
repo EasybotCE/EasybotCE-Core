@@ -15,7 +15,7 @@
 
 写请求（POST、PUT、PATCH、DELETE）携带 Origin 时须与当前请求的协议、主机名和有效端口匹配。HTTP 80 和 HTTPS 443 可省略端口。反代可配置 `EASYBOT_PUBLIC_ORIGIN`，详见[部署说明](开发说明.md#反向代理)。来源不符返回 403。非空请求体须声明 JSON 类型，只有插件导入、模板 ZIP 导入和模板草稿上传使用带 boundary 的 multipart/form-data。类型错误返回 415。
 
-启动横幅、`GET /api/v1/health` 返回的 `version` 与 `GET /api/v1/app/info` 的 `data.app.version` 共用带 v 前缀的版本号，开发默认值为 `v0.1.0-dev`。
+启动横幅、`GET /api/v1/health` 返回的 `version` 与 `GET /api/v1/app/info` 的 `data.app.version` 共用带 v 前缀的版本号，开发默认值为 `v0.1.2-dev.0`。
 
 ## 2. 管理 API 登录
 
@@ -109,7 +109,10 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `POST /chats/{adapter}/{peer}/preview` | 按已保存策略返回 `{token,items,canRemove}`，同群新预览替换旧预览，五分钟有效 |
 | `POST /chats/{adapter}/{peer}/execute` | `{"token":"...","ids":["..."]}`。仅可提交预览候选人，一次性消费。逐人重读成员、机器人权限、策略、关联和绑定，返回 `removed`、`skipped` 或 `failed` 及原因 |
 | `GET /chats/{adapter}/{peer}/audit` | 最近 200 条策略变更、移除请求与执行结果 |
-| `GET/POST /sync`、`PUT/DELETE /sync/{id}` | 跨群服关系。状态 `ready`、`offline`、`invalid`、`paused`。`recent` 为进程内每条规则最近 20 次转发结果 |
+| `GET/POST /routes`、`PUT/DELETE /routes/{id}` | 消息连接记录。状态 `ready`、`offline`、`invalid`、`paused`。玩家连接及拓扑草稿使用下述 `/routes/topology` 契约 |
+| `GET /routes/topology`、`POST /routes/validate`、`POST /routes/apply` | 读取拓扑及修订号、校验草稿、原子应用草稿。并发修订不一致返回 409 |
+| `GET /routes/events` | 通过管理会话鉴权 WebSocket 每秒推送网关与消息投递状态。重连后客户端应重新读取拓扑快照 |
+| `/gateway/sessions`、`/gateway/history`、`/gateway/captures` | 查看当前会话、会话摘要及经鉴权下载捕获记录。捕获默认关闭，正文另受显式策略控制 |
 | `GET /directory/{players,accounts,bindings}` | 只读，`q`、`serverId`、`bound`、`online`（玩家）、`page`（从 1 开始），返回 `{items,total}`，每页 20 条。档案按服或会话保留最近观测，未知在线状态不计入离线 |
 
 保留条件示例。`any` 和 `all` 可以包含服务器及子条件，嵌套最多五层。`atLeast` 只计算所选服务器。任一被引用的关联失效时暂停清理。
@@ -142,20 +145,20 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `POST /api/v1/commands/unassigned/{id}/assign` | 请求包含 `serverId` 和可选的 JSON 字符串 `detail`。省略时校验原配置。成功返回同一 ID 的已停用记录及更新后的时间。服务器或待迁入记录不存在返回 404，校验失败返回 400。 |
 | `DELETE /api/v1/commands/unassigned/{id}` | 请求体为 `{"confirm":true}`。从全局待迁移列表移除并返回 204。迁入和放弃都在同一事务内将原定义记入 `workspace_audit` 的 `legacy-command` 分类。 |
 
-## 4. 配置 Minecraft 与社交群同步
+## 4. 配置 Minecraft 路由
 
 服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。服务器记录中的 `address` 是身份/备注字段，不是 Bridge 拨号目标；Bridge 监听地址、端口、TLS 和路径属于 Core 全局配置。
 
 服务器群/频道与私聊关联使用 `GET /api/v1/servers/{serverId}/groups` 和 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}`，关联上独立保存 linked、enabled、commandsEnabled、allowedCommands。同一会话可以关联多台服务器，各服务器设置互相独立。命令、身份、绑定接口及示例见[服务器作用域契约](SERVER_SCOPE.md)；管理界面在服务器详情中配置这些项目。
 
-聊天转发仍可使用 `sync-rules` 记录关联 Minecraft 服务器与社交群；服务器的命令功能、允许命令及会话开关则由服务器群组关联独立管理。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
+路由页面将玩家数据连接与消息连接分开。玩家连接可声明绕过网关的直连，或通过 Core 网关代理。拓扑只声明连接意图，不会自动配置外部 DNS、防火墙或远程服务器。消息连接使用 `serverId` 和 `targetServerId` 连接服务器，或使用 `serverId`、`adapterId`、`groupId` 连接社交群。服务器的命令功能、允许命令及会话开关仍由服务器群组关联独立管理。
 
 1. 创建并启动可用的社交适配器。
 2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。适配器侧目录只用于发现，不再保存启用或命令开关，群聊自身的保留策略通过独立接口写入。
-3. 使用强类型互通接口。既有 `sync-rules` 记录继续生效。
+3. 读取 `GET /api/v1/routes/topology`，在包含 `revision` 的草稿中编辑连接，再调用 `POST /api/v1/routes/validate` 校验并用 `POST /api/v1/routes/apply` 应用。消息连接默认包含全部已实现事件类别，命令、绑定和管理事件只发送脱敏通知。
 
 ```sh
-curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"serverId":"<server-id>","adapterId":"<adapter-id>","groupId":"<group-id>","enabled":true,"direction":"both","excludePrefixes":["!"]}'   "$BASE/api/v1/sync"
+curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"revision":0,"routes":[{"id":"<route-uuid>","type":"message","serverId":"<server-id>","adapterId":"<adapter-id>","groupId":"<group-id>","enabled":true,"link":true,"direction":"both","excludePrefixes":["!"]}],"layout":{},"policy":{"rate":60,"concurrent":20,"banSeconds":60,"historyDays":30,"hours":24,"mib":1024,"count":1000,"sessionMiB":64}}'   "$BASE/api/v1/routes/validate"
 ```
 
 | 字段 | 说明 |
@@ -163,7 +166,7 @@ curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"serverId":"<serv
 | `serverId` | Minecraft `servers` 记录 ID |
 | `adapterId` | 社交适配器记录 ID |
 | `groupId` | 社交群 ID |
-| `link` | 明确确认时传 true。只在缺少关联时与规则一起新建关联，命令权限关闭。已禁用的关联须回服务器启用 |
+| `link` | 仅在拓扑草稿缺少关联时明确确认建立关联，命令权限关闭。已禁用的关联须回服务器启用 |
 | `excludePrefixes` | 双向过滤的消息前缀数组，至多 32 项，每项至多 128 字节 |
 | `direction` | `both`、`mc2social`（Minecraft 到社交平台）或 `social2mc`（社交平台到 Minecraft）；缺省按 `both` 处理 |
 | `mcFormat` | Minecraft 消息转出模板，支持 `{server}`、`{player}`、`{content}` |
@@ -340,6 +343,10 @@ Core 回 `platform`、`name`、`uuid` 与 ISO-8601 `time`；未找到绑定时�
 ### `RUN_COMMAND`：请求执行 Minecraft 命令
 
 管理员通过 `POST /api/v1/servers/{serverId}/console` 请求执行。Core 发出 `player_name`、`command`、`enable_papi`，空 `player_name` 表示游戏控制台。Java 客户端用相同的 `callback_id` 回复 `op:5`、`exec_op:"RUN_COMMAND"`、`success` 和 `text`。回执仅反映插件处理情况，游戏内效果需单独确认。此通道没有命令白名单或独立沙箱。
+
+### `PLACEHOLDER_API_QUERY` 查询
+
+群聊命令的 PAPI 动作通过已鉴权的本服 Bridge 发出 `player_name`、`query_text`、`callback_id`，接收同一 callback 的 `op:5`、`success`、`text`。它不会调用 `RUN_COMMAND`。先执行本服会话与命令权限校验，仅查询管理员在模板中定义的占位符。超时、玩家来源、限额与失败行为见 [命令文档](COMMANDS.md)。
 
 ### 在线黑名单处理
 

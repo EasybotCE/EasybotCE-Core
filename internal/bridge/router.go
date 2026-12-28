@@ -4,7 +4,9 @@ import (
 	"context"
 	adaptertypes "easybot/internal/adapter/types"
 	"encoding/json"
+	"github.com/google/uuid"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,13 +18,16 @@ type SocialSender interface {
 	Send(ctx context.Context, adapterID, messageType, peerID, message string) (string, error)
 }
 
-// Route is one "Minecraft server <-> social group" sync rule, stored in the
-// records table with kind "sync-rules" and this shape in detail:
+// Route is one "Minecraft server <-> social group" message route, stored in the
+// records table with kind "routes" and this shape in detail:
 //
 //	{"serverId":"...","adapterId":"...","groupId":"...","direction":"both",
 //	 "mcFormat":"[{server}] {player}: {content}","socialFormat":"[{group}] {sender}: {content}"}
 type Route struct {
-	ID              string `json:"-"`
+	Target          string   `json:"targetServerId,omitempty"`
+	Events          []string `json:"events,omitempty"`
+	Kind            string   `json:"type,omitempty"`
+	ID              string   `json:"-"`
 	serverName      string
 	ServerID        string   `json:"serverId"`
 	AdapterID       string   `json:"adapterId"`
@@ -58,6 +63,7 @@ type Router struct {
 	mu      sync.Mutex
 	recent  map[string]time.Time
 	seen    map[string]time.Time
+	counts  map[string][2]uint64
 	results map[string][]Delivery
 	cache   []Route
 	expires time.Time
@@ -79,29 +85,52 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 	if r.consumeEcho(serverID, content) {
 		return
 	}
+	id := packet.CallbackID
+	if id == "" {
+		id = uuid.NewString()
+	} else if !r.firstEvent("bridge:"+serverID+":chat", id) {
+		return
+	}
+	r.publish(serverID, id, "chat", packet.Player.PlayerName, content)
+}
+
+var labels = map[string]string{"join": "玩家加入", "leave": "玩家离开", "death": "玩家死亡", "status": "连接状态变化", "binding": "绑定状态更新", "command": "命令已处理", "admin": "管理操作已处理", "player": "玩家资料更新"}
+
+func ValidEvent(k string) bool                       { return k == "chat" || labels[k] != "" }
+func (v Route) accepts(k string) bool                { return v.Events == nil || slices.Contains(v.Events, k) }
+func (r *Router) CommandEvent(sid, id, state string) { r.Notify(sid, id, "command", "") }
+func (r *Router) Notify(sid, id, kind, player string) {
+	if labels[kind] == "" || sid == "" {
+		return
+	}
+	if id == "" {
+		id = uuid.NewString()
+	} else if !r.firstEvent("bridge:"+sid+":"+kind, id) {
+		return
+	}
+	if kind == "command" || kind == "binding" || kind == "admin" {
+		player = ""
+	}
+	r.publish(sid, id, kind, player, labels[kind])
+}
+func (r *Router) publish(sid, id, kind, player, content string) {
 	for _, route := range r.routes() {
-		if route.ServerID != serverID || !route.allowsMCToSocial() || route.excludes(content) {
+		if route.ServerID != sid || !route.allowsMCToSocial() || !route.accepts(kind) || route.excludes(content) {
 			continue
 		}
-		text := render(route.MinecraftFmt, defaultMinecraft, map[string]string{
-			"server":  route.serverName,
-			"player":  packet.Player.PlayerName,
-			"content": content,
-		})
-		if r.bridge.ctx.Err() != nil {
-			return
+		line := render(route.MinecraftFmt, defaultMinecraft, map[string]string{"server": route.serverName, "player": player, "content": content})
+		var err error
+		dest := route.Target
+		if dest != "" {
+			r.markEcho(dest, line)
+			err = r.bridge.SendToChat(dest, line)
+		} else {
+			dest = route.AdapterID + "/" + route.GroupID
+			ctx, cancel := context.WithTimeout(r.bridge.ctx, 10*time.Second)
+			_, err = r.social.Send(ctx, route.AdapterID, "group", route.GroupID, line)
+			cancel()
 		}
-		ctx, cancel := context.WithTimeout(r.bridge.ctx, 10*time.Second)
-		_, err := r.social.Send(ctx, route.AdapterID, "group", route.GroupID, text)
-		cancel()
-		if err != nil && r.bridge.ctx.Err() != nil {
-			return
-		}
-		r.report(route.ID, DirectionMCToChat, err)
-		if err != nil {
-			r.logger.Warn("forward minecraft chat to social failed",
-				"server_id", serverID, "adapter_id", route.AdapterID, "group", route.GroupID, "error", err)
-		}
+		r.report(route.ID, DirectionMCToChat, err, Delivery{EventID: id, Category: kind, Path: []string{sid, dest}})
 	}
 }
 
@@ -132,7 +161,7 @@ func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, conten
 		return
 	}
 	for _, route := range r.routes() {
-		if route.AdapterID != adapterID || route.GroupID != groupID || !route.allowsSocialToMC() || route.excludes(content) {
+		if route.Target != "" || !route.accepts("chat") || route.AdapterID != adapterID || route.GroupID != groupID || !route.allowsSocialToMC() || route.excludes(content) {
 			continue
 		}
 		values := map[string]string{
@@ -148,7 +177,7 @@ func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, conten
 		} else {
 			err = r.bridge.SendToChatSegments(route.ServerID, text, payload)
 		}
-		r.report(route.ID, DirectionChatToMC, err)
+		r.report(route.ID, DirectionChatToMC, err, Delivery{EventID: eventID, Category: "chat", Path: []string{adapterID + "/" + groupID, route.ServerID}})
 		if err != nil {
 			r.logger.Warn("forward social message to minecraft failed",
 				"server_id", route.ServerID, "adapter_id", adapterID, "error", err)
@@ -262,7 +291,7 @@ func segmentText(segments []adaptertypes.Segment, fallback string) string {
 	return text.String()
 }
 
-// routes loads enabled sync rules. Configuration errors are skipped instead of
+// routes loads enabled message routes. Configuration errors are skipped instead of
 // guessing a target.
 func (r *Router) routes() []Route {
 	revision := r.configRevision()
@@ -273,12 +302,12 @@ func (r *Router) routes() []Route {
 		return cached
 	}
 	r.mu.Unlock()
-	records, err := r.db.List(r.bridge.ctx, "sync-rules")
+	records, err := r.db.List(r.bridge.ctx, "routes")
 	if err != nil {
 		if r.bridge.ctx.Err() != nil {
 			return nil
 		}
-		r.logger.Warn("sync rules unavailable", "error", err)
+		r.logger.Warn("routes unavailable", "error", err)
 		return nil
 	}
 	routes := make([]Route, 0, len(records))
@@ -290,11 +319,28 @@ func (r *Router) routes() []Route {
 		if json.Unmarshal([]byte(record.Detail), &route) != nil {
 			continue
 		}
-		if route.ServerID == "" || route.AdapterID == "" || route.GroupID == "" {
+		if route.ServerID == "" || route.Kind == "player" || (route.Target == "" && (route.AdapterID == "" || route.GroupID == "")) {
 			continue
 		}
 		server, err := r.db.Get(r.bridge.ctx, "servers", route.ServerID)
 		if err != nil || !server.Enabled {
+			continue
+		}
+		if route.Target != "" {
+			target, e := r.db.Get(r.bridge.ctx, "servers", route.Target)
+			if e != nil || !target.Enabled || target.ID == server.ID {
+				continue
+			}
+			route.ID = record.ID
+			if route.allowsMCToSocial() {
+				forward := route
+				forward.serverName = server.Name
+				routes = append(routes, forward)
+			}
+			if route.allowsSocialToMC() {
+				route.ServerID, route.Target, route.serverName, route.Direction, route.MinecraftFmt = route.Target, route.ServerID, target.Name, DirectionMCToChat, route.SocialFmt
+				routes = append(routes, route)
+			}
 			continue
 		}
 		group, err := r.db.ServerSocialGroup(r.bridge.ctx, route.ServerID, route.AdapterID, "group", route.GroupID)
@@ -412,22 +458,54 @@ func render(template, fallback string, values map[string]string) string {
 }
 
 type Delivery struct {
+	EventID   string    `json:"eventId"`
+	Category  string    `json:"category"`
+	Path      []string  `json:"path"`
 	At        time.Time `json:"at"`
 	Direction string    `json:"direction"`
 	Error     string    `json:"error,omitempty"`
 }
 
-func (r *Router) report(id, d string, e error) {
+func (r *Router) report(id, d string, e error, v Delivery) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	v := Delivery{At: time.Now().UTC(), Direction: d}
+	v.At, v.Direction = time.Now().UTC(), d
 	if e != nil {
-		v.Error = e.Error()
+		v.Error = "投递失败"
 	}
 	if r.results == nil {
 		r.results = map[string][]Delivery{}
 	}
+	if r.counts == nil {
+		r.counts = map[string][2]uint64{}
+	}
+	c := r.counts[id]
+	if e != nil {
+		c[1]++
+	} else {
+		c[0]++
+	}
+	r.counts[id] = c
 	a := append([]Delivery{v}, r.results[id]...)
 	r.results[id] = a[:min(20, len(a))]
 }
 func (r *Router) Recent(id string) []Delivery { r.mu.Lock(); defer r.mu.Unlock(); return r.results[id] }
+
+func (r *Router) Deliveries() map[string][]Delivery {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string][]Delivery{}
+	for k, v := range r.results {
+		out[k] = v
+	}
+	return out
+}
+func (r *Router) Metrics() map[string][2]uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string][2]uint64{}
+	for k, v := range r.counts {
+		out[k] = v
+	}
+	return out
+}

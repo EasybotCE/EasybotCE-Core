@@ -73,7 +73,7 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 		t.Fatal(err)
 	}
 	rule, err := db.Save(ctx, store.Record{
-		Kind:    "sync-rules",
+		Kind:    "routes",
 		Name:    "官方群 <-> 生存服",
 		Detail:  `{"serverId":"` + server.ID + `","adapterId":"` + adapter.ID + `","groupId":"999","direction":"both"}`,
 		Enabled: true,
@@ -270,7 +270,7 @@ func TestSocialImageRoutesKeepTextAroundImageInPlace(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			db, manager, router, _, _, ruleID := newTestStack(t)
 			if test.format != "" {
-				rule, err := db.Get(context.Background(), "sync-rules", ruleID)
+				rule, err := db.Get(context.Background(), "routes", ruleID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -785,6 +785,42 @@ func TestJavaRunCommandMatchesCallbackOnCurrentConnection(t *testing.T) {
 	}
 }
 
+func TestPlaceholderQueryCallback(t *testing.T) {
+	_, m, _, _, id, _ := newTestStack(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if _, err := m.QueryPlaceholders(ctx, id, "", "%server_online%"); !errors.Is(err, ErrServerOffline) {
+		t.Fatalf("offline: %v", err)
+	}
+	conn := dialPlugin(t, m, testToken)
+	const query = "%player_name%\n%server_online%"
+	for _, success := range []bool{true, false} {
+		result := make(chan error, 1)
+		go func() {
+			text, err := m.QueryPlaceholders(ctx, id, "Alex", query)
+			if success && (err != nil || text != "Alex\n3") || !success && (err == nil || text != "") {
+				result <- errors.New("unexpected PAPI response")
+				return
+			}
+			result <- nil
+		}()
+		var packet map[string]any
+		if err := conn.ReadJSON(&packet); err != nil {
+			t.Fatal(err)
+		}
+		cb, ok := packet["callback_id"].(string)
+		if !ok || cb == "" || len(packet) != 5 || packet["op"] != float64(4) || packet["exec_op"] != "PLACEHOLDER_API_QUERY" || packet["player_name"] != "Alex" || packet["query_text"] != query {
+			t.Fatal(packet)
+		}
+		if err := conn.WriteJSON(map[string]any{"op": 5, "callback_id": cb, "exec_op": "PLACEHOLDER_API_QUERY", "success": success, "text": "Alex\n3"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestOrderedCallbacksAndHandshakeRelease(t *testing.T) {
 	_, m, _, _, id, _ := newTestStack(t)
 	got := make(chan string, 3)
@@ -874,18 +910,18 @@ func TestRouteCacheInvalidatesAfterConfigurationChange(t *testing.T) {
 	if got := len(router.routes()); got != 1 {
 		t.Fatalf("initial routes=%d", got)
 	}
-	rules, err := db.List(ctx, "sync-rules")
+	rules, err := db.List(ctx, "routes")
 	if err != nil || len(rules) != 1 {
 		t.Fatal(rules, err)
 	}
-	added, err := db.Save(ctx, store.Record{Kind: "sync-rules", Name: "第二条", Detail: rules[0].Detail, Enabled: true})
+	added, err := db.Save(ctx, store.Record{Kind: "routes", Name: "第二条", Detail: rules[0].Detail, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := len(router.routes()); got != 2 {
 		t.Fatalf("routes after adding a rule=%d", got)
 	}
-	if err := db.Delete(ctx, "sync-rules", added.ID); err != nil {
+	if err := db.Delete(ctx, "routes", added.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(router.routes()); got != 1 {
@@ -893,5 +929,15 @@ func TestRouteCacheInvalidatesAfterConfigurationChange(t *testing.T) {
 	}
 	if serverID == "" {
 		t.Fatal("missing server")
+	}
+}
+
+func TestRouteNotificationRedactedAndDeduplicated(t *testing.T) {
+	_, _, r, social, sid, id := newTestStack(t)
+	r.Notify(sid, "evt", "command", "private data")
+	r.Notify(sid, "evt", "command", "private data")
+	v, ok := social.last()
+	if !ok || strings.Contains(v.text, "private data") || !strings.Contains(v.text, "命令已处理") || len(r.Recent(id)) != 1 || r.Metrics()[id][0] != 1 {
+		t.Fatal(v, r.Recent(id))
 	}
 }
