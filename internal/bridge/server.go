@@ -814,6 +814,34 @@ func (m *Manager) RunCommand(ctx context.Context, serverID, playerName, command 
 	})
 }
 
+// QueryPlaceholders uses the plugin's read-only query, never RUN_COMMAND.
+func (m *Manager) QueryPlaceholders(ctx context.Context, serverID, player, query string) (string, error) {
+	s := m.session(serverID)
+	if s == nil || !m.canSend(s) {
+		return "", ErrServerOffline
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	id := uuid.NewString()
+	raw, err := s.callPacket(ctx, id, map[string]any{
+		"op": OpPacket, "exec_op": ExecPlaceholderQuery, "callback_id": id,
+		"player_name": player, "query_text": query,
+	})
+	if err != nil {
+		return "", err
+	}
+	var reply struct {
+		Success bool    `json:"success"`
+		Text    *string `json:"text"`
+		Error   bool    `json:"error"`
+	}
+	if json.Unmarshal(raw, &reply) != nil || !reply.Success || reply.Error || reply.Text == nil {
+		return "", errors.New("plugin failed to resolve placeholders")
+	}
+	return *reply.Text, nil
+}
+
 // Online reports whether a server currently has an authenticated socket.
 func (m *Manager) Online(serverID string) bool {
 	return m.session(serverID) != nil

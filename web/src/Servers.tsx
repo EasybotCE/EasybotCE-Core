@@ -25,6 +25,7 @@ import {
 import MinecraftText from './MinecraftText'
 import Directory from './Directory'
 import { Access } from './Policy'
+import Roles from './Roles'
 import { Bindings, Commands, Links } from './ServerTools'
 import { ScopedAssets } from './Assets'
 import { serverHref, serverPageLabels, type ServerPage } from './serverRoutes'
@@ -548,6 +549,7 @@ function FeaturePage({ record, servers, section }: ServerProps & { section: stri
     settings: <Panel title={t('服务器设置', 'Server settings')}><Settings record={record} reload={servers.reload} /></Panel>,
     bindings: <Bindings base={base} />,
     links: <Links base={base} />,
+    roles: <Roles key={base} base={base} />,
     commands: <Commands base={base} serverName={record.name} />,
     plugins: <ScopedAssets server={record} plugins />,
     templates: <ScopedAssets server={record} plugins={false} />,
@@ -559,6 +561,7 @@ function FeaturePage({ record, servers, section }: ServerProps & { section: stri
       <PagePath items={[
         { title: t('服务器管理', 'Manage servers'), href: '/servers' },
         { title: record.name, href: serverHref(record.id) },
+        ...(page === 'roles' ? [{ title: labels.commands, href: serverHref(record.id, 'commands') }] : []),
         { title: page ? labels[page] : missing },
       ]} />
       {page ? pages[page] : <Blank text={missing} />}

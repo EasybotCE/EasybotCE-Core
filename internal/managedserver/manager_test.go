@@ -92,11 +92,18 @@ func TestResolveKeepsManagedRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(resolved) != root {
-		t.Fatalf("resolved outside root: %s", resolved)
-	}
-	if _, err := os.Stat(root); err != nil {
+	// Windows can expose TEMP via a short name. Check directory identity
+	// after resolution, not the spelling of the original temporary path.
+	want, err := os.Stat(root)
+	if err != nil {
 		t.Fatal(err)
+	}
+	parent, err := os.Stat(filepath.Dir(resolved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(parent, want) || filepath.Base(resolved) != "server" {
+		t.Fatalf("resolved outside root %q: %s", root, resolved)
 	}
 }
 

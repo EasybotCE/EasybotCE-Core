@@ -8,6 +8,7 @@ export function serverPageLabels(t: ReturnType<typeof useText>) {
     lists: t('黑白名单', 'Access lists'),
     plugins: t('插件', 'Plugins'),
     templates: t('图片模板', 'Templates'),
+    roles: t('角色管理','Roles'),
     commands: t('命令', 'Commands'),
     links: t('会话关联', 'Conversations'),
     token: t('接入凭据', 'Credentials'),

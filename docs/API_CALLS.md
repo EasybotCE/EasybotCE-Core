@@ -341,6 +341,10 @@ Core 回 `platform`、`name`、`uuid` 与 ISO-8601 `time`；未找到绑定时�
 
 管理员通过 `POST /api/v1/servers/{serverId}/console` 请求执行。Core 发出 `player_name`、`command`、`enable_papi`，空 `player_name` 表示游戏控制台。Java 客户端用相同的 `callback_id` 回复 `op:5`、`exec_op:"RUN_COMMAND"`、`success` 和 `text`。回执仅反映插件处理情况，游戏内效果需单独确认。此通道没有命令白名单或独立沙箱。
 
+### `PLACEHOLDER_API_QUERY` 查询
+
+群聊命令的 PAPI 动作通过已鉴权的本服 Bridge 发出 `player_name`、`query_text`、`callback_id`，接收同一 callback 的 `op:5`、`success`、`text`。它不会调用 `RUN_COMMAND`。先执行本服会话与命令权限校验，仅查询管理员在模板中定义的占位符。超时、玩家来源、限额与失败行为见 [命令文档](COMMANDS.md)。
+
 ### 在线黑名单处理
 
 保存访问策略后，Core 仅对新生效的黑名单调用 `PLAYER_LIST`，按 UUID 或 `name:玩家名`精确匹配，复核策略后通过同一连接发送 `UN_BIND_NOTIFY`（`player_name` 和 `kick_message`）。原版 Java Bridge 对此调用 `KickPlayer`，Core 保留绑定记录。切换白名单和重复保存有效黑名单不会批量踢人。

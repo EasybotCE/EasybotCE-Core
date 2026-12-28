@@ -589,7 +589,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS managed_server_jobs (
 			id VARCHAR(64) PRIMARY KEY, server_id VARCHAR(36) NOT NULL, state VARCHAR(32) NOT NULL,
 			stage VARCHAR(64) NOT NULL, progress INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL,
-			error TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, created_at TIMESTAMP NOT NULL,
+			error TEXT NOT NULL, payload TEXT NOT NULL, created_at TIMESTAMP NOT NULL,
 			updated_at TIMESTAMP NOT NULL)`); err != nil {
 			return err
 		}

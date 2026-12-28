@@ -1,8 +1,26 @@
+import {
+  CloseOutlined,
+  TeamOutlined,
+  CodeOutlined,
+  RocketOutlined,
+  SaveOutlined,
+  UndoOutlined,
+  AppstoreOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  MessageOutlined,
+  PictureOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  SearchOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons'
+import { hasPapi } from './replyText'
 import { BindingForm } from './Policy'
 import { serverHref } from './serverRoutes'
-import { Studio, DecisionView, type Decision } from './Studio'
-import { useCallback, useState } from 'react'
-import { Button, Input, Modal, Select, Switch, Tag } from 'antd'
+import { Studio, DecisionView, type Decision, type EditorMode } from './Studio'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, Input, Modal, Select, Switch, Tag, Segmented } from 'antd'
 import {
   api,
   Blank,
@@ -406,167 +424,286 @@ function Simulation({ base, command, close }: Props & { command: Server; close: 
     </Modal>
   )
 }
-function Records({ base, identity = false, serverName }: Props & { identity?: boolean; serverName?: string }) {
+function commandSummary(record: { detail: string }) {
+  try {
+    const c = JSON.parse(record.detail)
+    const image = c.action?.type === 'image-template'
+    const reply = image ? c.action.itemKey : c.reply
+    return {
+      trigger: String(c.prefix || '') + String(c.keyword || ''),
+      aliases: Array.isArray(c.aliases) ? c.aliases.join(' ') : '',
+      reply: typeof reply === 'string' ? reply : '',
+      image,
+      papi: c.action?.type === 'papi',
+    }
+  } catch {
+    return { trigger: '', aliases: '', reply: '', image: false }
+  }
+}
+
+export function Commands({ base, serverName }: Props & { serverName?: string }) {
   const t = useText(),
-    path = base + (identity ? 'records/command-identities' : 'commands'),
+    path = base + 'commands',
     rows = useData<Server[]>(path)
   const [target, choose] = useState(''),
     [draft, set] = useState<Draft>(),
     { run, busy } = useAction(),
     [simulation, show] = useState<Server>()
   const editBase = target ? 'servers/' + id(target) + '/' : base
-  const title = identity ? t('命令身份', 'Identities') : t('文本命令', 'Commands')
+  const [search, filter] = useState('')
+  const [layout, switchLayout] = useState('grid')
+  const [commandPanel, showCommand] = useState(false)
+  const mode: EditorMode = commandPanel ? 'command' : draft && commandSummary(draft).papi ? 'papi' : 'text'
+  const setMode = (next: EditorMode) => showCommand(next === 'command')
+  const serverId = decodeURIComponent(base.split('/')[1])
+  const card = useRef<HTMLDivElement>(null)
+  const editing = !!draft
+  useEffect(() => {
+    if (editing) card.current?.scrollIntoView?.({ block: 'start' })
+  }, [editing])
+  const close = () => {
+    set(undefined)
+    choose('')
+    setMode('text')
+  }
+  const create = () => {
+    setMode('text')
+    set({
+      name: '',
+      enabled: true,
+      detail: pretty({ keyword: '', match: 'exact', permission: 'all', reply: '', perMinute: 30 }),
+    })
+  }
+  const save = () => {
+    if (!draft || mode === 'command') return
+    run(
+      async () => {
+        const detail = JSON.parse(draft.detail)
+        if (!draft.name.trim()) throw Error(t('请填写命令名称', 'Enter a command name'))
+        if (target && !detail.conversations?.length)
+          throw Error(t('请为副本选择目标会话', 'Choose target conversations for the copy'))
+        await api(editBase + 'commands/validate', 'POST', { detail: draft.detail })
+        return api(
+          (target ? editBase + 'commands' : path) + (draft.id ? '/' + id(draft.id) : ''),
+          draft.id ? 'PUT' : 'POST',
+          {
+            name: draft.name,
+            enabled: draft.enabled,
+            detail: JSON.stringify(detail),
+          },
+        )
+      },
+      () => {
+        set(undefined)
+        if (target) location.assign(serverHref(target, 'commands'))
+        choose('')
+        rows.reload()
+      },
+    )
+  }
+  const editor = draft && (
+    <div className="stack command-editor-body" inert={busy}>
+      <Studio
+        mode={mode}
+        setMode={setMode}
+        key={editBase}
+        base={editBase}
+
+        draft={draft}
+        change={set}
+        copy={
+          draft.id
+            ? (sid, d) => {
+                choose(sid)
+                set(d)
+              }
+            : undefined
+        }
+        target={target}
+      />
+      <details>
+        <summary>{t('高级配置', 'Advanced settings')} JSON</summary>
+        <Input.TextArea
+          rows={12}
+          value={draft.detail}
+          onChange={(e) => set({ ...draft, detail: e.target.value })}
+        />
+      </details>
+    </div>
+  )
+  const kind = mode === 'command' ? t('命令', 'Command') : mode === 'papi' ? 'PAPI' : t('文本', 'Text')
+  const enabled = draft && (
+    <label className="command-enabled">
+      <Switch
+        size="small"
+        disabled={busy}
+        checked={draft.enabled}
+        onChange={(enabled) => set({ ...draft, enabled })}
+      />{' '}
+      {t('启用', 'Enabled')}
+    </label>
+  )
+  const name = draft && (
+    <Input
+      aria-label={t('名称', 'Name')}
+      placeholder={t('新命令', 'New command')}
+      variant="borderless"
+      disabled={busy}
+      value={draft.name}
+      onChange={(e) => set({ ...draft, name: e.target.value })}
+    />
+  )
   return (
     <Panel
-      title={title}
+      className="command-page"
+      title={
+        <>
+          {t('命令管理', 'Command management')}
+          <small>
+            {t('全部命令', 'Total commands')} · {rows.data?.length ?? '—'}
+          </small>
+        </>
+      }
       extra={
         <div className="row">
-          {!identity && <Audit path={path + '/audit'} />}
           <Button
-            type="primary"
-            onClick={() =>
-              set({
-                name: '',
-                enabled: true,
-                detail: pretty(
-                  identity
-                    ? { rule: { type: 'bound' } }
-                    : { keyword: '', match: 'exact', permission: 'all', reply: '', perMinute: 30 },
-                ),
-              })
-            }
+            icon={<TeamOutlined />}
+            href={serverHref(target || serverId, 'roles')}
+            target={draft ? '_blank' : undefined}
+            rel="noopener"
           >
-            {t('新建', 'New')}
+            {t('角色管理', 'Roles')}
           </Button>
+          <Segmented
+            value={layout}
+            onChange={switchLayout}
+            options={[
+              { value: 'grid', icon: <AppstoreOutlined aria-label={t('卡片', 'Grid')} /> },
+              { value: 'list', icon: <UnorderedListOutlined aria-label={t('列表', 'List')} /> },
+            ]}
+          />
+          <Audit path={path + '/audit'} />
         </div>
       }
     >
-      {!identity && <UnassignedCommands key={base} base={base} serverName={serverName} refresh={rows.reload} />}
+      <div ref={card} className="command-toolbar">
+        <Input
+          variant="filled"
+          allowClear
+          prefix={<SearchOutlined />}
+          value={search}
+          placeholder={t('搜索名称、关键词或别名', 'Search name, keyword or alias')}
+          onChange={(e) => filter(e.target.value)}
+        />
+        <Button disabled={!draft || busy} icon={<UndoOutlined />} onClick={close}>
+          {t('撤销', 'Discard')}
+        </Button>
+        <Button
+          aria-label={t('保存', 'Save')}
+          type="primary"
+          icon={<SaveOutlined />}
+          loading={busy}
+          disabled={!draft || mode === 'command'}
+          onClick={save}
+        >
+          {t('保存', 'Save')}
+        </Button>
+        <Button type="primary" icon={<PlusOutlined />} disabled={!!draft} onClick={create}>
+          {t('新建命令', 'New command')}
+        </Button>
+      </div>
+      {draft && (
+        <section className={'command-draft ' + mode}>
+          <div className="command-stripe">
+            {mode === 'command' ? (
+              <RocketOutlined />
+            ) : mode === 'papi' ? (
+              <CodeOutlined />
+            ) : (
+              <MessageOutlined />
+            )}
+            {name}
+            {enabled}
+            <span className="command-kind">{kind}</span>
+            <Button
+              type="text"
+              title={t('放弃草稿', 'Discard draft')}
+              aria-label={t('放弃草稿', 'Discard draft')}
+              disabled={busy}
+              icon={<CloseOutlined />}
+              onClick={close}
+            />
+          </div>
+          {editor}
+        </section>
+      )}
+      <UnassignedCommands key={base} base={base} serverName={serverName} refresh={rows.reload} />
       <Load query={rows}>
-        {(list) =>
-          list?.length ? (
-            list.map((v) => (
-              <div className="line" key={v.id}>
-                <div>
-                  {v.name} <Tag>{v.enabled ? t('启用', 'Enabled') : t('停用', 'Disabled')}</Tag>
-                  <br />
-                  <small>{v.id}</small>
-                </div>
-                <div className="row">
-                  {!identity && (
-                    <Button
-                      onClick={() => {
-                        show(v)
-                      }}
-                    >
+        {(list) => {
+          if (draft && (!list?.length || list.every((v) => v.id === draft.id))) return null
+          if (!list?.length) return <Blank text={t('当前服务器还没有命令', 'No commands on this server')} />
+          const records = list
+            .filter((v) => v.id !== draft?.id)
+            .map((v) => ({ v, ...commandSummary(v) }))
+            .filter(({ v, trigger, aliases }) =>
+              [v.name, trigger, aliases].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
+            )
+          return records.length ? (
+            <div className={'command-cards ' + layout}>
+              {records.map(({ v, image, papi, trigger, reply }) => (
+                <div className={'line command-card' + (image ? ' is-image' : '')} key={v.id}>
+                  <div className="command-name">
+                    {image ? <PictureOutlined /> : <MessageOutlined />}
+                    <strong title={v.id}>{v.name}</strong>
+                    <Tag color={v.enabled ? 'success' : 'default'}>
+                      {v.enabled ? t('启用', 'Enabled') : t('停用', 'Disabled')}
+                    </Tag>
+                  </div>
+                  <div className="command-snippet">
+                    <code>{trigger}</code>
+                    <span>{reply}</span>
+                    {papi ? (
+                      <Tag color="orange">PAPI</Tag>
+                    ) : (
+                      !image && hasPapi(reply) && <Tag color="orange">{t('PAPI 原文', 'Literal PAPI')}</Tag>
+                    )}
+                  </div>
+                  <div className="row">
+                    <Button type="text" icon={<PlayCircleOutlined />} onClick={() => show(v)}>
                       {t('模拟', 'Simulate')}
                     </Button>
-                  )}
-                  <Button onClick={() => set({ ...v, detail: pretty(JSON.parse(v.detail)) })}>
-                    {t('编辑', 'Edit')}
-                  </Button>
-                  <Confirm
-                    label={t('删除', 'Delete')}
-                    question={t('永久删除 ', 'Permanently delete ') + v.name + '?'}
-                    action={async () => {
-                      await api(path + '/' + id(v.id), 'DELETE')
-                      rows.reload()
-                    }}
-                  />
+                    <Button
+                      disabled={!!draft}
+                      type="text"
+                      icon={<EditOutlined />}
+                      onClick={() => {
+                        setMode('text')
+                        set({ ...v, detail: migrationDraft(v.detail) })
+                      }}
+                    >
+                      {t('编辑', 'Edit')}
+                    </Button>
+                    <Confirm
+                      disabled={!!draft}
+                      icon={<DeleteOutlined />}
+                      label={t('删除', 'Delete')}
+                      question={t('永久删除 ', 'Permanently delete ') + v.name + '?'}
+                      action={async () => {
+                        await api(path + '/' + id(v.id), 'DELETE')
+                        rows.reload()
+                      }}
+                    />
+                  </div>
                 </div>
-              </div>
-            ))
+              ))}
+            </div>
           ) : (
-            <Blank />
+            <Blank text={t('没有匹配的命令', 'No matching commands')} />
           )
-        }
+        }}
       </Load>
-      {draft && (
-        <Modal
-          open
-          title={title}
-          width={810}
-          className="command-editor-modal"
-          mask={{ closable: false }}
-          confirmLoading={busy}
-          onCancel={() => {
-            set(undefined)
-            choose('')
-          }}
-          onOk={() =>
-            run(
-              async () => {
-                const detail = JSON.parse(draft.detail)
-                if (!identity) {
-                  if (target && !detail.conversations?.length)
-                    throw Error(t('请为副本选择目标会话', 'Choose target conversations for the copy'))
-                  await api(editBase + 'commands/validate', 'POST', { detail: draft.detail })
-                }
-                return api(
-                  (target ? editBase + 'commands' : path) + (draft.id ? '/' + id(draft.id) : ''),
-                  draft.id ? 'PUT' : 'POST',
-                  {
-                    name: draft.name,
-                    enabled: draft.enabled,
-                    detail: JSON.stringify(detail),
-                  },
-                )
-              },
-              () => {
-                set(undefined)
-                if (target) location.assign(serverHref(target, 'commands'))
-                choose('')
-                rows.reload()
-              },
-            )
-          }
-        >
-          <div className="stack command-editor-body">
-            <label>
-              {t('名称', 'Name')}
-              <Input value={draft.name} onChange={(e) => set({ ...draft, name: e.target.value })} />
-            </label>
-            <label>
-              <Switch checked={draft.enabled} onChange={(enabled) => set({ ...draft, enabled })} />{' '}
-              {t('启用', 'Enabled')}
-            </label>
-            <Studio
-              key={editBase}
-              base={editBase}
-              identity={identity}
-              draft={draft}
-              change={set}
-              copy={
-                !identity && draft.id
-                  ? (sid, d) => {
-                      choose(sid)
-                      set(d)
-                    }
-                  : undefined
-              }
-              target={target}
-            />
-            <details>
-              <summary>{t('高级配置', 'Advanced settings')} JSON</summary>
-              <Input.TextArea
-                rows={12}
-                value={draft.detail}
-                onChange={(e) => set({ ...draft, detail: e.target.value })}
-              />
-            </details>
-          </div>
-        </Modal>
-      )}
       {simulation && <Simulation base={base} command={simulation} close={() => show(undefined)} />}
     </Panel>
-  )
-}
-export function Commands(props: Props & { serverName?: string }) {
-  return (
-    <>
-      <Records {...props} />
-      <Records {...props} identity />
-    </>
   )
 }
 

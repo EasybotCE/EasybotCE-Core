@@ -215,6 +215,7 @@ func Run() (code int) {
 		logger.Error("插件恢复启动失败", "error", err)
 	}
 	commands := application.NewCommands(db, adapters, logs.New("commands"))
+	commands.SetPlaceholderResolver(bridges)
 	commands.SetExtensionPublisher(pluginManager.Events())
 	commands.SetPluginCommands(pluginManager)
 	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter")), renderContext))

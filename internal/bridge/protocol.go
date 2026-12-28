@@ -189,6 +189,7 @@ const (
 	ExecSyncSettingsUpdated = "SYNC_SETTINGS_UPDATED"
 	ExecSendToChat          = "SEND_TO_CHAT"
 	ExecRunCommand          = "RUN_COMMAND"
+	ExecPlaceholderQuery    = "PLACEHOLDER_API_QUERY"
 	ExecGetServerInfo       = "GET_SERVER_INFO"
 )
 
