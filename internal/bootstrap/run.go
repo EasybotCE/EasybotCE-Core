@@ -18,6 +18,7 @@ import (
 	"easybot/internal/application/events"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/gateway"
 	"easybot/internal/managedserver"
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
@@ -222,13 +223,16 @@ func Run() (code int) {
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)
 	router := bridge.NewRouter(db, bridges, adapters, bridgeLogger)
+	commands.SetGameExecutor(application.ServerGame{DB: db, Bridge: bridges, Local: managedServers}, router.CommandEvent)
 	handlers.Connect(adapters, router)
 	if err := adapters.StartEnabled(ctx); err != nil {
 		logger.Error("适配器初始化失败", "error", err)
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager, ManagedServers: managedServers}, writer)
+	gw := gateway.New(db.SaveGatewaySession, assetDir)
+	defer gw.Close()
+	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Gateway: gw, Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager, ManagedServers: managedServers}, writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),

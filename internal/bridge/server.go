@@ -1181,3 +1181,45 @@ func (s *session) callPacket(ctx context.Context, callbackID string, packet any)
 		return nil, ctx.Err()
 	}
 }
+
+var ErrPlayerUnsupported = errors.New("no player executor")
+var ErrPlayerOffline = errors.New("player offline")
+
+// Legacy Bukkit uses player_name only as PAPI context. Require explicit support
+// and keep capability, roster and command on one authenticated connection.
+func (m *Manager) RunBoundCommand(ctx context.Context, sid, player, line string) ([]byte, error) {
+	s := m.session(sid)
+	if s == nil || !m.canSend(s) || player == "" {
+		return nil, ErrServerOffline
+	}
+	query := func(op string, out any) bool {
+		id := uuid.NewString()
+		b, e := s.callPacket(ctx, id, map[string]any{"op": OpPacket, "callback_id": id, "exec_op": op})
+		return e == nil && json.Unmarshal(b, out) == nil
+	}
+	var profile struct {
+		Player bool `json:"supports_player_execution"`
+		Error  bool
+	}
+	if !query("GET_SERVER_INFO", &profile) || profile.Error || !profile.Player {
+		return nil, ErrPlayerUnsupported
+	}
+	var list struct {
+		List  []json.RawMessage
+		Error bool
+	}
+	if !query("PLAYER_LIST", &list) || list.Error {
+		return nil, ErrPlayerOffline
+	}
+	for _, raw := range list.List {
+		var p PlayerInfo
+		if json.Unmarshal(raw, &p) != nil {
+			_ = json.Unmarshal(raw, &p.PlayerName)
+		}
+		if p.PlayerName == player && m.canSend(s) && ctx.Err() == nil {
+			id := uuid.NewString()
+			return s.callPacket(ctx, id, map[string]any{"op": OpPacket, "callback_id": id, "exec_op": "RUN_PLAYER_COMMAND", "player_name": player, "command": line})
+		}
+	}
+	return nil, ErrPlayerOffline
+}

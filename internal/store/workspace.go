@@ -220,7 +220,7 @@ func (s *Store) LinkedServers(ctx context.Context, a, kind, peer string) ([]stri
 
 // SaveRelayWithLink never replaces permissions on a concurrently created link.
 func (s *Store) SaveRelayWithLink(ctx context.Context, sid, adapter, group string, item Record) (Record, error) {
-	if item.Kind != "sync-rules" || group == "" || len(group) > 128 {
+	if item.Kind != "routes" || group == "" || len(group) > 128 {
 		return item, errors.New("invalid relay")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

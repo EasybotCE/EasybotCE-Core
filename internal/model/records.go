@@ -45,5 +45,5 @@ var Kinds = map[string]bool{
 	"adapters":           true, "servers": true, "players": true, "social-accounts": true,
 	"groups": true, "whitelist": true, "blacklist": true, "commands": true,
 	"ai-providers": true, "image-templates": true, "plugins": true, "settings": true,
-	"sync-rules": true, "chat-images": true, "placeholders": true, "player-statistics": true, "skins": true,
+	"routes": true, "chat-images": true, "placeholders": true, "player-statistics": true, "skins": true,
 }

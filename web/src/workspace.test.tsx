@@ -6,7 +6,7 @@ import { Commands } from './ServerTools'
 import ServersPage from './Servers'
 import { legacyServerPath } from './serverRoutes'
 import Directory from './Directory'
-import Sync from './Sync'
+import Routes from './Routes'
 import { BindingForm } from './Policy'
 import Chats from './Chats'
 import Assets, { ScopedAssets } from './Assets'
@@ -268,18 +268,21 @@ test('a second binding save uses the first PUT response while its refresh is pen
 test('chat relay renders the correct server and chat endpoints', async () => {
   mock({
     chats: [group],
-    sync: [
+    'routes/topology': {revision:0, policy:{}, routes: [
       {
-        id: 'relay',
+        type:'message',enabled:true,id: 'relay',
         serverId: 'srvA',
         adapterId: 'bot',
         groupId: '100',
         state: 'offline',
         direction: 'social2mc',
       },
-    ],
+    ]},
   })
-  const { container } = render(<Sync servers={servers} />)
+  // jsdom does not implement SVG text measurement used for edge labels.
+  Object.defineProperty(SVGElement.prototype,'getBBox',{configurable:true,value:()=>new DOMRect(0,0,60,16)})
+  history.replaceState(null,'','/#/routes?view=messages')
+  const { container } = render(<Routes servers={servers} />)
   await screen.findByText(/Alpha ← Main/)
   expect(container.querySelector('[marker-start]')).toBeTruthy()
   expect(container.querySelector('[marker-end]')).toBeNull()

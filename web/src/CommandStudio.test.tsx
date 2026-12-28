@@ -94,7 +94,7 @@ test('command mode and PAPI are explicit, saving posts the actual action and per
   expect(toggle.getAttribute('aria-checked')).toBe('false')
   fireEvent.click(screen.getByRole('radio', { name: /^指令$|^Command$/ }))
   expect((saveButton() as HTMLButtonElement).disabled).toBe(true)
-  expect(screen.getByText(/群聊命令暂不能执行游戏指令|Chat commands cannot execute/)).toBeTruthy()
+  expect(screen.getByLabelText(/指令模板|Command template/)).toBeTruthy()
   fireEvent.click(screen.getByRole('radio', { name: 'PAPI' }))
   expect((saveButton() as HTMLButtonElement).disabled).toBe(false)
   expect(screen.getByRole('switch', { name: /PAPI 解析|Resolve PAPI/ }).getAttribute('aria-checked')).toBe(

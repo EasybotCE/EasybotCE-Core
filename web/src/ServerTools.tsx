@@ -21,20 +21,7 @@ import { serverHref } from './serverRoutes'
 import { Studio, DecisionView, type Decision, type EditorMode } from './Studio'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Input, Modal, Select, Switch, Tag, Segmented } from 'antd'
-import {
-  api,
-  Blank,
-  Confirm,
-  date,
-  id,
-  Load,
-  Panel,
-  pretty,
-  useAction,
-  useData,
-  useText,
-  type Server,
-} from './common'
+import { api, Blank, Confirm, date, id, Load, Panel, pretty, useAction, useData, useText, type Server } from './common'
 type Props = { base: string }
 type Binding = {
   id: string
@@ -80,13 +67,7 @@ function Audit({ path }: { path: string }) {
   return (
     <>
       <Button onClick={() => show(true)}>{t('审计', 'Audit')}</Button>
-      <Modal
-        open={open}
-        width={740}
-        title={t('审计记录', 'Audit history')}
-        footer={null}
-        onCancel={() => show(false)}
-      >
+      <Modal open={open} width={740} title={t('审计记录', 'Audit history')} footer={null} onCancel={() => show(false)}>
         <Load query={data}>
           {(v) =>
             v?.length ? (
@@ -154,8 +135,11 @@ export function Bindings({ base }: Props) {
             onClick={() =>
               run(async () =>
                 show(
-                  (await api<{ code: string }>(path + '/challenges', 'POST', { playerUuid: uuid.trim() }))
-                    .code,
+                  (
+                    await api<{ code: string }>(path + '/challenges', 'POST', {
+                      playerUuid: uuid.trim(),
+                    })
+                  ).code,
                 ),
               )
             }
@@ -177,7 +161,11 @@ export function Bindings({ base }: Props) {
             label={t('确认绑定', 'Bind')}
             question={t('将验证该绑定码并关联账号 ', 'Verify the code and link account ') + account + '?'}
             action={async () => {
-              await api(path + '/confirm', 'POST', { code, platformType: platform, accountId: account })
+              await api(path + '/confirm', 'POST', {
+                code,
+                platformType: platform,
+                accountId: account,
+              })
               show('')
               edit('')
               list.reload()
@@ -230,7 +218,7 @@ export function Links({ base }: Props) {
     { run, busy } = useAction()
   const impact = (v: Link) =>
     [
-      v.relayIds?.length ? t('将中断互通规则 ', 'Relays affected: ') + v.relayIds.join(', ') : '',
+      v.relayIds?.length ? t('将中断消息连接 ', 'Relays affected: ') + v.relayIds.join(', ') : '',
       v.cleanupReferenced ? t('该群清理策略将暂停。', 'This group’s cleanup policy will be paused.') : '',
     ]
       .filter(Boolean)
@@ -293,13 +281,19 @@ export function Links({ base }: Props) {
                   {v.linked && (
                     <Confirm
                       label={t('解除关联', 'Unlink')}
-                      question={[impact(v), t('确认解除关联？', 'Unlink this conversation?')]
-                        .filter(Boolean)
-                        .join(' ')}
+                      question={[impact(v), t('确认解除关联？', 'Unlink this conversation?')].filter(Boolean).join(' ')}
                       action={() => save({ ...v, linked: false })}
                     />
                   )}
-                  <Button onClick={() => set({ ...v, linked: true, enabled: v.linked ? v.enabled : true })}>
+                  <Button
+                    onClick={() =>
+                      set({
+                        ...v,
+                        linked: true,
+                        enabled: v.linked ? v.enabled : true,
+                      })
+                    }
+                  >
                     {v.linked ? t('配置', 'Configure') : t('关联', 'Link')}
                   </Button>
                 </div>
@@ -375,7 +369,9 @@ function Simulation({ base, command, close }: Props & { command: Server; close: 
       title={command.name}
       okText={t('模拟', 'Simulate')}
       confirmLoading={busy}
-      okButtonProps={{ disabled: !group || !content.trim() || !senderId.trim() }}
+      okButtonProps={{
+        disabled: !group || !content.trim() || !senderId.trim(),
+      }}
       onCancel={close}
       onOk={() =>
         run(async () => {
@@ -409,16 +405,8 @@ function Simulation({ base, command, close }: Props & { command: Server; close: 
             )
           }
         </Load>
-        <Input
-          value={senderId}
-          placeholder={t('发送者 ID', 'Sender ID')}
-          onChange={(e) => set(e.target.value)}
-        />
-        <Input
-          value={content}
-          placeholder={t('输入测试消息', 'Test message')}
-          onChange={(e) => edit(e.target.value)}
-        />
+        <Input value={senderId} placeholder={t('发送者 ID', 'Sender ID')} onChange={(e) => set(e.target.value)} />
+        <Input value={content} placeholder={t('输入测试消息', 'Test message')} onChange={(e) => edit(e.target.value)} />
         {result && <DecisionView decision={result} />}
       </div>
     </Modal>
@@ -428,12 +416,14 @@ function commandSummary(record: { detail: string }) {
   try {
     const c = JSON.parse(record.detail)
     const image = c.action?.type === 'image-template'
-    const reply = image ? c.action.itemKey : c.reply
+    const game = c.action?.type === 'minecraft'
+    const reply = game ? c.action.command : image ? c.action.itemKey : c.reply
     return {
       trigger: String(c.prefix || '') + String(c.keyword || ''),
       aliases: Array.isArray(c.aliases) ? c.aliases.join(' ') : '',
       reply: typeof reply === 'string' ? reply : '',
       image,
+      game,
       papi: c.action?.type === 'papi',
     }
   } catch {
@@ -452,9 +442,8 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
   const editBase = target ? 'servers/' + id(target) + '/' : base
   const [search, filter] = useState('')
   const [layout, switchLayout] = useState('grid')
-  const [commandPanel, showCommand] = useState(false)
-  const mode: EditorMode = commandPanel ? 'command' : draft && commandSummary(draft).papi ? 'papi' : 'text'
-  const setMode = (next: EditorMode) => showCommand(next === 'command')
+  const mode: EditorMode =
+    draft && commandSummary(draft).game ? 'command' : draft && commandSummary(draft).papi ? 'papi' : 'text'
   const serverId = decodeURIComponent(base.split('/')[1])
   const card = useRef<HTMLDivElement>(null)
   const editing = !!draft
@@ -464,25 +453,31 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
   const close = () => {
     set(undefined)
     choose('')
-    setMode('text')
   }
   const create = () => {
-    setMode('text')
     set({
       name: '',
       enabled: true,
-      detail: pretty({ keyword: '', match: 'exact', permission: 'all', reply: '', perMinute: 30 }),
+      detail: pretty({
+        keyword: '',
+        match: 'exact',
+        permission: 'all',
+        reply: '',
+        perMinute: 30,
+      }),
     })
   }
   const save = () => {
-    if (!draft || mode === 'command') return
+    if (!draft || (mode === 'command' && !commandSummary(draft).reply.trim())) return
     run(
       async () => {
         const detail = JSON.parse(draft.detail)
         if (!draft.name.trim()) throw Error(t('请填写命令名称', 'Enter a command name'))
         if (target && !detail.conversations?.length)
           throw Error(t('请为副本选择目标会话', 'Choose target conversations for the copy'))
-        await api(editBase + 'commands/validate', 'POST', { detail: draft.detail })
+        await api(editBase + 'commands/validate', 'POST', {
+          detail: draft.detail,
+        })
         return api(
           (target ? editBase + 'commands' : path) + (draft.id ? '/' + id(draft.id) : ''),
           draft.id ? 'PUT' : 'POST',
@@ -505,7 +500,6 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
     <div className="stack command-editor-body" inert={busy}>
       <Studio
         mode={mode}
-        setMode={setMode}
         key={editBase}
         base={editBase}
 
@@ -523,23 +517,14 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
       />
       <details>
         <summary>{t('高级配置', 'Advanced settings')} JSON</summary>
-        <Input.TextArea
-          rows={12}
-          value={draft.detail}
-          onChange={(e) => set({ ...draft, detail: e.target.value })}
-        />
+        <Input.TextArea rows={12} value={draft.detail} onChange={(e) => set({ ...draft, detail: e.target.value })} />
       </details>
     </div>
   )
-  const kind = mode === 'command' ? t('命令', 'Command') : mode === 'papi' ? 'PAPI' : t('文本', 'Text')
+  const kind = mode === 'command' ? t('指令', 'Command') : mode === 'papi' ? 'PAPI' : t('文本', 'Text')
   const enabled = draft && (
     <label className="command-enabled">
-      <Switch
-        size="small"
-        disabled={busy}
-        checked={draft.enabled}
-        onChange={(enabled) => set({ ...draft, enabled })}
-      />{' '}
+      <Switch size="small" disabled={busy} checked={draft.enabled} onChange={(enabled) => set({ ...draft, enabled })} />{' '}
       {t('启用', 'Enabled')}
     </label>
   )
@@ -578,8 +563,14 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
             value={layout}
             onChange={switchLayout}
             options={[
-              { value: 'grid', icon: <AppstoreOutlined aria-label={t('卡片', 'Grid')} /> },
-              { value: 'list', icon: <UnorderedListOutlined aria-label={t('列表', 'List')} /> },
+              {
+                value: 'grid',
+                icon: <AppstoreOutlined aria-label={t('卡片', 'Grid')} />,
+              },
+              {
+                value: 'list',
+                icon: <UnorderedListOutlined aria-label={t('列表', 'List')} />,
+              },
             ]}
           />
           <Audit path={path + '/audit'} />
@@ -603,7 +594,7 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
           type="primary"
           icon={<SaveOutlined />}
           loading={busy}
-          disabled={!draft || mode === 'command'}
+          disabled={!draft || (mode === 'command' && !commandSummary(draft).reply.trim())}
           onClick={save}
         >
           {t('保存', 'Save')}
@@ -615,13 +606,7 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
       {draft && (
         <section className={'command-draft ' + mode}>
           <div className="command-stripe">
-            {mode === 'command' ? (
-              <RocketOutlined />
-            ) : mode === 'papi' ? (
-              <CodeOutlined />
-            ) : (
-              <MessageOutlined />
-            )}
+            {mode === 'command' ? <RocketOutlined /> : mode === 'papi' ? <CodeOutlined /> : <MessageOutlined />}
             {name}
             {enabled}
             <span className="command-kind">{kind}</span>
@@ -677,7 +662,6 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
                       type="text"
                       icon={<EditOutlined />}
                       onClick={() => {
-                        setMode('text')
                         set({ ...v, detail: migrationDraft(v.detail) })
                       }}
                     >
@@ -707,7 +691,12 @@ export function Commands({ base, serverName }: Props & { serverName?: string }) 
   )
 }
 
-type LegacyCommand = { id: string; name: string; detail: string; reason?: string }
+type LegacyCommand = {
+  id: string
+  name: string
+  detail: string
+  reason?: string
+}
 
 function migrationDraft(raw: string) {
   try {
@@ -718,17 +707,11 @@ function migrationDraft(raw: string) {
   return raw
 }
 
-function UnassignedCommands({
-  base,
-  serverName,
-  refresh,
-}: Props & { serverName?: string; refresh: () => void }) {
+function UnassignedCommands({ base, serverName, refresh }: Props & { serverName?: string; refresh: () => void }) {
   const t = useText()
   const serverId = decodeURIComponent(base.split('/')[1])
   const [offset, page] = useState(0)
-  const rows = useData<LegacyCommand[]>(
-    `commands/unassigned?serverId=${id(serverId)}&limit=21&offset=${offset}`,
-  )
+  const rows = useData<LegacyCommand[]>(`commands/unassigned?serverId=${id(serverId)}&limit=21&offset=${offset}`)
   const { run, busy } = useAction()
   const [selected, select] = useState<LegacyCommand>()
   const [detail, edit] = useState('')

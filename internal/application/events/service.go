@@ -195,6 +195,9 @@ func (h *Service) handleBindingCommand(id string, event onebot11.Event) bool {
 		sid := db.ChallengeServer(h.ctx, strings.ToUpper(fields[1]))
 		if link, e := db.ServerSocialGroup(h.ctx, sid, id, event.MessageType, event.PeerID); e == nil && link.Enabled {
 			if p, e := db.BindingPolicy(h.ctx, sid); e == nil {
+				if bindErr == nil {
+					h.notify(sid, "binding", "")
+				}
 				custom := ""
 				switch {
 				case bindErr == nil:
@@ -220,6 +223,13 @@ func (h *Service) handleBindingCommand(id string, event onebot11.Event) bool {
 	return true
 }
 
+func (h *Service) notify(sid, k, name string) {
+	if n, ok := h.router.(interface {
+		Notify(string, string, string, string)
+	}); ok {
+		n.Notify(sid, "", k, name)
+	}
+}
 func (h *Service) BridgeCallbacks() bridge.Callbacks {
 	return bridge.Callbacks{
 		OnStartBind: func(serverID, playerName string) (model.BindingChallenge, error) {
@@ -255,6 +265,7 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 			}
 		},
 		OnReportPlayer: func(serverID string, player bridge.PlayerInfo) {
+			h.notify(serverID, "player", player.PlayerName)
 			h.observe(model.Observation{ServerID: serverID, Identity: player.PlayerUUID, Name: player.PlayerName})
 		},
 		OnEnterExit: func(serverID string, packet bridge.SyncEnterExitMessagePacket) {
@@ -270,14 +281,17 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 			}
 			h.observe(model.Observation{ServerID: serverID, Identity: identity, Name: packet.Player.PlayerName, Joined: packet.IsEnter})
 			h.bridgeLogger.Info("玩家状态变化", "player", packet.Player.PlayerName, "state", state, "server", serverID)
+			h.notify(serverID, strings.TrimPrefix(eventType, "server.player."), packet.Player.PlayerName)
 			h.publish(serverID, eventType, "bridge", packet.Player.PlayerUUID, map[string]any{
 				"playerName": packet.Player.PlayerName, "playerUuid": packet.Player.PlayerUUID,
 			})
 		},
 		OnDeath: func(serverID string, packet bridge.SyncDeathMessagePacket) {
+			h.notify(serverID, "death", packet.Player.PlayerName)
 			h.bridgeLogger.Info("玩家死亡", "server", serverID, "detail", packet.Raw)
 		},
 		OnState: func(serverID string, online bool) {
+			h.notify(serverID, "status", "")
 			if online {
 				h.bridgeLogger.Info("Minecraft 服务器已连接", "server", serverID)
 				h.publish(serverID, "bridge.connected", "bridge", "", map[string]any{})

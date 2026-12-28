@@ -15,7 +15,7 @@ import {
   type Server,
   type Servers,
 } from './common'
-import type { Chat, Relay } from './Sync'
+import type { Chat, Relay } from './Routes'
 import { serverHref } from './serverRoutes'
 type Rule = { op: string; servers?: string[]; children?: Rule[]; n?: number }
 type Policy = { rule: Rule; graceHours: number; exempt: string[]; version: string }
@@ -274,8 +274,8 @@ function Related({ server, chat, relay }: { server: Server; chat: Chat; relay?: 
                     ? t('允许命令', 'Commands') + ' ' + (v.allowedCommands.length || t('全部', 'All'))
                     : t('命令关闭', 'Commands off')}
               </a>
-              <a href={'#/sync?chat=' + id(JSON.stringify([chat.adapterId, chat.peerId]))}>
-                {t('互通', 'Relay')} · {relay?.state || '—'}
+              <a href={'#/routes?view=messages&chat=' + id(JSON.stringify([chat.adapterId, chat.peerId]))}>
+                {t('消息连接', 'Message route')} · {relay?.state || '—'}
               </a>
             </div>
           )
@@ -303,7 +303,7 @@ function Detail({ chat, servers }: { chat: Chat; servers: Servers }) {
     audit = useData<{ at: string; detail: Receipt & Policy }[]>(
       tab === 'audit' && supported ? base + 'audit' : '',
     ),
-    rules = useData<Relay[]>('sync')
+    rules = useData<Relay[]>('routes')
   const tabs = [
     ['overview', t('概览', 'Overview')],
     ['members', t('群成员', 'Members')],

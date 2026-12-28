@@ -1,10 +1,14 @@
 import { useId, useState } from 'react'
 import { Input, InputNumber, Select, Button, Switch, Alert, Tag, Segmented } from 'antd'
 import { api, id, pretty, useData, useText, useAction, type Server } from './common'
-import { PlusOutlined } from '@ant-design/icons'
 import { ReplyEditor } from './ReplyEditor'
 
-export type Decision = { allowed: boolean; matched: boolean; reason: string; reply?: string }
+export type Decision = {
+  allowed: boolean
+  matched: boolean
+  reason: string
+  reply?: string
+}
 type SimulationReport =
   | { result: Decision }
   | {
@@ -25,7 +29,17 @@ export function DecisionView({ decision: d }: { decision: Decision }) {
     group_command_not_allowed: t('不在会话允许列表中', 'Outside the conversation allowlist'),
     scope_denied: t('账号、会话或用户不在作用范围内', 'Account, conversation or user outside scope'),
     permission_denied: t('身份或权限条件不满足', 'Role or identity did not qualify'),
+    game_unsafe: t('参数或模板不安全', 'Unsafe template or arguments'),
+    player_unsupported: t('插件不支持玩家身份执行', 'Plugin cannot execute as player'),
+    player_offline: t('本服绑定玩家不在线', 'Bound player offline'),
+    game_unknown: t('指令结果未确认', 'Command result unconfirmed'),
+    game_submitted: t('已提交至服务器', 'Submitted to server'),
+    game_accepted: t('插件已接受', 'Accepted by plugin'),
+    game_result: t('插件返回执行结果', 'Plugin returned a result'),
     papi_offline: t('本服 Bridge 未连接', 'Server Bridge is offline'),
+    game_offline: 'Bridge 离线',
+    game_rejected: '插件拒绝了指令',
+    game_unavailable: '本服控制台不可用',
     papi_timeout: t('PAPI 查询超时', 'PAPI query timed out'),
     papi_unavailable: t('PAPI 查询服务不可用', 'PAPI query is unavailable'),
     papi_query_failed: t(
@@ -44,9 +58,7 @@ export function DecisionView({ decision: d }: { decision: Decision }) {
   return (
     <div>
       <Tag>{d.matched ? t('已命中', 'Matched') : t('未命中', 'No match')}</Tag>
-      <Tag color={d.allowed ? 'success' : 'warning'}>
-        {d.allowed ? t('允许', 'Allowed') : t('拒绝', 'Denied')}
-      </Tag>
+      <Tag color={d.allowed ? 'success' : 'warning'}>{d.allowed ? t('允许', 'Allowed') : t('拒绝', 'Denied')}</Tag>
       {!d.allowed && (reasons[d.reason] || d.reason)}
       {d.reply && <pre>{d.reply}</pre>}
     </div>
@@ -55,6 +67,8 @@ export function DecisionView({ decision: d }: { decision: Decision }) {
 type Peer = { adapterId: string; peerId: string; peerType: string }
 type Chat = Peer & { linked: boolean; name: string }
 type Action = {
+  command?: string
+  executor?: string
   type: string
   papiPlayer?: string
   templateId?: string
@@ -90,7 +104,6 @@ export type EditorMode = 'text' | 'command' | 'papi'
 
 export function Studio({
   mode,
-  setMode,
   draft,
   base,
   change,
@@ -98,7 +111,6 @@ export function Studio({
   target,
 }: {
   mode: EditorMode
-  setMode: (mode: EditorMode) => void
   draft: Draft
   base: string
   change: (d: Draft) => void
@@ -139,10 +151,10 @@ export function Studio({
     result(undefined)
   }
   const switchMode = (next: EditorMode) => {
-    setMode(next)
-    if (next === 'papi' && !image && action.type !== 'papi')
-      save({ action: { type: 'papi', papiPlayer: 'auto' } })
-    if (next === 'text' && action.type === 'papi') save({ action: { type: 'text' } })
+    if (next === 'command' && action.type !== 'minecraft')
+      save({ action: { type: 'minecraft', executor: 'player', command: '' } })
+    if (next === 'papi' && !image && action.type !== 'papi') save({ action: { type: 'papi', papiPlayer: 'auto' } })
+    if (next === 'text' && ['papi', 'minecraft'].includes(action.type || '')) save({ action: { type: 'text' } })
   }
   const chats = chatList.map((v) => ({
     value: peer(v),
@@ -170,7 +182,12 @@ export function Studio({
         base + 'commands/' + op,
         'POST',
         op === 'simulate'
-          ? { event, draftId: draft.id, detail: draft.detail, enabled: draft.enabled }
+          ? {
+              event,
+              draftId: draft.id,
+              detail: draft.detail,
+              enabled: draft.enabled,
+            }
           : { event },
       )
       result(response)
@@ -197,22 +214,59 @@ export function Studio({
         value={mode}
         options={[
           { value: 'text', label: t('文本', 'Text') },
-          { value: 'command', label: t('指令', 'Command') },
+          { value: 'command', disabled: image, label: t('指令', 'Command') },
           { value: 'papi', label: 'PAPI', disabled: image },
         ]}
         onChange={switchMode}
       />
       {mode === 'command' ? (
-        <div className="studio-unavailable">
-          <Button block type="dashed" disabled icon={<PlusOutlined />}>
-            {t('添加命令', 'Add command')}
-          </Button>
+        <div className="stack">
+          <label>
+            {t('执行身份', 'Execute as')}
+            <Select
+              value={action.executor}
+              options={[
+                {
+                  value: 'player',
+                  label: t('本服已绑定的在线玩家', 'Bound online player'),
+                },
+                {
+                  value: 'console',
+                  label: t('服务器控制台', 'Server console'),
+                },
+              ]}
+              onChange={(executor) => save({ action: { ...action, executor } })}
+            />
+          </label>
+          <label>
+            {t('指令模板', 'Command template')}
+            <Input
+              value={action.command}
+              maxLength={1024}
+              placeholder="say {arg1}"
+              onChange={(e) => save({ action: { ...action, command: e.target.value } })}
+            />
+          </label>
           <small>
             {t(
-              '群聊命令暂不能执行游戏指令。管理员可在服务器概览的控制台执行。',
-              'Chat commands cannot execute game commands yet. Administrators can run them from the server console.',
+              '参数使用 {arg1} 至 {arg32}，只接受字母、数字、下划线和短横线。请配置参数数量。',
+              'Use {arg1} through {arg32}. Set argument limits. Only letters, digits, underscores and hyphens are accepted.',
             )}
           </small>
+          <Alert
+            type="warning"
+            title={
+              action.executor === 'console'
+                ? t(
+                    '控制台拥有最高权限，请限制触发身份和会话。',
+                    'Console privileges. Restrict roles and conversations.',
+                  )
+                : t(
+                    '需要插件支持以玩家身份执行，玩家离线时拒绝。',
+                    'Requires player execution support and an online player.',
+                  )
+            }
+          />
         </div>
       ) : (
         <>
@@ -226,8 +280,14 @@ export function Studio({
                     value: 'auto',
                     label: t('自动 · %player_…% 使用绑定玩家', 'Auto · use bound player for %player_…%'),
                   },
-                  { value: 'bound', label: t('本服最早绑定的玩家', 'First player bound on this server') },
-                  { value: 'server', label: t('仅服务器 · 不传玩家', 'Server only · no player') },
+                  {
+                    value: 'bound',
+                    label: t('本服最早绑定的玩家', 'First player bound on this server'),
+                  },
+                  {
+                    value: 'server',
+                    label: t('仅服务器 · 不传玩家', 'Server only · no player'),
+                  },
                 ]}
                 onChange={(papiPlayer) => save({ action: { ...action, papiPlayer } })}
               />
@@ -250,7 +310,10 @@ export function Studio({
                 <Select
                   placeholder={t('子模板', 'Item')}
                   value={action.itemKey || undefined}
-                  options={items.data?.items?.map((i) => ({ label: i.name || i.key, value: i.key }))}
+                  options={items.data?.items?.map((i) => ({
+                    label: i.name || i.key,
+                    value: i.key,
+                  }))}
                   onChange={(itemKey) => save({ action: { ...action, itemKey } })}
                 />
               </div>
@@ -301,7 +364,11 @@ export function Studio({
                 }}
                 placeholder={t('选择角色', 'Select role')}
                 value={c.identityId || undefined}
-                options={roles.data?.map((r) => ({ value: r.id, label: r.name, disabled: !r.enabled }))}
+                options={roles.data?.map((r) => ({
+                  value: r.id,
+                  label: r.name,
+                  disabled: !r.enabled,
+                }))}
                 onChange={(identityId) => save({ identityId })}
               />
             )}
@@ -326,7 +393,9 @@ export function Studio({
                 checked={image}
                 onChange={(enabled) => {
                   if (image) keepImage(action)
-                  save({ action: enabled ? previousImage || { type: 'image-template' } : { type: 'text' } })
+                  save({
+                    action: enabled ? previousImage || { type: 'image-template' } : { type: 'text' },
+                  })
                 }}
               />
             </label>
@@ -345,11 +414,7 @@ export function Studio({
           <div className="studio-trigger">
             <label>
               {t('前缀', 'Prefix')}
-              <Input
-                placeholder="/"
-                value={c.prefix ?? ''}
-                onChange={(e) => save({ prefix: e.target.value })}
-              />
+              <Input placeholder="/" value={c.prefix ?? ''} onChange={(e) => save({ prefix: e.target.value })} />
             </label>
             <label>
               {t('关键词', 'Keyword')}
@@ -365,7 +430,10 @@ export function Studio({
                 value={c.match}
                 options={[
                   { value: 'exact', label: t('精确匹配', 'Exact') },
-                  { value: 'regex', label: t('正则表达式', 'Regular expression') },
+                  {
+                    value: 'regex',
+                    label: t('正则表达式', 'Regular expression'),
+                  },
                 ]}
                 onChange={(match) => save({ match, aliases: match === 'regex' ? [] : c.aliases })}
               />
@@ -403,7 +471,10 @@ export function Studio({
                     mode={i === 3 ? 'tags' : 'multiple'}
                     options={
                       i === 0
-                        ? accountList.map((a) => ({ value: a.id, label: a.name }))
+                        ? accountList.map((a) => ({
+                            value: a.id,
+                            label: a.name,
+                          }))
                         : i === 1
                           ? options(['group', 'channel', 'private'])
                           : i === 2
@@ -478,7 +549,7 @@ export function Studio({
             {['simulate', 'diagnose'].map((op, i) => (
               <Button
                 key={op}
-                disabled={mode === 'command' || !chat || !content.trim() || !senderId.trim() || busy}
+                disabled={!chat || !content.trim() || !senderId.trim() || busy}
                 onClick={() => simulate(op)}
               >
                 {i ? t('诊断已保存命令', 'Diagnose saved commands') : t('模拟当前草稿', 'Simulate draft')}

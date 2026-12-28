@@ -44,7 +44,7 @@ import { preference, api, go, id, Load, PagePath, PageBoundary, useData, useText
 import Dashboard from './Dashboard'
 import { legacyServerPath, serverPageLabels } from './serverRoutes'
 import './style.css'
-const Sync = lazy(() => import('./Sync'))
+const Routes = lazy(() => import('./Routes'))
 const Directory = lazy(() => import('./Directory'))
 const Servers = lazy(() => import('./Servers'))
 const Assets = lazy(() => import('./Assets'))
@@ -223,7 +223,7 @@ function Shell({ logout }: { logout: () => void }) {
     const change = () => {
       const legacy = legacyServerPath(location.hash)
       if (legacy) return location.replace(legacy)
-      if (['groups', 'sync'].includes(route().split(/[/?]/)[0])) reloadServers()
+      if (['groups', 'routes'].includes(route().split(/[/?]/)[0])) reloadServers()
       set(route())
       show(false)
       window.scrollTo(0, 0)
@@ -254,7 +254,7 @@ function Shell({ logout }: { logout: () => void }) {
     adapters: t('适配器', 'Adapters'),
     accounts: t('账号', 'Accounts'),
     groups: t('群聊管理', 'Group chats'),
-    sync: t('互通', 'Chat relay'),
+    routes: t('路由', 'Routing'),
     data: t('数据中心', 'Data center'),
     players: t('玩家档案', 'Player profiles'),
     people: t('社交账号', 'Social accounts'),
@@ -291,7 +291,7 @@ function Shell({ logout }: { logout: () => void }) {
         icon: <i className={'dot ' + s.bridge?.state} />,
       })),
     ]),
-    item('sync', <ApartmentOutlined />),
+    item('routes', <ApartmentOutlined />),
     item('data', <DatabaseOutlined />, [item('players'), item('people')]),
     item('logs', <FileTextOutlined />),
   ]
@@ -390,8 +390,8 @@ function Shell({ logout }: { logout: () => void }) {
               <Suspense fallback={<Spin />}>
                 {page === 'bindings' ? (
                   <Spin />
-                ) : page === 'sync' ? (
-                  <Sync servers={servers} />
+                ) : page === 'routes' ? (
+                  <Routes servers={servers} />
                 ) : page === 'players' || page === 'people' ? (
                   <Directory kind={page} servers={servers} />
                 ) : page === 'servers' ? (

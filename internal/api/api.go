@@ -14,6 +14,7 @@ import (
 	"easybot/internal/application"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/gateway"
 	"easybot/internal/managedserver"
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
@@ -108,6 +109,7 @@ type PluginResource struct {
 
 type ManagerOptions struct {
 	Router         *bridge.Router
+	Gateway        *gateway.Manager
 	Host           *runtime.HostMonitor
 	Download       *rendering.Download
 	Templates      TemplateManager
@@ -118,7 +120,7 @@ type ManagerOptions struct {
 
 type server struct {
 	cleanup         application.Cleanup
-	syncMu          sync.Mutex
+	routeMu         sync.Mutex
 	accessMu        sync.Mutex
 	managers        ManagerOptions
 	templates       TemplateManager

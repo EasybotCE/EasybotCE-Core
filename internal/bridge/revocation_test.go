@@ -112,7 +112,7 @@ func TestDisabledOrUnknownGroupCannotReceiveMinecraft(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				rule, _ := db.Get(ctx, "sync-rules", ruleID)
+				rule, _ := db.Get(ctx, "routes", ruleID)
 				rule.Detail = `{"serverId":"` + id + `","adapterId":"` + adapter + `","groupId":"unknown"}`
 				if _, err := db.Save(ctx, rule); err != nil {
 					t.Fatal(err)

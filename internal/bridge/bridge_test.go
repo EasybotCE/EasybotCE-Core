@@ -73,7 +73,7 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 		t.Fatal(err)
 	}
 	rule, err := db.Save(ctx, store.Record{
-		Kind:    "sync-rules",
+		Kind:    "routes",
 		Name:    "官方群 <-> 生存服",
 		Detail:  `{"serverId":"` + server.ID + `","adapterId":"` + adapter.ID + `","groupId":"999","direction":"both"}`,
 		Enabled: true,
@@ -270,7 +270,7 @@ func TestSocialImageRoutesKeepTextAroundImageInPlace(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			db, manager, router, _, _, ruleID := newTestStack(t)
 			if test.format != "" {
-				rule, err := db.Get(context.Background(), "sync-rules", ruleID)
+				rule, err := db.Get(context.Background(), "routes", ruleID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -910,18 +910,18 @@ func TestRouteCacheInvalidatesAfterConfigurationChange(t *testing.T) {
 	if got := len(router.routes()); got != 1 {
 		t.Fatalf("initial routes=%d", got)
 	}
-	rules, err := db.List(ctx, "sync-rules")
+	rules, err := db.List(ctx, "routes")
 	if err != nil || len(rules) != 1 {
 		t.Fatal(rules, err)
 	}
-	added, err := db.Save(ctx, store.Record{Kind: "sync-rules", Name: "第二条", Detail: rules[0].Detail, Enabled: true})
+	added, err := db.Save(ctx, store.Record{Kind: "routes", Name: "第二条", Detail: rules[0].Detail, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := len(router.routes()); got != 2 {
 		t.Fatalf("routes after adding a rule=%d", got)
 	}
-	if err := db.Delete(ctx, "sync-rules", added.ID); err != nil {
+	if err := db.Delete(ctx, "routes", added.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(router.routes()); got != 1 {
@@ -929,5 +929,15 @@ func TestRouteCacheInvalidatesAfterConfigurationChange(t *testing.T) {
 	}
 	if serverID == "" {
 		t.Fatal("missing server")
+	}
+}
+
+func TestRouteNotificationRedactedAndDeduplicated(t *testing.T) {
+	_, _, r, social, sid, id := newTestStack(t)
+	r.Notify(sid, "evt", "command", "private data")
+	r.Notify(sid, "evt", "command", "private data")
+	v, ok := social.last()
+	if !ok || strings.Contains(v.text, "private data") || !strings.Contains(v.text, "命令已处理") || len(r.Recent(id)) != 1 || r.Metrics()[id][0] != 1 {
+		t.Fatal(v, r.Recent(id))
 	}
 }
