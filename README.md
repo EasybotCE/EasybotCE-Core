@@ -79,7 +79,7 @@ node build.mjs
 
 ## 许可证与署名
 
-本仓库使用 [CC BY-NC 4.0（`CC-BY-NC-4.0`）](https://creativecommons.org/licenses/by-nc/4.0/) 许可证，该许可证不允许商业使用。分享或改编时，请注明 EasybotCE 及本仓库来源，附上许可证链接、标明改动，并保留已有作者、版权和许可声明。详见 [署名说明](AUTHORS.md)。
+本仓库使用 [GNU Affero General Public License v3.0（`AGPL-3.0-only`）](LICENSE) 许可证，允许商业使用。分发本软件或修改后的版本时，须遵守 AGPLv3，包括以相同许可证提供相应源代码；如果你修改了本程序并允许用户通过网络与其交互，还须向这些用户提供获取相应源代码的方式。许可证全文见 [LICENSE](LICENSE)，作者与署名说明见 [AUTHORS.md](AUTHORS.md)。
 
 ### Minecraft Bridge
 

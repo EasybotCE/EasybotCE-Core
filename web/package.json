@@ -2,6 +2,7 @@
   "name": "easybot-console",
   "private": true,
   "version": "0.1.2-dev.0",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "engines": {
     "node": ">=22.18"
