@@ -55,7 +55,7 @@ func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	if kind != "adapters" && kind != "servers" {
+	if kind != "adapters" && kind != "servers" && kind != "ai-providers" {
 		return items, nil
 	}
 	for i := range items {
@@ -95,6 +95,34 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 	if !recordKindAvailable(item.Kind) {
 		return Record{}, unavailableRecordKind()
 	}
+	if item.Kind == "ai-providers" {
+		normalized, err := applyAIProvider(item, "")
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiModelKind {
+		normalized, err := s.applyAIModel(ctx, item, nil)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiChatKind {
+		normalized, err := s.applyAIChat(ctx, item, nil)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiSkillKind {
+		normalized, err := s.applyAISkill(item)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
 	if item.Kind == "servers" {
 		detail, err := ensureServerToken(item.Detail)
 		if err != nil {
@@ -130,6 +158,46 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 	}
 	if !recordKindAvailable(item.Kind) {
 		return Record{}, unavailableRecordKind()
+	}
+	if item.Kind == "ai-providers" {
+		existing, err := s.repository.Get(ctx, "ai-providers", item.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		normalized, err := applyAIProvider(item, existing.Detail)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiModelKind {
+		existing, err := s.repository.Get(ctx, aiModelKind, item.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		normalized, err := s.applyAIModel(ctx, item, &existing)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiChatKind {
+		existing, err := s.repository.Get(ctx, aiChatKind, item.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		normalized, err := s.applyAIChat(ctx, item, &existing)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiSkillKind {
+		normalized, err := s.applyAISkill(item)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
 	}
 	revoke := false
 	if item.Kind == "servers" {
@@ -168,6 +236,9 @@ func (s *Records) Delete(ctx context.Context, kind, id string) error {
 	if !recordKindAvailable(kind) {
 		return unavailableRecordKind()
 	}
+	if err := s.rejectAIReference(ctx, kind, id); err != nil {
+		return err
+	}
 	if err := s.repository.Delete(ctx, kind, id); err != nil {
 		return err
 	}
@@ -187,6 +258,8 @@ func publicRecord(item Record) (Record, error) {
 	switch item.Kind {
 	case "adapters":
 		return publicAdapterRecord(item), nil
+	case "ai-providers":
+		return publicAIProviderRecord(item), nil
 	case "servers":
 		detail, err := RedactServerToken(item.Detail)
 		if err != nil {

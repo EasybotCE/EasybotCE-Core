@@ -51,6 +51,9 @@ const Servers = lazy(() => import('./Servers'))
 const Assets = lazy(() => import('./Assets'))
 const Adapters = lazy(() => import('./Adapters'))
 const Logs = lazy(() => import('./Logs'))
+const AiModels = lazy(() => import('./AiModels'))
+const AiChats = lazy(() => import('./AiChats'))
+const AiSkills = lazy(() => import('./AiSkills'))
 
 function media(query: string) {
   return matchMedia(query).matches
@@ -240,13 +243,19 @@ function Shell({ logout, dark }: { logout: () => void; dark: boolean }) {
     params.delete('page')
     location.replace('#/players?' + params)
   }, [path])
-  const [page, sid, section = 'overview'] = path.split('?')[0].split('/')
+  const [rawPage, sid, section = 'overview'] = path.split('?')[0].split('/')
+  // 旧的一级“AI 运维”入口指向二级菜单中的 AI 运维页。
+  const page = rawPage === 'ai' ? 'ai-ops' : rawPage
   const serverDetail = page === 'servers' && !!sid
   const drawerNavigation = mobile || serverDetail
   const selected = page === 'servers' && sid ? page + '/' + sid : page
   const labels: Record<string, string> = {
     dashboard: t('仪表盘', 'Dashboard'),
-    ai: t('AI 运维', 'AI operations'),
+    ai: t('AI', 'AI'),
+    'ai-models': t('AI 模型配置', 'AI model settings'),
+    'ai-chat': t('AI 对话', 'AI chat'),
+    'ai-ops': t('AI 运维', 'AI operations'),
+    'ai-skills': t('Skill 配置', 'Skills'),
     templates: t('图片模板', 'Image templates'),
     renderer: t('渲染器', 'Renderer'),
     market: t('模板市场', 'Template market'),
@@ -281,7 +290,7 @@ function Shell({ logout, dark }: { logout: () => void; dark: boolean }) {
   })
   const items: MenuProps['items'] = [
     item('dashboard', <DashboardOutlined />),
-    { ...soon('ai'), icon: <RobotOutlined /> },
+    item('ai', <RobotOutlined />, [item('ai-models'), item('ai-chat'), soon('ai-ops'), item('ai-skills')]),
     item('templates', <PictureOutlined />, [item('renderer'), soon('market')]),
     item('extensions', <AppstoreOutlined />, [item('plugins'), soon('store')]),
     item('adapters', <ApiOutlined />, [item('accounts'), item('groups')]),
@@ -390,7 +399,13 @@ function Shell({ logout, dark }: { logout: () => void; dark: boolean }) {
                 />
               )}
               <Suspense fallback={<Spin />}>
-                {page === 'bindings' ? (
+                {page === 'ai-models' ? (
+                  <AiModels />
+                ) : page === 'ai-chat' ? (
+                  <AiChats />
+                ) : page === 'ai-skills' ? (
+                  <AiSkills />
+                ) : page === 'bindings' ? (
                   <Spin />
                 ) : page === 'routes' ? (
                   <Routes servers={servers} />

@@ -1,0 +1,231 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func seedAIRefs(repo *recordRepositoryFake) {
+	repo.items["provider-1"] = Record{ID: "provider-1", Kind: "ai-providers", Name: "供应商一", Detail: `{"provider":"openai","baseUrl":"https://api.openai.com/v1"}`, Enabled: true}
+	repo.items["provider-2"] = Record{ID: "provider-2", Kind: "ai-providers", Name: "供应商二", Detail: `{}`, Enabled: true}
+	repo.items["model-1"] = Record{ID: "model-1", Kind: "ai-models", Name: "通用模型", Detail: `{"providerId":"provider-1","model":"gpt-4o-mini"}`, Enabled: true}
+	repo.items["model-2"] = Record{ID: "model-2", Kind: "ai-models", Name: "备用模型", Detail: `{"providerId":"provider-2","model":"gpt-4o"}`, Enabled: true}
+	repo.items["skill-1"] = Record{ID: "skill-1", Kind: "ai-skills", Name: "服务器状态", Detail: `{}`, Enabled: true}
+	repo.items["skill-2"] = Record{ID: "skill-2", Kind: "ai-skills", Name: "玩家查询", Detail: `{}`, Enabled: true}
+}
+
+func aiChatRecord(name string, cfg aiChatConfig) Record {
+	detail, _ := json.Marshal(cfg)
+	return Record{Kind: "ai-chats", Name: name, Detail: string(detail), Enabled: true}
+}
+
+func decodeAIChatDetail(t *testing.T, detail string) aiChatConfig {
+	t.Helper()
+	var cfg aiChatConfig
+	if err := json.Unmarshal([]byte(detail), &cfg); err != nil {
+		t.Fatalf("detail %q is not valid JSON: %v", detail, err)
+	}
+	return cfg
+}
+
+func validAIChatConfig() aiChatConfig {
+	temperature, topP := 0.5, 0.9
+	return aiChatConfig{
+		AdapterID:        "adapter-1",
+		PeerType:         "group",
+		PeerID:           "10001",
+		ModelID:          "model-1",
+		SystemPrompt:     "本群是测试群。",
+		SystemPromptMode: aiPromptOverride,
+		Skills:           []string{"skill-1", "skill-1", "skill-2"},
+		MessagePrefix:    "  ai ",
+		Temperature:      &temperature,
+		TopP:             &topP,
+	}
+}
+
+func TestAIChatCreateNormalizesAndUpdateKeepsOverrides(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	seedAIRefs(repo)
+	service := NewRecords(repo)
+	ctx := context.Background()
+	created, err := service.Create(ctx, aiChatRecord("  测试群配置  ", validAIChatConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Name != "测试群配置" {
+		t.Fatalf("name = %q, want trimmed name", created.Name)
+	}
+	stored := decodeAIChatDetail(t, repo.items[created.ID].Detail)
+	if stored.MessagePrefix != "ai" {
+		t.Fatalf("messagePrefix = %q, want trimmed prefix", stored.MessagePrefix)
+	}
+	if len(stored.Skills) != 2 || stored.Skills[0] != "skill-1" || stored.Skills[1] != "skill-2" {
+		t.Fatalf("skills = %v, want deduplicated order [skill-1 skill-2]", stored.Skills)
+	}
+	if stored.Temperature == nil || *stored.Temperature != 0.5 || stored.TopP == nil || *stored.TopP != 0.9 {
+		t.Fatalf("overrides lost: %s", repo.items[created.ID].Detail)
+	}
+	if stored.TopK != nil || stored.PresencePenalty != nil || stored.FrequencyPenalty != nil {
+		t.Fatalf("unset overrides should stay absent: %s", repo.items[created.ID].Detail)
+	}
+
+	cfg := validAIChatConfig()
+	cfg.SystemPromptMode = ""
+	cfg.Temperature = nil
+	cfg.TopP = nil
+	topK := 20.0
+	cfg.TopK = &topK
+	update := aiChatRecord("测试群配置", cfg)
+	update.ID = created.ID
+	if _, err := service.Update(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+	saved := decodeAIChatDetail(t, repo.items[created.ID].Detail)
+	if saved.SystemPromptMode != aiPromptAppend {
+		t.Fatalf("empty mode = %q, want default append", saved.SystemPromptMode)
+	}
+	if saved.Temperature != nil || saved.TopP != nil {
+		t.Fatalf("removed overrides persisted: %s", repo.items[created.ID].Detail)
+	}
+	if saved.TopK == nil || *saved.TopK != 20 {
+		t.Fatalf("topK override missing: %s", repo.items[created.ID].Detail)
+	}
+
+	moved := aiChatRecord("测试群配置", cfg)
+	moved.ID = created.ID
+	movedCfg := validAIChatConfig()
+	movedCfg.PeerID = "20002"
+	movedDetail, _ := json.Marshal(movedCfg)
+	moved.Detail = string(movedDetail)
+	_, err = service.Update(ctx, moved)
+	requireValidation(t, err, "不能修改配置所属的群聊")
+}
+
+func TestAIChatValidation(t *testing.T) {
+	mutate := func(fn func(*aiChatConfig)) Record {
+		cfg := validAIChatConfig()
+		fn(&cfg)
+		return aiChatRecord("测试群配置", cfg)
+	}
+	manySkills := make([]string, 51)
+	for i := range manySkills {
+		manySkills[i] = "skill-" + strings.Repeat("x", i%3) + string(rune('a'+i%26)) + string(rune('a'+i/26))
+	}
+	cases := []struct {
+		name    string
+		record  Record
+		message string
+	}{
+		{"missing name", aiChatRecord("", validAIChatConfig()), "请填写配置名称"},
+		{"long name", aiChatRecord(strings.Repeat("群", 81), validAIChatConfig()), "配置名称不能超过 80 个字符"},
+		{"invalid detail", Record{Kind: "ai-chats", Name: "测试群配置", Detail: "{"}, "AI 对话配置格式无效"},
+		{"missing adapter", mutate(func(c *aiChatConfig) { c.AdapterID = "  " }), "适配器标识无效"},
+		{"invalid peer type", mutate(func(c *aiChatConfig) { c.PeerType = "private" }), "会话类型无效"},
+		{"missing peer", mutate(func(c *aiChatConfig) { c.PeerID = "" }), "群聊标识无效"},
+		{"missing model", mutate(func(c *aiChatConfig) { c.ModelID = "" }), "请选择模型"},
+		{"long model id", mutate(func(c *aiChatConfig) { c.ModelID = strings.Repeat("m", 121) }), "模型标识无效"},
+		{"unknown model", mutate(func(c *aiChatConfig) { c.ModelID = "missing" }), "所选模型不存在"},
+		{"invalid prompt mode", mutate(func(c *aiChatConfig) { c.SystemPromptMode = "replace" }), "系统提示词模式无效"},
+		{"long system prompt", mutate(func(c *aiChatConfig) { c.SystemPrompt = strings.Repeat("a", 32001) }), "系统提示词不能超过 32000 个字符"},
+		{"too many skills", mutate(func(c *aiChatConfig) { c.Skills = manySkills }), "最多启用 50 个 Skill"},
+		{"blank skill id", mutate(func(c *aiChatConfig) { c.Skills = []string{" "} }), "Skill 标识无效"},
+		{"unknown skill", mutate(func(c *aiChatConfig) { c.Skills = []string{"missing"} }), "所选 Skill 不存在"},
+		{"long prefix", mutate(func(c *aiChatConfig) { c.MessagePrefix = strings.Repeat("a", 31) }), "消息前缀不能超过 30 个字符"},
+		{"prefix whitespace", mutate(func(c *aiChatConfig) { c.MessagePrefix = "a b" }), "消息前缀不能包含空白或控制字符"},
+		{"temperature out of range", mutate(func(c *aiChatConfig) { v := 2.5; c.Temperature = &v }), "温度需在 0 到 2 之间"},
+		{"top p out of range", mutate(func(c *aiChatConfig) { v := 1.5; c.TopP = &v }), "Top P 需在 0 到 1 之间"},
+		{"top k fractional", mutate(func(c *aiChatConfig) { v := 1.5; c.TopK = &v }), "Top K 需为 0 到 200 之间的整数"},
+		{"top k out of range", mutate(func(c *aiChatConfig) { v := 201.0; c.TopK = &v }), "Top K 需为 0 到 200 之间的整数"},
+		{"presence out of range", mutate(func(c *aiChatConfig) { v := -3.0; c.PresencePenalty = &v }), "出现惩罚需在 -2 到 2 之间"},
+		{"frequency out of range", mutate(func(c *aiChatConfig) { v := 2.1; c.FrequencyPenalty = &v }), "频率惩罚需在 -2 到 2 之间"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRecordRepositoryFake()
+			seedAIRefs(repo)
+			service := NewRecords(repo)
+			_, err := service.Create(context.Background(), tc.record)
+			requireValidation(t, err, tc.message)
+			if repo.saves != 0 {
+				t.Fatal("invalid chat config reached persistence")
+			}
+		})
+	}
+}
+
+func TestAIChatRejectsDuplicateGroupConfig(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	seedAIRefs(repo)
+	service := NewRecords(repo)
+	ctx := context.Background()
+	first, err := service.Create(ctx, aiChatRecord("群 A", validAIChatConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Create(ctx, aiChatRecord("群 A 重复", validAIChatConfig()))
+	requireValidation(t, err, "该群聊已存在 AI 对话配置")
+
+	other := aiChatRecord("群 B", validAIChatConfig())
+	otherCfg := validAIChatConfig()
+	otherCfg.PeerID = "20002"
+	otherDetail, _ := json.Marshal(otherCfg)
+	other.Detail = string(otherDetail)
+	if _, err := service.Create(ctx, other); err != nil {
+		t.Fatalf("different group should be accepted: %v", err)
+	}
+
+	update := aiChatRecord("群 A 更新", validAIChatConfig())
+	update.ID = first.ID
+	if _, err := service.Update(ctx, update); err != nil {
+		t.Fatalf("updating own config should not conflict with itself: %v", err)
+	}
+	channels := aiChatRecord("频道", validAIChatConfig())
+	channelCfg := validAIChatConfig()
+	channelCfg.PeerType = "channel"
+	channelDetail, _ := json.Marshal(channelCfg)
+	channels.Detail = string(channelDetail)
+	if _, err := service.Create(ctx, channels); err != nil {
+		t.Fatalf("channel config for the same peer id should be accepted: %v", err)
+	}
+}
+
+func TestAIChatBlocksDeletingReferencedProviderModelAndSkill(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	seedAIRefs(repo)
+	service := NewRecords(repo)
+	ctx := context.Background()
+	chat, err := service.Create(ctx, aiChatRecord("群 A", validAIChatConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = service.Delete(ctx, "ai-providers", "provider-1")
+	requireValidation(t, err, "该供应商下仍有模型，请先删除对应模型")
+	err = service.Delete(ctx, "ai-models", "model-1")
+	requireValidation(t, err, "该模型正被 AI 对话配置引用，请先在 AI 对话中更换模型")
+	err = service.Delete(ctx, "ai-skills", "skill-1")
+	requireValidation(t, err, "该 Skill 正被 AI 对话配置启用，请先在 AI 对话中停用该 Skill")
+	if repo.deletes != 0 {
+		t.Fatal("referenced records were deleted")
+	}
+	if err := service.Delete(ctx, "ai-models", "model-2"); err != nil {
+		t.Fatalf("unreferenced model should be deletable: %v", err)
+	}
+	if err := service.Delete(ctx, "ai-providers", "provider-2"); err != nil {
+		t.Fatalf("provider without models should be deletable: %v", err)
+	}
+	if err := service.Delete(ctx, "ai-chats", chat.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Delete(ctx, "ai-models", "model-1"); err != nil {
+		t.Fatalf("model should be deletable after chat config removal: %v", err)
+	}
+	if err := service.Delete(ctx, "ai-providers", "provider-1"); err != nil {
+		t.Fatalf("provider should be deletable after its models are removed: %v", err)
+	}
+	if err := service.Delete(ctx, "ai-skills", "skill-1"); err != nil {
+		t.Fatalf("skill should be deletable after chat config removal: %v", err)
+	}
+}
