@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -135,6 +136,8 @@ func TestAIChatValidation(t *testing.T) {
 		{"unknown skill", mutate(func(c *aiChatConfig) { c.Skills = []string{"missing"} }), "所选 Skill 不存在"},
 		{"long prefix", mutate(func(c *aiChatConfig) { c.MessagePrefix = strings.Repeat("a", 31) }), "消息前缀不能超过 30 个字符"},
 		{"prefix whitespace", mutate(func(c *aiChatConfig) { c.MessagePrefix = "a b" }), "消息前缀不能包含空白或控制字符"},
+		{"context rounds below unlimited", mutate(func(c *aiChatConfig) { v := -2; c.MaxContextRounds = &v }), "最大上下文轮数需为 -1（无上限）或 0 到 100 之间的整数"},
+		{"context rounds too large", mutate(func(c *aiChatConfig) { v := 101; c.MaxContextRounds = &v }), "最大上下文轮数需为 -1（无上限）或 0 到 100 之间的整数"},
 		{"temperature out of range", mutate(func(c *aiChatConfig) { v := 2.5; c.Temperature = &v }), "温度需在 0 到 2 之间"},
 		{"top p out of range", mutate(func(c *aiChatConfig) { v := 1.5; c.TopP = &v }), "Top P 需在 0 到 1 之间"},
 		{"top k fractional", mutate(func(c *aiChatConfig) { v := 1.5; c.TopK = &v }), "Top K 需为 0 到 200 之间的整数"},
@@ -227,5 +230,50 @@ func TestAIChatBlocksDeletingReferencedProviderModelAndSkill(t *testing.T) {
 	}
 	if err := service.Delete(ctx, "ai-skills", "skill-1"); err != nil {
 		t.Fatalf("skill should be deletable after chat config removal: %v", err)
+	}
+}
+
+func TestAIChatContextRoundsModesAndDefault(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	seedAIRefs(repo)
+	service := NewRecords(repo)
+	ctx := context.Background()
+
+	// 缺省未配置时默认保留 10 轮。
+	created, err := service.Create(ctx, aiChatRecord("测试群配置", validAIChatConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := decodeAIChatDetail(t, repo.items[created.ID].Detail)
+	if saved.MaxContextRounds == nil || *saved.MaxContextRounds != defaultAIContextRounds {
+		t.Fatalf("maxContextRounds = %v, want default %d", saved.MaxContextRounds, defaultAIContextRounds)
+	}
+
+	for _, want := range []int{0, -1, 1, 25, 100} {
+		rounds := want
+		cfg := validAIChatConfig()
+		cfg.MaxContextRounds = &rounds
+		cfg.PeerID = "round-" + strconv.Itoa(want)
+		rec, err := service.Create(ctx, aiChatRecord("群配置", cfg))
+		if err != nil {
+			t.Fatalf("rounds=%d create failed: %v", want, err)
+		}
+		got := decodeAIChatDetail(t, repo.items[rec.ID].Detail)
+		if got.MaxContextRounds == nil || *got.MaxContextRounds != want {
+			t.Fatalf("rounds = %v, want %d", got.MaxContextRounds, want)
+		}
+	}
+
+	zero := 0
+	updateCfg := validAIChatConfig()
+	updateCfg.MaxContextRounds = &zero
+	update := aiChatRecord("测试群配置", updateCfg)
+	update.ID = created.ID
+	if _, err := service.Update(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+	updated := decodeAIChatDetail(t, repo.items[created.ID].Detail)
+	if updated.MaxContextRounds == nil || *updated.MaxContextRounds != 0 {
+		t.Fatalf("updated maxContextRounds = %v, want 0", updated.MaxContextRounds)
 	}
 }

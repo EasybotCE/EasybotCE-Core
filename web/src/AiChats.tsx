@@ -11,6 +11,7 @@ import {
   type AiProviderRecord,
 } from './aiProviders'
 import {
+  aiContextRounds,
   aiSamplingFields,
   buildAiChatPayload,
   chatKey,
@@ -433,6 +434,43 @@ function Workspace({
                   {t(
                     '群消息以此前缀开头时触发 AI 对话，例如 ai 或 bot；不能包含空格。留空表示不使用消息前缀触发。',
                     'Messages starting with this prefix trigger AI chat, e.g. ai or bot; spaces are not allowed. Leave empty to not use a message prefix.',
+                  )}
+                </small>
+              </label>
+            </div>
+
+            <div className="form-section">
+              <h3>{t('上下文', 'Context')}</h3>
+              <label>
+                {t('最大上下文轮数', 'Max context rounds')}
+                <InputNumber
+                  controls
+                  precision={0}
+                  min={aiContextRounds.min}
+                  max={aiContextRounds.max}
+                  step={1}
+                  disabled={busy}
+                  value={draft.maxContextRounds}
+                  aria-label={t('最大上下文轮数', 'Max context rounds')}
+                  status={showErrors && errors.maxContextRounds ? 'error' : undefined}
+                  onChange={(value) => update({ maxContextRounds: Number(value ?? 0) })}
+                />
+                {fieldError('maxContextRounds')}
+                <small className="field-help">
+                  {draft.maxContextRounds === 0
+                    ? t(
+                        '当前为 0：每次对话都是新对话，不携带历史上下文。',
+                        'Currently 0: every message starts a new conversation without history.',
+                      )
+                    : draft.maxContextRounds === -1
+                      ? t('当前为 -1：不限制上下文轮数。', 'Currently -1: unlimited context rounds.')
+                      : t(
+                          `当前保留最近 ${draft.maxContextRounds} 轮对话作为上下文。`,
+                          `Currently keeps the latest ${draft.maxContextRounds} rounds as context.`,
+                        )}{' '}
+                  {t(
+                    '0 为每次新对话，-1 为无上限，正整数为保留的最近轮数。',
+                    '0 starts a new conversation each time, -1 is unlimited, and a positive integer keeps that many recent rounds.',
                   )}
                 </small>
               </label>

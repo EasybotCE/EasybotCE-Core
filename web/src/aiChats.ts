@@ -12,6 +12,7 @@ export type AiChatDetail = {
   systemPromptMode?: 'override' | 'append'
   skills?: string[]
   messagePrefix?: string
+  maxContextRounds?: number | null
   temperature?: number | null
   topP?: number | null
   topK?: number | null
@@ -48,9 +49,13 @@ export type AiChatDraft = {
   systemPromptMode: PromptMode
   skills: string[]
   messagePrefix: string
+  maxContextRounds: number
   overrides: Record<AiSamplingKey, boolean>
   values: AiSamplingValues
 }
+
+// 最大上下文轮数：0 表示每次对话都是新对话，-1 表示无上限，正整数为指定的最近轮数；未配置时默认保留 10 轮。
+export const aiContextRounds = { min: -1, max: 100, default: 10 }
 
 export type AiSamplingFieldMeta = {
   key: AiSamplingKey
@@ -194,6 +199,18 @@ const allOverridesOff = (): Record<AiSamplingKey, boolean> => ({
   frequencyPenalty: false,
 })
 
+function normalizeContextRounds(value: unknown): number {
+  if (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= aiContextRounds.min &&
+    value <= aiContextRounds.max
+  ) {
+    return value
+  }
+  return aiContextRounds.default
+}
+
 export function emptyChatDraft(modelId = '', model?: AiModelRecord): AiChatDraft {
   return {
     enabled: false,
@@ -202,6 +219,7 @@ export function emptyChatDraft(modelId = '', model?: AiModelRecord): AiChatDraft
     systemPromptMode: 'append',
     skills: [],
     messagePrefix: '',
+    maxContextRounds: aiContextRounds.default,
     overrides: allOverridesOff(),
     values: inheritedSampling(model).values,
   }
@@ -224,6 +242,7 @@ export function draftFromChatRecord(record: AiChatRecord, model?: AiModelRecord)
     systemPromptMode: detail.systemPromptMode === 'override' ? 'override' : 'append',
     skills: Array.isArray(detail.skills) ? detail.skills.filter((skill): skill is string => typeof skill === 'string') : [],
     messagePrefix: detail.messagePrefix || '',
+    maxContextRounds: normalizeContextRounds(detail.maxContextRounds),
     overrides,
     values,
   }
@@ -259,6 +278,15 @@ export function validateAiChatDraft(draft: AiChatDraft, t: AiText): Record<strin
   else if (hasWhitespaceOrControl(prefix))
     errors.messagePrefix = t('消息前缀不能包含空白或控制字符', 'Message prefix cannot contain whitespace or control characters')
   if (new Set(draft.skills).size > 50) errors.skills = t('最多启用 50 个 Skill', 'At most 50 skills can be enabled')
+  if (
+    !Number.isInteger(draft.maxContextRounds) ||
+    draft.maxContextRounds < aiContextRounds.min ||
+    draft.maxContextRounds > aiContextRounds.max
+  )
+    errors.maxContextRounds = t(
+      '最大上下文轮数需为 -1（无上限）或 0 到 100 之间的整数',
+      'Max context rounds must be -1 (unlimited) or an integer between 0 and 100',
+    )
   for (const meta of aiSamplingFields) {
     if (!draft.overrides[meta.key]) continue
     const value = draft.values[meta.key]
@@ -284,6 +312,7 @@ export function buildAiChatPayload(chat: AiChatTarget, draft: AiChatDraft): { na
     systemPromptMode: draft.systemPromptMode,
     skills: Array.from(new Set(draft.skills)),
     messagePrefix: draft.messagePrefix.trim(),
+    maxContextRounds: draft.maxContextRounds,
   }
   for (const meta of aiSamplingFields) {
     if (draft.overrides[meta.key]) detail[meta.key] = tidyNumber(draft.values[meta.key])

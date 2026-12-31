@@ -218,6 +218,11 @@ test('sampling defaults follow the selected model and drafts keep overrides', ()
   expect(draft.systemPromptMode).toBe('override')
   expect(draft.skills).toEqual(['skill-1'])
   expect(draft.messagePrefix).toBe('ai')
+  expect(draft.maxContextRounds).toBe(10)
+  expect(draftFromChatRecord(existingRecord({ maxContextRounds: 0 }, true), modelRecord).maxContextRounds).toBe(0)
+  expect(draftFromChatRecord(existingRecord({ maxContextRounds: -1 }, true), modelRecord).maxContextRounds).toBe(-1)
+  expect(draftFromChatRecord(existingRecord({ maxContextRounds: 25 }, true), modelRecord).maxContextRounds).toBe(25)
+  expect(draftFromChatRecord(existingRecord({ maxContextRounds: 101 }, true), modelRecord).maxContextRounds).toBe(10)
   expect(draft.overrides.topP).toBe(true)
   expect(draft.overrides.temperature).toBe(false)
   expect(draft.values.topP).toBe(0.4)
@@ -226,6 +231,7 @@ test('sampling defaults follow the selected model and drafts keep overrides', ()
   const fresh = emptyChatDraft('model-1', modelRecord)
   expect(fresh.enabled).toBe(false)
   expect(fresh.systemPromptMode).toBe('append')
+  expect(fresh.maxContextRounds).toBe(10)
   expect(fresh.overrides).toEqual({
     temperature: false,
     topP: false,
@@ -281,6 +287,17 @@ test('draft validation and payload assembly respect override state', () => {
   expect(validateAiChatDraft({ ...clean, messagePrefix: 'x'.repeat(31) }, t).messagePrefix).toBe(
     '消息前缀不能超过 30 个字符',
   )
+  expect(validateAiChatDraft({ ...clean, maxContextRounds: -2 }, t).maxContextRounds).toBe(
+    '最大上下文轮数需为 -1（无上限）或 0 到 100 之间的整数',
+  )
+  expect(validateAiChatDraft({ ...clean, maxContextRounds: 101 }, t).maxContextRounds).toBe(
+    '最大上下文轮数需为 -1（无上限）或 0 到 100 之间的整数',
+  )
+  expect(validateAiChatDraft({ ...clean, maxContextRounds: 1.5 }, t).maxContextRounds).toBe(
+    '最大上下文轮数需为 -1（无上限）或 0 到 100 之间的整数',
+  )
+  expect(validateAiChatDraft({ ...clean, maxContextRounds: 0 }, t).maxContextRounds).toBeUndefined()
+  expect(validateAiChatDraft({ ...clean, maxContextRounds: -1 }, t).maxContextRounds).toBeUndefined()
 
   const payload = buildAiChatPayload(chatA, clean)
   expect(payload.enabled).toBe(true)
@@ -295,6 +312,7 @@ test('draft validation and payload assembly respect override state', () => {
     systemPromptMode: 'override',
     skills: ['skill-1'],
     messagePrefix: 'ai',
+    maxContextRounds: 10,
   })
   expect(detail.topP).toBe(0.6)
   expect(detail.presencePenalty).toBe(-0.3)
@@ -334,6 +352,7 @@ test('group list selects a chat, edits overrides and saves the per-chat config',
   fireEvent.click(skillOption.closest('.ant-select-item') || skillOption)
 
   fireEvent.change(screen.getByLabelText('消息前缀'), { target: { value: 'ai' } })
+  fireEvent.change(screen.getByLabelText('最大上下文轮数'), { target: { value: '0' } })
   const enableSwitch = screen.getByRole('switch', { name: '启用该群聊的 AI 对话' }) as HTMLInputElement
   expect(enableSwitch.getAttribute('aria-checked')).toBe('false')
   fireEvent.click(enableSwitch)
@@ -355,6 +374,7 @@ test('group list selects a chat, edits overrides and saves the per-chat config',
     systemPromptMode: 'override',
     skills: ['skill-1'],
     messagePrefix: 'ai',
+    maxContextRounds: 0,
     topP: 0.6,
   })
   expect(detail).not.toHaveProperty('temperature')
@@ -374,6 +394,7 @@ test('existing chat config loads into the form and updates with PUT', async () =
       systemPromptMode: 'override',
       skills: ['skill-1'],
       messagePrefix: 'bot',
+      maxContextRounds: -1,
       temperature: 1.1,
       topP: 0.4,
     },
@@ -389,6 +410,7 @@ test('existing chat config loads into the form and updates with PUT', async () =
   expect(((await screen.findByLabelText('系统提示词')) as HTMLTextAreaElement).value).toBe('旧提示词')
   expect((screen.getByRole('radio', { name: '覆盖通用提示词' }) as HTMLInputElement).checked).toBe(true)
   expect((screen.getByLabelText('消息前缀') as HTMLInputElement).value).toBe('bot')
+  expect((screen.getByLabelText('最大上下文轮数') as HTMLInputElement).value).toBe('-1')
   expect((screen.getByRole('checkbox', { name: /覆盖\s*Top P/ }) as HTMLInputElement).checked).toBe(true)
   expect((screen.getByRole('checkbox', { name: /覆盖\s*温度/ }) as HTMLInputElement).checked).toBe(true)
   expect((screen.getByRole('checkbox', { name: /覆盖\s*Top K/ }) as HTMLInputElement).checked).toBe(false)
@@ -409,6 +431,7 @@ test('existing chat config loads into the form and updates with PUT', async () =
     systemPromptMode: 'override',
     skills: ['skill-1'],
     messagePrefix: 'bot2',
+    maxContextRounds: -1,
     topP: 0.4,
   })
   expect(detail).not.toHaveProperty('temperature')

@@ -17,6 +17,10 @@ const (
 const (
 	aiPromptOverride = "override"
 	aiPromptAppend   = "append"
+
+	// 未配置时默认保留最近 10 轮上下文；0 表示每次对话都是新对话，-1 表示无上限。
+	defaultAIContextRounds = 10
+	maxAIContextRounds     = 100
 )
 
 // aiChatConfig 是 ai-chats 记录 detail 的规范结构：每个群聊一条独立配置。
@@ -30,6 +34,7 @@ type aiChatConfig struct {
 	SystemPromptMode string   `json:"systemPromptMode"`
 	Skills           []string `json:"skills"`
 	MessagePrefix    string   `json:"messagePrefix"`
+	MaxContextRounds *int     `json:"maxContextRounds"`
 	Temperature      *float64 `json:"temperature,omitempty"`
 	TopP             *float64 `json:"topP,omitempty"`
 	TopK             *float64 `json:"topK,omitempty"`
@@ -152,6 +157,13 @@ func validateAIChat(item Record) (aiChatConfig, string, error) {
 	}
 	if strings.IndexFunc(cfg.MessagePrefix, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return cfg, "", &ValidationError{Message: "消息前缀不能包含空白或控制字符"}
+	}
+	if cfg.MaxContextRounds == nil {
+		rounds := defaultAIContextRounds
+		cfg.MaxContextRounds = &rounds
+	}
+	if rounds := *cfg.MaxContextRounds; rounds < -1 || rounds > maxAIContextRounds {
+		return cfg, "", &ValidationError{Message: "最大上下文轮数需为 -1（无上限）或 0 到 100 之间的整数"}
 	}
 	if cfg.Temperature != nil && !(*cfg.Temperature >= 0 && *cfg.Temperature <= 2) {
 		return cfg, "", &ValidationError{Message: "温度需在 0 到 2 之间"}
