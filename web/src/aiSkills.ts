@@ -255,12 +255,18 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
   }
   const stream = new DecompressionStream('deflate-raw')
   const writer = stream.writable.getWriter()
-  const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
-  const writing = (async () => {
-    await writer.write(buffer)
-    await writer.close()
-  })()
   const reader = stream.readable.getReader()
+  const payload = new Uint8Array(data)
+  let failure: unknown
+  const writing = (async () => {
+    try {
+      await writer.write(payload)
+      await writer.close()
+    } catch (error) {
+      failure = error
+      await reader.cancel(error).catch(() => undefined)
+    }
+  })()
   const chunks: Uint8Array[] = []
   let total = 0
   try {
@@ -272,9 +278,12 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
         total += value.length
       }
     }
-  } finally {
-    await writing.catch(() => undefined)
+  } catch (error) {
+    failure = error
+    await writer.abort(error).catch(() => undefined)
   }
+  await writing
+  if (failure) throw failure
   const result = new Uint8Array(total)
   let offset = 0
   for (const chunk of chunks) {
