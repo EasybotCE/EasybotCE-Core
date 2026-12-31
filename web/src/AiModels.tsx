@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Input, InputNumber, Select, Switch, Tag } from 'antd'
-import { DeleteOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { CloudDownloadOutlined, DeleteOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { api, Blank, Confirm, id, Load, Panel, useAction, useData, useText } from './common'
 import {
   aiModelParameters,
@@ -78,6 +78,9 @@ function Workspace({
   const [providerInitial, setProviderInitial] = useState<AiProviderDraft>(() => emptyProviderDraft())
   const [modelDraft, setModelDraft] = useState<AiModelDraft>(() => emptyModelDraft())
   const [modelInitial, setModelInitial] = useState<AiModelDraft>(() => emptyModelDraft())
+  const [modelOptions, setModelOptions] = useState<string[]>([])
+  const [fetchingModels, setFetchingModels] = useState(false)
+  const modelFetchVersion = useRef(0)
   const [showErrors, setShowErrors] = useState(false)
 
   const providerForm = selection?.kind === 'provider' || selection?.kind === 'new-provider'
@@ -94,6 +97,9 @@ function Workspace({
   const applySelection = (next: Selection | null) => {
     setSelection(next)
     setShowErrors(false)
+    modelFetchVersion.current++
+    setModelOptions([])
+    setFetchingModels(false)
     if (!next) return
     if (next.kind === 'new-provider') {
       const nextDraft = emptyProviderDraft()
@@ -130,6 +136,33 @@ function Workspace({
       ...current,
       parameters: { ...current.parameters, [key]: { ...current.parameters[key], ...patch } },
     }))
+
+  const fetchModels = () => {
+    const providerId = modelDraft.providerId
+    if (!providerId || fetchingModels) return
+    const version = ++modelFetchVersion.current
+    setFetchingModels(true)
+    void (async () => {
+      try {
+        const result = await api<{ models?: unknown }>('ai/providers/' + id(providerId) + '/models')
+        if (version !== modelFetchVersion.current) return
+        const items = Array.isArray(result?.models)
+          ? result.models.filter((value): value is string => typeof value === 'string')
+          : []
+        setModelOptions(items)
+        if (items.length === 0) {
+          void message.warning(t('未获取到可用模型', 'No models returned'))
+        } else {
+          void message.success(t(`已获取 ${items.length} 个模型`, `Fetched ${items.length} model(s)`))
+        }
+      } catch (e) {
+        if (version !== modelFetchVersion.current) return
+        void message.error(e instanceof Error ? e.message : t('获取模型失败', 'Failed to fetch models'))
+      } finally {
+        if (version === modelFetchVersion.current) setFetchingModels(false)
+      }
+    })()
+  }
 
   const toggleModel = (model: AiModelRecord, enabled: boolean) =>
     run(async () => {
@@ -593,13 +626,35 @@ function Workspace({
               <div className="fields">
                 <label>
                   {t('模型名称', 'Model name')}
-                  <Input
-                    disabled={busy}
-                    value={modelDraft.model}
-                    placeholder="gpt-4o-mini"
-                    aria-label={t('模型名称', 'Model name')}
-                    onChange={(e) => updateModel({ model: e.target.value })}
-                  />
+                  <div className="ai-model-name-row">
+                    <Input
+                      disabled={busy}
+                      value={modelDraft.model}
+                      placeholder="gpt-4o-mini"
+                      aria-label={t('模型名称', 'Model name')}
+                      onChange={(e) => updateModel({ model: e.target.value })}
+                    />
+                    <Button
+                      icon={<CloudDownloadOutlined />}
+                      loading={fetchingModels}
+                      disabled={busy || !modelProvider}
+                      onClick={fetchModels}
+                    >
+                      {t('获取模型', 'Fetch models')}
+                    </Button>
+                  </div>
+                  {modelOptions.length > 0 && (
+                    <Select
+                      showSearch
+                      allowClear
+                      className="ai-model-option-select"
+                      placeholder={t('选择获取到的模型', 'Choose a fetched model')}
+                      aria-label={t('可用模型列表', 'Available models')}
+                      value={modelOptions.includes(modelDraft.model.trim()) ? modelDraft.model.trim() : undefined}
+                      options={modelOptions.map((name) => ({ value: name, label: name }))}
+                      onChange={(value) => updateModel({ model: typeof value === 'string' ? value : '' })}
+                    />
+                  )}
                   {modelFieldError('model')}
                   <small className="field-help">
                     {t(

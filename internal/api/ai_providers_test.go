@@ -178,3 +178,113 @@ func TestAIModelRecordsRequireProviderAndBlockDeletion(t *testing.T) {
 		t.Fatalf("provider deletion returned %d: %s", deletedProvider.Code, deletedProvider.Body.String())
 	}
 }
+
+func TestAIProviderModelsFetchesRemoteListWithoutLeakingKey(t *testing.T) {
+	_, handler := aiProviderTestServer(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			t.Errorf("upstream request = %s %s, want GET /v1/models", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-secret" {
+			t.Errorf("Authorization = %q, want Bearer sk-secret", got)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data": []map[string]string{
+				{"id": " gpt-4o "},
+				{"id": "gpt-4o-mini"},
+				{"id": "gpt-4o"},
+				{"id": ""},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	detail, err := json.Marshal(map[string]any{
+		"provider": "custom",
+		"baseUrl":  upstream.URL + "/v1",
+		"apiKey":   "sk-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"kind":    "ai-providers",
+		"name":    "供应商 A",
+		"enabled": true,
+		"detail":  string(detail),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := aiProviderRequest(t, handler, http.MethodPost, "/api/v1/records", string(body))
+	if provider.Code != http.StatusCreated {
+		t.Fatalf("create provider returned %d: %s", provider.Code, provider.Body.String())
+	}
+	providerID := aiRecordID(t, provider)
+
+	response := aiProviderRequest(t, handler, http.MethodGet, "/api/v1/ai/providers/"+providerID+"/models", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("list models returned %d: %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "sk-secret") {
+		t.Fatalf("list models leaked API key: %s", response.Body.String())
+	}
+	var result struct {
+		Models []string `json:"models"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("list models response invalid: %s", response.Body.String())
+	}
+	if len(result.Models) != 2 || result.Models[0] != "gpt-4o" || result.Models[1] != "gpt-4o-mini" {
+		t.Fatalf("models = %v, want sorted unique [gpt-4o gpt-4o-mini]", result.Models)
+	}
+
+	missing := aiProviderRequest(t, handler, http.MethodGet, "/api/v1/ai/providers/missing/models", "")
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing provider returned %d: %s", missing.Code, missing.Body.String())
+	}
+}
+
+func TestAIProviderModelsReportsUpstreamFailure(t *testing.T) {
+	_, handler := aiProviderTestServer(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": map[string]string{"message": "Incorrect API key provided"},
+		})
+	}))
+	defer upstream.Close()
+
+	detail, err := json.Marshal(map[string]any{
+		"provider": "custom",
+		"baseUrl":  upstream.URL + "/v1",
+		"apiKey":   "sk-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"kind":    "ai-providers",
+		"name":    "供应商 A",
+		"enabled": true,
+		"detail":  string(detail),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := aiProviderRequest(t, handler, http.MethodPost, "/api/v1/records", string(body))
+	if provider.Code != http.StatusCreated {
+		t.Fatalf("create provider returned %d: %s", provider.Code, provider.Body.String())
+	}
+	providerID := aiRecordID(t, provider)
+
+	response := aiProviderRequest(t, handler, http.MethodGet, "/api/v1/ai/providers/"+providerID+"/models", "")
+	if response.Code != http.StatusBadGateway {
+		t.Fatalf("failed upstream returned %d: %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "HTTP 401") || !strings.Contains(response.Body.String(), "Incorrect API key provided") {
+		t.Fatalf("upstream error response = %s", response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "sk-secret") {
+		t.Fatalf("upstream error leaked API key: %s", response.Body.String())
+	}
+}

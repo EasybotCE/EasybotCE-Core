@@ -55,7 +55,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mockApi(seed: { providers?: AiProviderRecord[]; models?: AiModelRecord[] } = {}) {
+function mockApi(seed: { providers?: AiProviderRecord[]; models?: AiModelRecord[]; remoteModels?: string[] } = {}) {
   const calls: { url: string; method: string; body?: Record<string, unknown> }[] = []
   let providers: AiProviderRecord[] = seed.providers || []
   let models: AiModelRecord[] = seed.models || []
@@ -65,6 +65,9 @@ function mockApi(seed: { providers?: AiProviderRecord[]; models?: AiModelRecord[
     calls.push({ url, method, body })
     if (url === '/api/v1/records?kind=ai-providers' && method === 'GET') return Response.json(providers)
     if (url === '/api/v1/records?kind=ai-models' && method === 'GET') return Response.json(models)
+    if (method === 'GET' && /^\/api\/v1\/ai\/providers\/[^/]+\/models$/.test(url)) {
+      return Response.json({ models: seed.remoteModels ?? [] })
+    }
     if (url === '/api/v1/records' && method === 'POST') {
       if (body?.kind === 'ai-providers') {
         const detail = JSON.parse(String(body?.detail)) as Record<string, unknown>
@@ -456,4 +459,33 @@ test('sidebar lists providers with their models and edits a model configuration'
   expect(detail.providerId).toBe('ai-provider-1')
   expect(detail.temperature).toBe(0.5)
   expect(detail.noRetryStatusCodes).toEqual([429, 500])
+}, 20000)
+
+test('fetches available models from the provider and fills the model name', async () => {
+  const { calls } = mockApi({
+    providers: [providerRecord()],
+    remoteModels: ['gpt-4o', 'gpt-4o-mini'],
+  })
+  render(
+    <App>
+      <AiModels />
+    </App>,
+  )
+  expect((await screen.findAllByText('OpenAI 官方账号')).length).toBeGreaterThan(0)
+  fireEvent.click(screen.getByRole('button', { name: '为供应商添加模型 OpenAI 官方账号' }))
+  expect(await screen.findByRole('heading', { name: '基本信息' })).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: /获取模型/ }))
+  await waitFor(() =>
+    expect(
+      calls.some((call) => call.method === 'GET' && call.url === '/api/v1/ai/providers/ai-provider-1/models'),
+    ).toBe(true),
+  )
+
+  fireEvent.mouseDown(await screen.findByLabelText('可用模型列表'))
+  const matches = await screen.findAllByText('gpt-4o')
+  const option = matches.map((item) => item.closest('.ant-select-item-option')).find(Boolean)
+  expect(option).toBeTruthy()
+  fireEvent.click(option!)
+  await waitFor(() => expect((screen.getByLabelText('模型名称') as HTMLInputElement).value).toBe('gpt-4o'))
 }, 20000)
