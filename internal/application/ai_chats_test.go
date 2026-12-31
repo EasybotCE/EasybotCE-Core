@@ -2,12 +2,27 @@ package application
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 )
+
+type caseInsensitiveRecordRepo struct{ *recordRepositoryFake }
+
+func (r caseInsensitiveRecordRepo) Get(_ context.Context, kind, id string) (Record, error) {
+	if r.getErr != nil {
+		return Record{}, r.getErr
+	}
+	for _, item := range r.items {
+		if item.Kind == kind && strings.EqualFold(item.ID, id) {
+			return item, nil
+		}
+	}
+	return Record{}, sql.ErrNoRows
+}
 
 func seedAIRefs(repo *recordRepositoryFake) {
 	repo.items["adapter-1"] = Record{ID: "adapter-1", Kind: "adapters", Name: "适配器一", Detail: `{"adapterType":"Onebot11","config":{}}`, Enabled: true}
@@ -129,6 +144,7 @@ func TestAIChatValidation(t *testing.T) {
 		{"unknown adapter", mutate(func(c *aiChatConfig) { c.AdapterID = "missing" }), "所选适配器不存在"},
 		{"invalid peer type", mutate(func(c *aiChatConfig) { c.PeerType = "private" }), "会话类型无效"},
 		{"missing peer", mutate(func(c *aiChatConfig) { c.PeerID = "" }), "群聊标识无效"},
+		{"long peer", mutate(func(c *aiChatConfig) { c.PeerID = strings.Repeat("9", 129) }), "群聊标识无效"},
 		{"missing model", mutate(func(c *aiChatConfig) { c.ModelID = "" }), "请选择模型"},
 		{"long model id", mutate(func(c *aiChatConfig) { c.ModelID = strings.Repeat("m", 121) }), "模型标识无效"},
 		{"unknown model", mutate(func(c *aiChatConfig) { c.ModelID = "missing" }), "所选模型不存在"},
@@ -234,6 +250,46 @@ func TestAIChatBlocksDeletingReferencedProviderModelAndSkill(t *testing.T) {
 	if err := service.Delete(ctx, "ai-skills", "skill-1"); err != nil {
 		t.Fatalf("skill should be deletable after chat config removal: %v", err)
 	}
+}
+
+func TestAIChatCanonicalizesReferencedIDsAndProtectsCaseVariants(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	seedAIRefs(repo)
+	service := NewRecords(caseInsensitiveRecordRepo{repo})
+	ctx := context.Background()
+	cfg := validAIChatConfig()
+	cfg.AdapterID = "ADAPTER-1"
+	cfg.ModelID = "MODEL-1"
+	cfg.Skills = []string{"SKILL-1", "skill-1", "skill-2"}
+	created, err := service.Create(ctx, aiChatRecord("大小写引用", cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := decodeAIChatDetail(t, repo.items[created.ID].Detail)
+	if stored.AdapterID != "adapter-1" || stored.ModelID != "model-1" {
+		t.Fatalf("referenced IDs were not canonicalized: %s", repo.items[created.ID].Detail)
+	}
+	if len(stored.Skills) != 2 || stored.Skills[0] != "skill-1" || stored.Skills[1] != "skill-2" {
+		t.Fatalf("canonicalized skills = %v, want deduplicated [skill-1 skill-2]", stored.Skills)
+	}
+	requireValidation(t, service.Delete(ctx, "ai-skills", "SKILL-1"), "该 Skill 正被 AI 对话配置启用，请先在 AI 对话中停用该 Skill")
+	requireValidation(t, service.Delete(ctx, "ai-models", "MODEL-1"), "该模型正被 AI 对话配置引用，请先在 AI 对话中更换模型")
+	requireValidation(t, service.Delete(ctx, "ai-providers", "PROVIDER-1"), "该供应商下仍有模型，请先删除对应模型")
+}
+
+func TestAIChatPeerIDLimitMatchesDiscovery(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	seedAIRefs(repo)
+	service := NewRecords(repo)
+	ctx := context.Background()
+	cfg := validAIChatConfig()
+	cfg.PeerID = strings.Repeat("9", 128)
+	if _, err := service.Create(ctx, aiChatRecord("最长群标识", cfg)); err != nil {
+		t.Fatalf("128-byte peer ID should be accepted: %v", err)
+	}
+	cfg.PeerID = strings.Repeat("9", 129)
+	_, err := service.Create(ctx, aiChatRecord("超长群标识", cfg))
+	requireValidation(t, err, "群聊标识无效")
 }
 
 func TestConcurrentAIChatCreatesKeepGroupUnique(t *testing.T) {

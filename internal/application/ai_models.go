@@ -42,13 +42,15 @@ func (s *Records) applyAIModel(ctx context.Context, item Record, existing *Recor
 		if json.Unmarshal([]byte(existing.Detail), &previous) != nil {
 			return Record{}, &ValidationError{Message: "模型配置格式无效"}
 		}
-		if previous.ProviderID != cfg.ProviderID {
+		if !strings.EqualFold(previous.ProviderID, cfg.ProviderID) {
 			return Record{}, &ValidationError{Message: "不能修改模型所属的供应商"}
 		}
 	}
-	if _, err := s.repository.Get(ctx, aiProviderKind, cfg.ProviderID); err != nil {
+	provider, err := s.repository.Get(ctx, aiProviderKind, cfg.ProviderID)
+	if err != nil {
 		return Record{}, &ValidationError{Message: "所选供应商不存在"}
 	}
+	cfg.ProviderID = provider.ID
 	if cfg.NoRetryStatusCodes == nil {
 		cfg.NoRetryStatusCodes = []int{}
 	}
@@ -125,8 +127,12 @@ func validateAIModel(item Record) (aiModelConfig, string, error) {
 	if len(codes) > 50 {
 		return cfg, "", &ValidationError{Message: "禁止重试的状态码不能超过 50 个"}
 	}
-	sort.Ints(codes)
-	cfg.NoRetryStatusCodes = codes
+	if cfg.MaxRetries == 0 {
+		cfg.NoRetryStatusCodes = []int{}
+	} else {
+		sort.Ints(codes)
+		cfg.NoRetryStatusCodes = codes
+	}
 	if cfg.MaxTokens < 1 || cfg.MaxTokens > 1000000 {
 		return cfg, "", &ValidationError{Message: "最大输出长度需在 1 到 1000000 之间"}
 	}

@@ -54,21 +54,33 @@ func (s *Records) applyAIChat(ctx context.Context, item Record, existing *Record
 		if json.Unmarshal([]byte(existing.Detail), &previous) != nil {
 			return Record{}, &ValidationError{Message: "AI 对话配置格式无效"}
 		}
-		if previous.AdapterID != cfg.AdapterID || previous.PeerType != cfg.PeerType || previous.PeerID != cfg.PeerID {
+		if !strings.EqualFold(previous.AdapterID, cfg.AdapterID) || previous.PeerType != cfg.PeerType || previous.PeerID != cfg.PeerID {
 			return Record{}, &ValidationError{Message: "不能修改配置所属的群聊"}
 		}
 	}
-	if _, err := s.repository.Get(ctx, "adapters", cfg.AdapterID); err != nil {
+	adapter, err := s.repository.Get(ctx, "adapters", cfg.AdapterID)
+	if err != nil {
 		return Record{}, &ValidationError{Message: "所选适配器不存在"}
 	}
-	if _, err := s.repository.Get(ctx, aiModelKind, cfg.ModelID); err != nil {
+	cfg.AdapterID = adapter.ID
+	model, err := s.repository.Get(ctx, aiModelKind, cfg.ModelID)
+	if err != nil {
 		return Record{}, &ValidationError{Message: "所选模型不存在"}
 	}
+	cfg.ModelID = model.ID
+	seenSkills := make(map[string]bool, len(cfg.Skills))
+	skills := make([]string, 0, len(cfg.Skills))
 	for _, skillID := range cfg.Skills {
-		if _, err := s.repository.Get(ctx, aiSkillKind, skillID); err != nil {
+		skill, err := s.repository.Get(ctx, aiSkillKind, skillID)
+		if err != nil {
 			return Record{}, &ValidationError{Message: "所选 Skill 不存在"}
 		}
+		if !seenSkills[skill.ID] {
+			seenSkills[skill.ID] = true
+			skills = append(skills, skill.ID)
+		}
 	}
+	cfg.Skills = skills
 	chats, err := s.repository.List(ctx, aiChatKind)
 	if err != nil {
 		return Record{}, err
@@ -81,7 +93,7 @@ func (s *Records) applyAIChat(ctx context.Context, item Record, existing *Record
 		if json.Unmarshal([]byte(other.Detail), &otherCfg) != nil {
 			continue
 		}
-		if otherCfg.AdapterID == cfg.AdapterID && otherCfg.PeerType == cfg.PeerType && otherCfg.PeerID == cfg.PeerID {
+		if strings.EqualFold(otherCfg.AdapterID, cfg.AdapterID) && otherCfg.PeerType == cfg.PeerType && otherCfg.PeerID == cfg.PeerID {
 			return Record{}, &ValidationError{Message: "该群聊已存在 AI 对话配置"}
 		}
 	}
@@ -118,7 +130,7 @@ func validateAIChat(item Record) (aiChatConfig, string, error) {
 	if cfg.PeerType != "group" && cfg.PeerType != "channel" {
 		return cfg, "", &ValidationError{Message: "会话类型无效"}
 	}
-	if cfg.PeerID == "" || strings.IndexFunc(cfg.PeerID, unicode.IsControl) >= 0 || utf8.RuneCountInString(cfg.PeerID) > 120 {
+	if cfg.PeerID == "" || strings.IndexFunc(cfg.PeerID, unicode.IsControl) >= 0 || len(cfg.PeerID) > 128 {
 		return cfg, "", &ValidationError{Message: "群聊标识无效"}
 	}
 	cfg.ModelID = strings.TrimSpace(cfg.ModelID)
@@ -199,7 +211,7 @@ func (s *Records) rejectAIReference(ctx context.Context, kind, id string) error 
 			if json.Unmarshal([]byte(item.Detail), &cfg) != nil {
 				continue
 			}
-			if cfg.ProviderID == id {
+			if strings.EqualFold(cfg.ProviderID, id) {
 				return &ValidationError{Message: "该供应商下仍有模型，请先删除对应模型"}
 			}
 		}
@@ -213,12 +225,12 @@ func (s *Records) rejectAIReference(ctx context.Context, kind, id string) error 
 			if json.Unmarshal([]byte(item.Detail), &cfg) != nil {
 				continue
 			}
-			if kind == aiModelKind && cfg.ModelID == id {
+			if kind == aiModelKind && strings.EqualFold(cfg.ModelID, id) {
 				return &ValidationError{Message: "该模型正被 AI 对话配置引用，请先在 AI 对话中更换模型"}
 			}
 			if kind == aiSkillKind {
 				for _, skillID := range cfg.Skills {
-					if skillID == id {
+					if strings.EqualFold(skillID, id) {
 						return &ValidationError{Message: "该 Skill 正被 AI 对话配置启用，请先在 AI 对话中停用该 Skill"}
 					}
 				}

@@ -143,6 +143,28 @@ func TestAIModelValidation(t *testing.T) {
 	}
 }
 
+func TestAIModelCanonicalizesProviderAndClearsCodesWithoutRetries(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	repo.items["provider-1"] = Record{ID: "provider-1", Kind: "ai-providers", Name: "供应商", Detail: `{}`, Enabled: true}
+	service := NewRecords(caseInsensitiveRecordRepo{repo})
+	cfg := validAIModelConfig()
+	cfg.ProviderID = "PROVIDER-1"
+	cfg.MaxRetries = 0
+	cfg.NoRetryStatusCodes = []int{400, 500}
+	created, err := service.Create(context.Background(), aiModelRecord("无重试模型", cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := decodeAIModelDetail(t, repo.items[created.ID].Detail)
+	if stored.ProviderID != "provider-1" {
+		t.Fatalf("provider ID was not canonicalized: %s", repo.items[created.ID].Detail)
+	}
+	if len(stored.NoRetryStatusCodes) != 0 {
+		t.Fatalf("noRetryStatusCodes = %v, want empty when maxRetries is 0", stored.NoRetryStatusCodes)
+	}
+	requireValidation(t, service.Delete(context.Background(), "ai-providers", "PROVIDER-1"), "该供应商下仍有模型，请先删除对应模型")
+}
+
 func TestAIModelIgnoresLegacyParametersEnabledFlag(t *testing.T) {
 	repo := newRecordRepositoryFake()
 	repo.items["provider-1"] = Record{ID: "provider-1", Kind: "ai-providers", Name: "供应商", Detail: `{}`, Enabled: true}

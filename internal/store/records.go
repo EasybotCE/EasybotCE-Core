@@ -404,7 +404,7 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 					rows.Close()
 					return err
 				}
-				if target, ok := parseAIChatTarget(detail); ok && target.AdapterID == id {
+				if target, ok := parseAIChatTarget(detail); ok && strings.EqualFold(target.AdapterID, id) {
 					chatIDs = append(chatIDs, chatID)
 				}
 			}
@@ -420,6 +420,9 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 				if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), chatID); err != nil {
 					return err
 				}
+			}
+			if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE adapter_id=?`), id); err != nil {
+				return err
 			}
 		}
 		if err := tx.Commit(); err != nil {
