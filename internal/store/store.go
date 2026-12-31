@@ -132,7 +132,7 @@ func mysqlDSN(raw string) (string, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 23
+const SchemaVersion = 25
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -613,9 +613,204 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := s.ensureIndex(ctx, "gateway_history", "idx_gateway_history_time", "category,at_ms"); err != nil {
 			return err
 		}
-		return s.markMigration(ctx, 23)
+		if err := s.markMigration(ctx, 23); err != nil {
+			return err
+		}
+	}
+	if version < 24 {
+		// Skill 内容最多 200000 字符、提示词最多 32000 字符，utf8mb4 下会超过
+		// TEXT 的 64 KiB 上限；MySQL 需升级为 MEDIUMTEXT，SQLite/PostgreSQL 无需调整。
+		if s.dialect == "mysql" {
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE records MODIFY COLUMN detail MEDIUMTEXT NOT NULL`); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS ai_chat_targets (
+			record_id VARCHAR(36) PRIMARY KEY,
+			adapter_id VARCHAR(120) NOT NULL,
+			peer_type VARCHAR(16) NOT NULL,
+			peer_id VARCHAR(128) NOT NULL,
+			UNIQUE(adapter_id, peer_type, peer_id))`); err != nil {
+			return err
+		}
+		if err := s.backfillAIChatTargets(ctx); err != nil {
+			return err
+		}
+		if err := s.markMigration(ctx, 24); err != nil {
+			return err
+		}
+	}
+	if version < 25 {
+		// v24 可能已静默跳过历史重复/孤立配置，且 peer_id 仅允许 120 字符；
+		// 升级时重新校验目标表，清理适配器已不存在的孤立配置，并统一为 128 字符。
+		switch s.dialect {
+		case "mysql":
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE ai_chat_targets MODIFY COLUMN peer_id VARCHAR(128) NOT NULL`); err != nil {
+				return err
+			}
+		case "postgres":
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE ai_chat_targets ALTER COLUMN peer_id TYPE VARCHAR(128)`); err != nil {
+				return err
+			}
+		}
+		if err := s.backfillAIChatTargets(ctx); err != nil {
+			return err
+		}
+		return s.markMigration(ctx, 25)
 	}
 	return nil
+}
+
+// backfillAIChatTargets 为已有 ai-chats 记录补建唯一性约束行。
+// 先清理适配器已不存在的历史孤立配置，再校验已有目标行：仅记录 ID 与会话目标
+// 都一致才视为已迁移；存在重复配置或目标不一致时返回错误并列出相关记录，避免静默标记成功。
+func (s *Store) backfillAIChatTargets(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	type chatEntry struct {
+		id     string
+		target aiChatTarget
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, detail FROM records WHERE kind='ai-chats' ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	var entries []chatEntry
+	allChatIDs := make(map[string]bool)
+	for rows.Next() {
+		var id, detail string
+		if err := rows.Scan(&id, &detail); err != nil {
+			rows.Close()
+			return err
+		}
+		allChatIDs[id] = true
+		if target, ok := parseAIChatTarget(detail); ok {
+			entries = append(entries, chatEntry{id: id, target: target})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	type storedTarget struct {
+		recordID string
+		target   aiChatTarget
+	}
+	targetRows, err := tx.QueryContext(ctx, `SELECT record_id, adapter_id, peer_type, peer_id FROM ai_chat_targets ORDER BY record_id`)
+	if err != nil {
+		return err
+	}
+	var stored []storedTarget
+	for targetRows.Next() {
+		var row storedTarget
+		if err := targetRows.Scan(&row.recordID, &row.target.AdapterID, &row.target.PeerType, &row.target.PeerID); err != nil {
+			targetRows.Close()
+			return err
+		}
+		stored = append(stored, row)
+	}
+	if err := targetRows.Err(); err != nil {
+		targetRows.Close()
+		return err
+	}
+	targetRows.Close()
+
+	existingByRecord := make(map[string]aiChatTarget, len(stored))
+	for _, row := range stored {
+		if !allChatIDs[row.recordID] {
+			if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), row.recordID); err != nil {
+				return err
+			}
+			continue
+		}
+		existingByRecord[row.recordID] = row.target
+	}
+
+	var orphanIDs []string
+	valid := make([]chatEntry, 0, len(entries))
+	for _, entry := range entries {
+		var adapterID string
+		err := tx.QueryRowContext(ctx, s.query(`SELECT id FROM records WHERE kind='adapters' AND id=?`), entry.target.AdapterID).Scan(&adapterID)
+		if errors.Is(err, sql.ErrNoRows) {
+			orphanIDs = append(orphanIDs, entry.id)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		entry.target.AdapterID = adapterID
+		valid = append(valid, entry)
+	}
+	for _, id := range orphanIDs {
+		if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind='ai-chats' AND id=?`), id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), id); err != nil {
+			return err
+		}
+		delete(existingByRecord, id)
+	}
+
+	entryByID := make(map[string]aiChatTarget, len(valid))
+	for _, entry := range valid {
+		entryByID[entry.id] = entry.target
+	}
+	for recordID := range existingByRecord {
+		if _, ok := entryByID[recordID]; !ok {
+			if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), recordID); err != nil {
+				return err
+			}
+			delete(existingByRecord, recordID)
+		}
+	}
+	for _, entry := range valid {
+		existing, ok := existingByRecord[entry.id]
+		if !ok {
+			continue
+		}
+		if !strings.EqualFold(existing.AdapterID, entry.target.AdapterID) || existing.PeerType != entry.target.PeerType || existing.PeerID != entry.target.PeerID {
+			return fmt.Errorf(
+				"AI 对话配置目标冲突：记录 %s 的目标表为 %s/%s/%s，但配置内容为 %s/%s/%s；请修正 ai_chat_targets 或配置记录后重新启动",
+				entry.id, existing.AdapterID, existing.PeerType, existing.PeerID,
+				entry.target.AdapterID, entry.target.PeerType, entry.target.PeerID,
+			)
+		}
+	}
+	owners := make(map[[3]string]string, len(valid))
+	for _, entry := range valid {
+		key := [3]string{entry.target.AdapterID, entry.target.PeerType, entry.target.PeerID}
+		if first, ok := owners[key]; ok {
+			return fmt.Errorf(
+				"AI 对话配置目标冲突：记录 %s 与 %s 均指向会话 %s/%s/%s；请删除或修正重复的 ai-chats 记录后重新启动",
+				first, entry.id, entry.target.AdapterID, entry.target.PeerType, entry.target.PeerID,
+			)
+		}
+		owners[key] = entry.id
+	}
+	for _, entry := range valid {
+		if existing, ok := existingByRecord[entry.id]; ok {
+			if existing.AdapterID != entry.target.AdapterID {
+				if _, err := tx.ExecContext(ctx, s.query(`UPDATE ai_chat_targets SET adapter_id=? WHERE record_id=?`), entry.target.AdapterID, entry.id); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, s.query(`INSERT INTO ai_chat_targets(record_id,adapter_id,peer_type,peer_id) VALUES(?,?,?,?)`),
+			entry.id, entry.target.AdapterID, entry.target.PeerType, entry.target.PeerID); err != nil {
+			if isUniqueViolation(err) {
+				return fmt.Errorf("AI 对话配置目标冲突：记录 %s 的会话目标 %s/%s/%s 已被占用；请删除或修正重复的 ai-chats 记录后重新启动", entry.id, entry.target.AdapterID, entry.target.PeerType, entry.target.PeerID)
+			}
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (s *Store) markMigration(ctx context.Context, version int) error {
 	_, err := s.db.ExecContext(ctx, s.query("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)"), version, time.Now().UTC())

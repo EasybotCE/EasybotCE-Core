@@ -88,23 +88,35 @@ func (h *Service) OnSocialEvent(id string, event onebot11.Event) {
 func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	event.AdapterID, event.ServerID = id, ""
 	h.adapterLogger.Debug("处理社交事件", "adapter", id, "event", event.SubType, "peerType", event.MessageType, "group", event.PeerID)
+	admission := Admission{Admitted: true, ServerLinked: true, ServerEnabled: true}
 	if h.socialPipeline != nil {
-		admitted, err := h.socialPipeline.Admit(h.ctx, id, event)
+		var err error
+		admission, err = h.socialPipeline.Admit(h.ctx, id, event)
 		if err != nil {
-			h.adapterLogger.Warn("社交事件准入失败", "adapter", id)
+			h.adapterLogger.Warn("社交事件基础过滤失败", "adapter", id)
 			return err
 		}
-		if !admitted {
-			h.adapterLogger.Debug("社交事件未准入（会话未关联启用服务器、自身消息或重复事件）", "adapter", id, "group", event.PeerID)
+		if !admission.Admitted {
+			h.adapterLogger.Debug("社交事件未通过基础过滤（自身消息、无效类型或重复事件）", "adapter", id, "group", event.PeerID)
 			return nil
 		}
 	}
+	// 基础功能（AI 对话、身份观察、绑定命令等）不依赖会话的服务器关联；
+	// 服务器绑定只约束命令、转发、插件与运维等服务器功能。
 	if event.Type == "message" && !event.IsBot && event.SenderID != event.SelfID {
 		h.observe(model.Observation{AdapterID: id, PeerID: event.PeerID, PeerType: event.MessageType, Platform: model.Platform(event.Platform), Identity: event.SenderID, Name: event.SenderName})
 	}
 	if h.handleBindingCommand(id, event) {
 		return nil
 	}
+	if !admission.ServerEnabled {
+		if h.socialConsumer != nil {
+			h.socialConsumer(event)
+		}
+		h.adapterLogger.Debug("会话未关联启用服务器，跳过服务器功能", "adapter", id, "group", event.PeerID)
+		return nil
+	}
+	// 以下服务器/运维功能仅在会话关联了至少一个启用中的服务器时执行。
 	if h.extensions != nil && event.Type == "message" {
 		if scoped, ok := h.records.(interface {
 			ServerIDsForConversation(context.Context, string, string, string) ([]string, error)
@@ -127,6 +139,8 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 			return err
 		}
 	}
+	// 基础消费者在服务器功能成功（或无需服务器功能）后执行一次；
+	// 处理器失败重试时不会重复触发基础功能。
 	if h.socialConsumer != nil {
 		h.socialConsumer(event)
 	}

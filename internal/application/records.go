@@ -2,6 +2,9 @@ package application
 
 import (
 	"context"
+	"errors"
+	"sync"
+
 	"easybot/internal/model"
 )
 
@@ -34,6 +37,14 @@ type Records struct {
 	bridges    ServerDisconnector
 }
 
+// aiConfigMu 串行化 AI 配置之间以及 AI 配置与适配器删除的引用校验和写入，
+// 避免并发请求绕过群聊唯一性或模型/Skill 引用完整性检查。
+var aiConfigMu sync.Mutex
+
+func aiConfigKind(kind string) bool {
+	return kind == aiProviderKind || kind == aiModelKind || kind == aiChatKind || kind == aiSkillKind
+}
+
 func NewRecords(repository RecordRepository, bridges ...ServerDisconnector) *Records {
 	s := &Records{repository: repository}
 	if len(bridges) > 0 {
@@ -55,7 +66,7 @@ func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	if kind != "adapters" && kind != "servers" {
+	if kind != "adapters" && kind != "servers" && kind != "ai-providers" {
 		return items, nil
 	}
 	for i := range items {
@@ -83,6 +94,10 @@ func (s *Records) validateServerReference(ctx context.Context, item Record) erro
 
 func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 	item.ID = ""
+	if aiConfigKind(item.Kind) {
+		aiConfigMu.Lock()
+		defer aiConfigMu.Unlock()
+	}
 	if err := s.validateServerReference(ctx, item); err != nil {
 		return Record{}, err
 	}
@@ -95,6 +110,34 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 	if !recordKindAvailable(item.Kind) {
 		return Record{}, unavailableRecordKind()
 	}
+	if item.Kind == "ai-providers" {
+		normalized, err := applyAIProvider(item, "")
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiModelKind {
+		normalized, err := s.applyAIModel(ctx, item, nil)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiChatKind {
+		normalized, err := s.applyAIChat(ctx, item, nil)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiSkillKind {
+		normalized, err := s.applyAISkill(item)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
 	if item.Kind == "servers" {
 		detail, err := ensureServerToken(item.Detail)
 		if err != nil {
@@ -104,12 +147,19 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 	}
 	item, err := s.repository.Save(ctx, item)
 	if err != nil {
+		if errors.Is(err, model.ErrDuplicateAIChat) {
+			return Record{}, &ValidationError{Message: "该群聊已存在 AI 对话配置"}
+		}
 		return Record{}, err
 	}
 	return publicRecord(item)
 }
 
 func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
+	if aiConfigKind(item.Kind) {
+		aiConfigMu.Lock()
+		defer aiConfigMu.Unlock()
+	}
 	if err := s.validateServerReference(ctx, item); err != nil {
 		return Record{}, err
 	}
@@ -130,6 +180,46 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 	}
 	if !recordKindAvailable(item.Kind) {
 		return Record{}, unavailableRecordKind()
+	}
+	if item.Kind == "ai-providers" {
+		existing, err := s.repository.Get(ctx, "ai-providers", item.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		normalized, err := applyAIProvider(item, existing.Detail)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiModelKind {
+		existing, err := s.repository.Get(ctx, aiModelKind, item.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		normalized, err := s.applyAIModel(ctx, item, &existing)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiChatKind {
+		existing, err := s.repository.Get(ctx, aiChatKind, item.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		normalized, err := s.applyAIChat(ctx, item, &existing)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
+	}
+	if item.Kind == aiSkillKind {
+		normalized, err := s.applyAISkill(item)
+		if err != nil {
+			return Record{}, err
+		}
+		item = normalized
 	}
 	revoke := false
 	if item.Kind == "servers" {
@@ -156,6 +246,9 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 	}
 	item, err := s.repository.Save(ctx, item)
 	if err != nil {
+		if errors.Is(err, model.ErrDuplicateAIChat) {
+			return Record{}, &ValidationError{Message: "该群聊已存在 AI 对话配置"}
+		}
 		return Record{}, err
 	}
 	if revoke && s.bridges != nil {
@@ -167,6 +260,13 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 func (s *Records) Delete(ctx context.Context, kind, id string) error {
 	if !recordKindAvailable(kind) {
 		return unavailableRecordKind()
+	}
+	if aiConfigKind(kind) || kind == "adapters" {
+		aiConfigMu.Lock()
+		defer aiConfigMu.Unlock()
+	}
+	if err := s.rejectAIReference(ctx, kind, id); err != nil {
+		return err
 	}
 	if err := s.repository.Delete(ctx, kind, id); err != nil {
 		return err
@@ -187,6 +287,8 @@ func publicRecord(item Record) (Record, error) {
 	switch item.Kind {
 	case "adapters":
 		return publicAdapterRecord(item), nil
+	case "ai-providers":
+		return publicAIProviderRecord(item), nil
 	case "servers":
 		detail, err := RedactServerToken(item.Detail)
 		if err != nil {

@@ -64,6 +64,7 @@ func (s *server) registerRecordRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/records", s.createRecord)
 	mux.HandleFunc("PUT /api/v1/records/{kind}/{id}", s.updateRecord)
 	mux.HandleFunc("DELETE /api/v1/records/{kind}/{id}", s.deleteRecord)
+	mux.HandleFunc("GET /api/v1/ai/providers/{id}/models", s.aiProviderModels)
 }
 
 func (s *server) registerAdapterRoutes(mux *http.ServeMux) {

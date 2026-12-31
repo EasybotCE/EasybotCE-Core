@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +140,226 @@ func TestSchemaMigrationIsRecorded(t *testing.T) {
 	defer db.Close()
 	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("repeated startup changed migration version to %d, error %v", version, err)
+	}
+}
+
+func TestAIChatTargetsAndLongDetailsContract(t *testing.T) {
+	for _, backend := range []string{"sqlite", "external"} {
+		t.Run(backend, func(t *testing.T) {
+			dsn := filepath.Join(t.TempDir(), "ai-contract.db")
+			if backend == "external" {
+				dsn = os.Getenv("EASYBOT_TEST_DATABASE_DSN")
+				if dsn == "" {
+					t.Skip("set EASYBOT_TEST_DATABASE_DSN to verify the external AI records contract")
+				}
+			}
+			db, err := Open(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			// MySQL utf8mb4 下 30000 个中文字符约 90 KB，超过 TEXT 的 64 KiB 上限。
+			detail := `{"description":"长文本","content":"` + strings.Repeat("中", 30000) + `","source":"text"}`
+			created, err := db.Save(ctx, Record{Kind: "ai-skills", Name: "long-skill-" + uuid.NewString(), Detail: detail, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = db.Delete(context.Background(), "ai-skills", created.ID)
+			})
+			loaded, err := db.Get(ctx, "ai-skills", created.ID)
+			if err != nil || loaded.Detail != detail {
+				t.Fatalf("long detail roundtrip failed: len=%d err=%v", len(loaded.Detail), err)
+			}
+
+			adapterID := "adapter-" + uuid.NewString()
+			peerID := "peer-" + uuid.NewString()
+			chatDetail := `{"adapterId":"` + adapterID + `","peerType":"group","peerId":"` + peerID + `"}`
+			first, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat-1", Detail: chatDetail, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = db.Delete(context.Background(), "ai-chats", first.ID)
+			})
+			if _, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat-2", Detail: chatDetail, Enabled: true}); !errors.Is(err, model.ErrDuplicateAIChat) {
+				t.Fatalf("duplicate group chat error = %v, want %v", err, model.ErrDuplicateAIChat)
+			}
+			first.Name = "chat-1-updated"
+			if _, err := db.Save(ctx, first); err != nil {
+				t.Fatalf("updating own ai-chat failed: %v", err)
+			}
+			if err := db.Delete(ctx, "ai-chats", first.ID); err != nil {
+				t.Fatal(err)
+			}
+			var targets int
+			if err := db.db.QueryRowContext(ctx, db.query(`SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=?`), first.ID).Scan(&targets); err != nil || targets != 0 {
+				t.Fatalf("target row not cleaned: count=%d err=%v", targets, err)
+			}
+			recreated, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat-3", Detail: chatDetail, Enabled: true})
+			if err != nil {
+				t.Fatalf("recreate after delete failed: %v", err)
+			}
+			t.Cleanup(func() {
+				_ = db.Delete(context.Background(), "ai-chats", recreated.ID)
+			})
+		})
+	}
+}
+
+func TestAIChatMigrationRemovesHistoricalOrphans(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orphan-migration.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	adapter, err := db.Save(ctx, Record{Kind: "adapters", Name: "adapter", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "valid", Detail: `{"adapterId":"` + adapter.ID + `","peerType":"group","peerId":"peer-1"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "orphan", Detail: `{"adapterId":"missing-adapter","peerType":"group","peerId":"peer-2"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec(`DELETE FROM schema_migrations WHERE version>=24`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen migration: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Get(ctx, "ai-chats", orphan.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("orphan chat still exists: %v", err)
+	}
+	if _, err := db.Get(ctx, "ai-chats", valid.ID); err != nil {
+		t.Fatalf("valid chat removed: %v", err)
+	}
+	var targets int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=?`, orphan.ID).Scan(&targets); err != nil || targets != 0 {
+		t.Fatalf("orphan target rows = %d, err = %v", targets, err)
+	}
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=?`, valid.ID).Scan(&targets); err != nil || targets != 1 {
+		t.Fatalf("valid target rows = %d, err = %v", targets, err)
+	}
+	var version int
+	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
+		t.Fatalf("schema version = %d, want %d, err = %v", version, SchemaVersion, err)
+	}
+}
+
+func TestAIChatMigrationRejectsDuplicateTargets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "duplicate-migration.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	adapter, err := db.Save(ctx, Record{Kind: "adapters", Name: "adapter", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := `{"adapterId":"` + adapter.ID + `","peerType":"group","peerId":"same-peer"}`
+	now := time.Now().UTC()
+	for _, id := range []string{"chat-duplicate-a", "chat-duplicate-b"} {
+		if _, err := db.db.ExecContext(ctx,
+			db.query(`INSERT INTO records(id,kind,name,detail,enabled,created_at,updated_at,server_id) VALUES(?,?,?,?,?,?,?,?)`),
+			id, "ai-chats", "duplicate", detail, true, now, now, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.db.Exec(`DELETE FROM schema_migrations WHERE version>=24`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if reopened, err := Open(path); err == nil {
+		_ = reopened.Close()
+		t.Fatal("expected duplicate AI chat migration to fail")
+	} else if !strings.Contains(err.Error(), "chat-duplicate-a") || !strings.Contains(err.Error(), "chat-duplicate-b") {
+		t.Fatalf("duplicate migration error = %v, want both conflicting record IDs", err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var version int
+	if err := raw.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version >= 24 {
+		t.Fatalf("duplicate migration marked version %d, err = %v", version, err)
+	}
+}
+
+func TestAIChatMigrationRejectsMismatchedExistingTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "target-conflict.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	adapter, err := db.Save(ctx, Record{Kind: "adapters", Name: "adapter", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat", Detail: `{"adapterId":"` + adapter.ID + `","peerType":"group","peerId":"peer-1"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.ExecContext(ctx, db.query(`UPDATE ai_chat_targets SET peer_id=? WHERE record_id=?`), "different-peer", chat.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec(`DELETE FROM schema_migrations WHERE version>=25`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if reopened, err := Open(path); err == nil {
+		_ = reopened.Close()
+		t.Fatal("expected mismatched target migration to fail")
+	} else if !strings.Contains(err.Error(), chat.ID) || !strings.Contains(err.Error(), "目标表") {
+		t.Fatalf("mismatched target migration error = %v", err)
+	}
+}
+
+func TestAdapterDeletionCascadesAIChatsIgnoringIDCase(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "case-cascade.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	adapter, err := db.Save(ctx, Record{Kind: "adapters", Name: "adapter", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat", Detail: `{"adapterId":"` + strings.ToUpper(adapter.ID) + `","peerType":"group","peerId":"peer-1"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(ctx, "adapters", adapter.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Get(ctx, "ai-chats", chat.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("case-variant chat config not cleaned: %v", err)
+	}
+	var targets int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=?`, chat.ID).Scan(&targets); err != nil || targets != 0 {
+		t.Fatalf("case-variant target rows = %d, err = %v", targets, err)
 	}
 }
 

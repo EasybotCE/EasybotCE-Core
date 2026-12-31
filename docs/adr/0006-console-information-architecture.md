@@ -13,7 +13,10 @@
 
 ```text
 1. 仪表盘
-2. AI 运维
+2. AI          ├─ AI 模型配置
+               ├─ AI 对话
+               ├─ AI 运维（暂未开放）
+               └─ Skill 配置
 3. 图片模板    ├─ 渲染器
                └─ 模板市场
 4. 插件        ├─ 插件管理
@@ -39,6 +42,12 @@
 1. **系统资源**：Core 主机的 CPU、内存、磁盘、网络等资源情况，不混入 Minecraft 游戏进程指标（Core 无游戏进程管理能力）。
 2. **系统重要提醒**：来自 Core 运行态的告警聚合（如 Bridge 掉线、适配器离线、渲染器不可用等），只读。
 3. **公告**：来自远端 `server` 服务（见 ADR 0008）；依赖不可达时显示明确空状态，不展示伪造内容。
+
+### AI 模型配置
+
+- 二级菜单：**AI 模型配置**、**AI 对话**、**AI 运维**、**Skill 配置**；AI 模型配置、AI 对话与 Skill 配置已提供配置入口，AI 运维暂未开放。
+- 模型配置采用左侧“供应商与模型”层级列表 + 右侧配置表单：先添加供应商（`ai-providers`），再在供应商下添加模型（`ai-models`）并配置模型详情。密钥只写不回显；自定义地址只支持填写到 `/v1`。字段见文末“决策补充（2026-12-31）”。
+- 仅配置存储已实现，调用运行时、消息触发、Skill 执行与 AI 运维待实现。
 
 ### AI 运维
 
@@ -193,3 +202,45 @@ AI 运维提供三档可切换的执行权限模式，交互仿 Codex：
 复用现有 `ai-providers` 记录类型，字段为：显示名、API Base URL、API Key（仅新增/轮换，不回显）、模型名、请求超时、最大并发、默认最大输出 Token、启用状态。
 
 对话策略（系统提示词、上下文轮数、限额等）作为**独立策略对象**，不混进“提供方”表单。
+
+## 决策补充（2026-12-31：AI 菜单与模型配置页）
+
+- 侧栏第二项由一级“AI 运维”调整为一级 **AI**，二级菜单为：AI 模型配置、AI 对话、AI 运维、Skill 配置。AI 模型配置、AI 对话与 Skill 配置已实现配置存储，AI 运维暂未开放。
+- AI 模型配置页复用 `ai-providers` 记录类型，支持多个模型配置，字段为：显示名称、模型名称、模型提供商与 API 地址（预置 OpenRouter / Google Gemini / xAI Grok / Groq / Mistral / Together AI / 火山方舟 / MiniMax / 百度千帆 / 阶跃星辰 / 百川智能 / Fireworks AI / DeepInfra / Perplexity / Cerebras，2026-12-31 更新预置列表，可自定义填写至 `/v1` 的 OpenAI 兼容地址）、API 密钥（只写不回显）、系统提示词、参数配置（逐项启用/关闭；含温度、TopP、TopK、出现惩罚、频率惩罚）、请求控制（流式输出、最大等待时间、最大重试次数、禁止重试的 HTTP 状态码）、最大输出长度。
+- 系统提示词与采样参数随模型配置保存在同一条 `ai-providers` 记录中，取代第七轮“提供方表单不含系统提示词、全部拆为独立策略”的拆分；上下文轮数、限额等其他对话策略仍独立。
+- 状态：已实现模型配置 CRUD 与密钥脱敏；真实模型调用、AI 对话、AI 运维与 Skill 执行运行时待实现。（模型配置已按供应商/模型拆分为 `ai-providers` + `ai-models`，见下方“决策补充（2026-12-31：模型配置按供应商拆分）”；Skill 配置页已实现，见下方“决策补充（2026-12-31：Skill 配置页）”。）
+
+## 决策补充（2026-12-31：AI 对话群聊配置页）
+
+- AI 对话页采用左右两栏：左侧选择适配器已发现的群聊或频道，右侧按群聊配置；每个群聊对应一条 `ai-chats` 记录，同一适配器、会话类型与会话 ID 只能有一条配置，更新时不可修改所属群聊。
+- `ai-chats` 的 detail 字段：`adapterId`、`peerType`（`group` / `channel`）、`peerId`、`modelId`（引用 `ai-models` 模型记录）、`systemPrompt`（本群独立系统提示词）、`systemPromptMode`（`override` 覆盖 / `append` 追加，默认 `append`）、`skills`（启用的 Skill 记录 ID 列表，引用 `ai-skills`）、`messagePrefix`（消息前缀，例如 `ai` 或 `bot`，不超过 30 字符且不含空白，可留空）、可选的 `temperature`、`topP`、`topK`、`presencePenalty`、`frequencyPenalty`。
+- 模型配置中的系统提示词作为通用提示词；AI 对话页的系统提示词按群聊独立保存，并可选择覆盖通用提示词或追加到通用提示词之后。模型从模型配置页的模型列表（`ai-models`）中选择，每个群聊独立选择。
+- 采样参数默认沿用所选模型配置（`ai-models` 中未启用的参数使用提供商默认参数）；AI 对话页逐项勾选覆盖，未勾选的参数不写入 detail。
+- 新增 `ai-skills` 记录类型作为启用 Skill 的数据来源（Skill 配置页见下方“决策补充（2026-12-31：Skill 配置页）”）；暂无 Skill 记录时页面禁用选择并说明。被 `ai-chats` 引用的模型（`ai-models`）或 Skill 记录禁止删除，需先在 AI 对话中解除引用。
+- 新建群聊配置默认停用（`enabled: false`），需管理员显式启用，与“新增群默认关闭 AI”的触发策略一致。
+- 状态：已实现 AI 对话配置页与 `ai-chats` / `ai-skills` 存储、校验及引用保护；模型调用、消息前缀触发、Skill 执行与回复运行时仍待实现。AI 运维仍暂未开放（此条更新上一补充中的入口状态）。
+
+## 决策补充（2026-12-31：模型配置按供应商拆分）
+
+- AI 模型配置页改为左右两栏：左侧“供应商与模型”层级列表（顶部“添加供应商”，供应商行可点加号添加模型），右侧按选择显示供应商表单或模型细配置表单。
+- 原先合并的 `ai-providers` 记录拆分为两类记录：`ai-providers` 只保存供应商（名称、提供商类型 `provider`、`baseUrl`、API 密钥脱敏字段）；新增 `ai-models` 保存模型（所属供应商 `providerId`、模型名称 `model`、显示名称、系统提示词、逐项启用的采样参数、请求控制、最大输出长度）。`ai-models.providerId` 必须引用已存在的 `ai-providers`，模型创建后不可修改所属供应商。
+- 删除保护：供应商下仍有模型时禁止删除供应商（400，提示先删除对应模型）；被 `ai-chats` 引用的模型（`modelId`）禁止删除；被 `ai-chats` 引用的 Skill 禁止删除。
+- `ai-chats` 的引用字段由 `providerId` 更名为 `modelId`，引用 `ai-models` 记录；AI 对话页的“模型”下拉列出全部模型记录并显示其所属供应商，模型通用系统提示词与默认采样参数取自所选 `ai-models` 记录。
+- 预置提供商类型扩充为：OpenRouter / Google Gemini / xAI Grok / Groq / Mistral / Together AI / 火山方舟 / MiniMax / 百度千帆 / 阶跃星辰 / 百川智能 / Fireworks AI / DeepInfra / Perplexity / Cerebras；预置供应商的 `baseUrl` 按各家兼容端点校验（如 `/v1`、`/v4`、`/v1beta/openai`、`/v2`、`/v3` 或无路径），自定义供应商仍只接受以 `/v1` 结尾的基础路径且错误提示区分“仅支持 /v1”与“API 地址格式无效”。
+- 模型参数配置改为逐项管理：移除 `parametersEnabled` 总开关，五项采样参数各自独立启用/关闭，未启用项保存为 `null` 且不随请求发送；旧记录的 `parametersEnabled` 字段被忽略，非 `null` 的参数值按启用处理。
+- 状态：已实现供应商与模型配置页、`ai-models` 存储校验、层级删除保护及 AI 对话页适配；模型调用运行时仍待实现。
+
+## 决策补充（2026-12-31：Skill 配置页）
+
+- Skill 配置页（`ai-skills`）改为左右两栏：左侧 Skill 列表（顶部“添加 Skill”、每项启用开关），右侧编辑所选 Skill 的基本信息（名称、描述）与 Markdown 内容。
+- 内容来源支持三种方式：直接粘贴 Markdown 文本（`source: "text"`）、上传 `.md` / `.markdown` 文件（`source: "md"`）、上传 `.zip` 压缩包（`source: "zip"`，自动读取其中的 `SKILL.md` 或最浅层 Markdown 文件，跳过 `__MACOSX` 与隐藏临时文件）。Markdown 文件可含 YAML frontmatter 的 `name` / `description`，读取时解析并填充表单；`fileName` 保存上传的原始文件名。
+- `ai-skills` 的 detail 字段：`description`（可选，≤500 字符）、`content`（必填，1–200000 字符，保存时统一换行为 `\n`）、`source`（`text` / `md` / `zip`，默认 `text`）、`fileName`（可选，≤255 字符）；记录 `name` 为 Skill 名称（必填，≤80 字符）。文件在上传时由前端解析为 Markdown 文本后保存，服务端不保存压缩包二进制。
+- AI 对话页的启用 Skill 下拉列出已启用的 Skill；已停用但仍被引用的 Skill 保留显示并标注“未启用”。被 `ai-chats` 引用的 Skill 仍禁止删除。
+- 状态：已实现 Skill 配置页、上传解析与 `ai-skills` 存储校验；Skill 执行运行时待实现。AI 运维仍暂未开放。
+
+## 决策补充（2026-12-31：AI 对话最大上下文轮数）
+
+- `ai-chats` 的 detail 新增 `maxContextRounds`（最大上下文轮数）：`0` 表示每次对话都是新对话（不携带历史上下文），`-1` 表示无上限，`1–100` 表示保留最近指定轮数；缺省或旧记录未配置时按默认 `10` 轮处理，保存时规范化为整数。
+- 供应商编辑保留原记录的 `provider` 与 `baseUrl`（仅在用户主动切换供应商类型时套用预置默认地址），未知但合法的 `provider` 标识不再被降级为 `custom`。Skill 异步导入期间禁止切换当前选中的 Skill，避免导入结果覆盖另一 Skill 的草稿。删除适配器时在同一事务中清理其 `ai-chats` 配置并释放模型 / Skill 引用；`ai-chats` 的保存通过事务与唯一目标表防止并发绕过群聊唯一性，AI 配置的引用校验与写入在进程内串行化。Skill 长文本依赖迁移 24 将 MySQL `records.detail` 升级为 `MEDIUMTEXT`（SQLite / PostgreSQL 无需调整）。
+- 非 `-1` 且不在 `0–100` 范围内的整数（以及非整数输入）在前后端均被拒绝；AI 对话页在“上下文”分组中提供数字输入并实时说明当前语义。
+- 运行时尚未接入：该字段当前仅完成配置保存与校验，实际上下文裁剪将在模型调用运行时实现。
