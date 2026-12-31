@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Alert, App, Button, Checkbox, Input, InputNumber, Radio, Select, Switch, Tag } from 'antd'
 import { DeleteOutlined, SaveOutlined } from '@ant-design/icons'
 import { api, Blank, Confirm, id, Load, Panel, useAction, useData, useText } from './common'
@@ -50,6 +50,9 @@ function Workspace({
   const { run, busy } = useAction()
   const [search, setSearch] = useState('')
   const [selectedKey, setSelectedKey] = useState('')
+  const selectedKeyRef = useRef(selectedKey)
+  selectedKeyRef.current = selectedKey
+  const savingRef = useRef(false)
   const [draft, setDraft] = useState<AiChatDraft>(() => emptyChatDraft())
   const [initial, setInitial] = useState<AiChatDraft>(() => emptyChatDraft())
   const [showErrors, setShowErrors] = useState(false)
@@ -83,6 +86,7 @@ function Workspace({
     return (enabled || modelList[0])?.id || ''
   }
   const loadChat = (chat: Chat) => {
+    if (busy || savingRef.current) return
     if (chatKey(chat) === selectedKey) return
     if (selectedKey && dirty && !window.confirm(t('放弃未保存的修改？', 'Discard unsaved changes?'))) return
     const record = findChatConfig(chatRecords, chat)
@@ -105,34 +109,43 @@ function Workspace({
     setDraft((current) => ({ ...current, values: { ...current.values, [key]: value } }))
 
   const save = () => {
-    if (!selectedChat) return
+    if (!selectedChat || savingRef.current) return
     setShowErrors(true)
     if (Object.keys(errors).length) {
       void message.error(t('请先修正标出的配置项', 'Fix the highlighted fields first'))
       return
     }
-    const payload = buildAiChatPayload(selectedChat, draft)
+    const targetKey = chatKey(selectedChat)
+    const targetDraft = draft
+    const payload = buildAiChatPayload(selectedChat, targetDraft)
     const existing = selectedRecord
+    savingRef.current = true
     void run(async () => {
-      const saved = existing
-        ? await api<AiChatRecord>('records/ai-chats/' + id(existing.id), 'PUT', {
-            kind: 'ai-chats',
-            name: payload.name,
-            detail: payload.detail,
-            enabled: payload.enabled,
-          })
-        : await api<AiChatRecord>('records', 'POST', {
-            kind: 'ai-chats',
-            name: payload.name,
-            detail: payload.detail,
-            enabled: payload.enabled,
-          })
-      setChatRecords(
-        existing ? chatRecords.map((item) => (item.id === saved.id ? saved : item)) : [...chatRecords, saved],
-      )
-      setInitial(draft)
-      setShowErrors(false)
-      void message.success(t('已保存', 'Saved'))
+      try {
+        const saved = existing
+          ? await api<AiChatRecord>('records/ai-chats/' + id(existing.id), 'PUT', {
+              kind: 'ai-chats',
+              name: payload.name,
+              detail: payload.detail,
+              enabled: payload.enabled,
+            })
+          : await api<AiChatRecord>('records', 'POST', {
+              kind: 'ai-chats',
+              name: payload.name,
+              detail: payload.detail,
+              enabled: payload.enabled,
+            })
+        setChatRecords(
+          existing ? chatRecords.map((item) => (item.id === saved.id ? saved : item)) : [...chatRecords, saved],
+        )
+        if (selectedKeyRef.current === targetKey) {
+          setInitial(targetDraft)
+          setShowErrors(false)
+        }
+        void message.success(t('已保存', 'Saved'))
+      } finally {
+        savingRef.current = false
+      }
     })
   }
 
@@ -162,6 +175,7 @@ function Workspace({
                   key={chatKey(chat)}
                   className={'ai-group-item' + (active ? ' is-active' : '')}
                   aria-pressed={active}
+                  disabled={busy}
                   onClick={() => loadChat(chat)}
                 >
                   <span className="ai-group-main">

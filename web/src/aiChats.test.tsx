@@ -133,6 +133,7 @@ function mockApi(options?: {
   providers?: AiProviderRecord[]
   records?: AiChatRecord[]
   skills?: AiSkillRecord[]
+  putGate?: Promise<void>
 }) {
   const calls: { url: string; method: string; body?: Record<string, unknown> }[] = []
   const chats = options?.chats ?? [chatA, chatB]
@@ -163,6 +164,7 @@ function mockApi(options?: {
     }
     const match = url.match(/^\/api\/v1\/records\/ai-chats\/(.+)$/)
     if (match && method === 'PUT') {
+      if (options?.putGate) await options.putGate
       const recordId = decodeURIComponent(match[1])
       const updated: AiChatRecord = {
         id: recordId,
@@ -501,4 +503,33 @@ test('chat helpers match configs by chat identity', () => {
   expect(findChatConfig(records, chatA)?.id).toBe('chat-rec-1')
   expect(findChatConfig(records, chatB)).toBeUndefined()
   expect(chatKey(chatA)).toBe('adapter-1/group/10001')
+})
+
+test('switching groups is blocked while saving and does not overwrite another group draft', async () => {
+  let release!: () => void
+  const putGate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const record = existingRecord({ systemPrompt: '群 A 旧提示词', systemPromptMode: 'override' }, true)
+  const { calls } = mockApi({ records: [record], putGate })
+  renderPage()
+
+  fireEvent.click(await screen.findByRole('button', { name: /测试一群/ }))
+  await screen.findByLabelText('系统提示词')
+  fireEvent.change(screen.getByLabelText('系统提示词'), { target: { value: '群 A 新提示词' } })
+  fireEvent.click(screen.getByRole('button', { name: /保存/ }))
+  await waitFor(() => expect(calls.some((call) => call.method === 'PUT')).toBe(true))
+
+  const groupB = screen.getByRole('button', { name: /测试二群/ }) as HTMLButtonElement
+  expect(groupB.disabled).toBe(true)
+  fireEvent.click(groupB)
+  expect(screen.getByRole('heading', { name: '测试一群' })).toBeTruthy()
+
+  release()
+  await waitFor(() => expect(groupB.disabled).toBe(false))
+  fireEvent.click(groupB)
+  await waitFor(() => expect(screen.getByRole('heading', { name: '测试二群' })).toBeTruthy())
+  expect((screen.getByLabelText('系统提示词') as HTMLTextAreaElement).value).toBe('')
+  expect((screen.getByLabelText('消息前缀') as HTMLInputElement).value).toBe('')
+  expect((screen.getByRole('button', { name: /取消修改/ }) as HTMLButtonElement).disabled).toBe(true)
 })
