@@ -13,7 +13,7 @@ import {
   skillDraftFromRecord,
   validateSkillDraft,
   type AiSkillRecord,
-} from './aiSkills'
+} from './aiSkillConfig'
 
 const t = (zh: string) => zh
 

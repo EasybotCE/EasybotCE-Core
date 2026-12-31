@@ -13,7 +13,7 @@ import {
   type AiSkillDraft,
   type AiSkillRecord,
   type AiSkillSource,
-} from './aiSkills'
+} from './aiSkillConfig'
 
 function useDirty(dirty: boolean) {
   const t = useText()

@@ -28,7 +28,7 @@ import {
   type AiSamplingKey,
   type AiSkillRecord,
   type PromptMode,
-} from './aiChats'
+} from './aiChatConfig'
 
 function Workspace({
   chatList,

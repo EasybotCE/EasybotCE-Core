@@ -19,7 +19,7 @@ import {
   type AiChatDraft,
   type AiChatRecord,
   type AiSkillRecord,
-} from './aiChats'
+} from './aiChatConfig'
 
 vi.setConfig({ testTimeout: 20000 })
 

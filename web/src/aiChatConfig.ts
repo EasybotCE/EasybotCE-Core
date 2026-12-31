@@ -1,5 +1,5 @@
 import { modelDetailOf, type AiModelDetail, type AiModelRecord } from './aiProviders'
-import type { AiSkillRecord } from './aiSkills'
+import type { AiSkillRecord } from './aiSkillConfig'
 
 export type { AiSkillRecord }
 
