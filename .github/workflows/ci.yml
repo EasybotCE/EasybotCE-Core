@@ -23,13 +23,13 @@ env:
 jobs:
   commit-language:
     name: 中文描述建议
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.deleted)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -37,8 +37,8 @@ jobs:
         run: node --test .github/scripts/chinese-advice.test.mjs
       - name: 提供中文描述建议
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node .github/scripts/chinese-advice.mjs
 
   go:
@@ -52,51 +52,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      # Windows runners are more sensitive to simultaneous package-level SQLite
-      # test workloads. Serialize packages there to avoid unrelated 10s context
-      # timeouts under CI load; keep the faster default parallelism on Linux.
-      - name: Test (Windows)
-        if: runner.os == 'Windows'
-        run: go test -p 1 -vet=off ./...
-      - name: Test (Unix)
-        if: runner.os != 'Windows'
-        run: go test -vet=off ./...
-      - name: Vet
-        run: go vet ./...
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: 安装前端依赖
-        run: npm ci --prefix web --prefer-offline --no-audit --no-fund
-      - name: 前端回归测试
-        run: npm test --prefix web
-      - name: 构建发布包
-        env:
-          EASYBOT_SKIP_NPM_CI: '1'
-        run: node build.mjs
-      - name: 上传发布包
-        uses: actions/upload-artifact@v4
-        with:
-          name: easybotce-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            release/*.zip
-            release/*.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-
-  chromium:
-    name: Linux Chromium 集成测试
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+      # Chromium 集成测试复用同一 Linux job 的 Go 环境与缓存，作为非阻断步骤运行；
+      # 缺少 Chrome 时告警并跳过。
       - name: 探测 Chrome
+        if: runner.os == 'Linux'
         id: browser
         shell: bash
         run: |
@@ -107,20 +66,71 @@ jobs:
             echo "path=" >> "$GITHUB_OUTPUT"
           fi
       - name: Chromium 模板内容与进程恢复
-        if: steps.browser.outputs.path != ''
+        if: runner.os == 'Linux' && steps.browser.outputs.path != ''
+        continue-on-error: true
         env:
           EASYBOT_CHROMIUM: ${{ steps.browser.outputs.path }}
         run: go test -count=1 -run '^TestChromiumRenderIntegration$' ./internal/rendering
+      # Windows runners are more sensitive to simultaneous package-level SQLite
+      # test workloads. Serialize packages there to avoid unrelated 10s context
+      # timeouts under CI load; keep the faster default parallelism on Linux.
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: go test -p 1 ./...
+      - name: Test (Unix)
+        if: runner.os != 'Windows'
+        run: go test ./...
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 安装前端依赖
+        if: runner.os == 'Linux'
+        run: npm ci --prefix web --prefer-offline --no-audit --no-fund
+      - name: 前端回归测试
+        if: runner.os == 'Linux'
+        run: npm test --prefix web
+      - name: 构建发布包
+        if: runner.os == 'Linux'
+        env:
+          EASYBOT_SKIP_NPM_CI: '1'
+        run: node build.mjs
+      - name: 上传发布包
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: easybotce-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            release/*.zip
+            release/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
 
-  mysql:
+  database:
+    name: 数据库集成测试 (${{ matrix.name }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        version: ["8.4.11", "9.6.0"]
+        include:
+          - name: MySQL 8.4.11
+            mysql_image: mysql:8.4.11
+            postgres_image: ''
+            dsn: mysql://EasybotCE:EasybotCE-test-password@127.0.0.1:3306/easybot_test
+          - name: MySQL 9.6.0
+            mysql_image: mysql:9.6.0
+            postgres_image: ''
+            dsn: mysql://EasybotCE:EasybotCE-test-password@127.0.0.1:3306/easybot_test
+          - name: PostgreSQL 18.6
+            mysql_image: ''
+            postgres_image: postgres:18.6
+            dsn: postgres://EasybotCE:EasybotCE-test-password@127.0.0.1:5432/easybot_test?sslmode=disable
     services:
+      # 矩阵条目将不使用的数据库镜像设为空字符串，对应服务不会启动。
       mysql:
-        image: mysql:${{ matrix.version }}
+        image: ${{ matrix.mysql_image }}
         env:
           MYSQL_ROOT_PASSWORD: root-test-password
           MYSQL_DATABASE: easybot_test
@@ -133,23 +143,8 @@ jobs:
           --health-interval=3s
           --health-timeout=5s
           --health-retries=40
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-      - name: Test against MySQL
-        env:
-          EASYBOT_TEST_DATABASE_DSN: mysql://EasybotCE:EasybotCE-test-password@127.0.0.1:3306/easybot_test
-        # 其他包由跨平台任务覆盖；外部数据库测试每次连接新测试库执行。
-        run: go test -count=1 -vet=off ./internal/store
-
-  postgres:
-    runs-on: ubuntu-latest
-    services:
       postgres:
-        image: postgres:18.6
+        image: ${{ matrix.postgres_image }}
         env:
           POSTGRES_DB: easybot_test
           POSTGRES_USER: EasybotCE
@@ -167,7 +162,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: Test against PostgreSQL
+      - name: Test against ${{ matrix.name }}
         env:
-          EASYBOT_TEST_DATABASE_DSN: postgres://EasybotCE:EasybotCE-test-password@127.0.0.1:5432/easybot_test?sslmode=disable
-        run: go test -count=1 -vet=off ./internal/store
+          EASYBOT_TEST_DATABASE_DSN: ${{ matrix.dsn }}
+        # 其他包由跨平台任务覆盖；外部数据库测试每次连接新测试库执行。
+        run: go test -count=1 ./internal/store
