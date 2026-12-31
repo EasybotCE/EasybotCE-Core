@@ -255,16 +255,24 @@ export default function Adapters({ groups, servers }: { groups: boolean; servers
       {!(groups && location.hash.split('?')[0].split('/')[2]) && (
         <div className="between">
           <h1>{groups ? t('群聊管理', 'Group chats') : t('机器人账号', 'Bot accounts')}</h1>
-          <Button icon={<PlusOutlined />} type="primary" onClick={() => show(true)}>
-            {t('添加账号', 'Add account')}
-          </Button>
+          {!groups && (
+            <Button icon={<PlusOutlined />} type="primary" onClick={() => show(true)}>
+              {t('添加账号', 'Add account')}
+            </Button>
+          )}
         </div>
       )}
       <Load query={accounts}>
         {(list) =>
           !list?.length ? (
             <Panel>
-              <Blank text={t('添加 QQ 官方机器人或 OneBot 11 账号', 'Add a QQ Bot or OneBot 11 account')} />
+              <Blank
+                text={
+                  groups
+                    ? t('请先在机器人账号页添加账号', 'Add an account under Bot accounts first')
+                    : t('添加 QQ 官方机器人或 OneBot 11 账号', 'Add a QQ Bot or OneBot 11 account')
+                }
+              />
             </Panel>
           ) : groups ? (
             <Directory list={list} servers={servers} />

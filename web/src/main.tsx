@@ -29,6 +29,7 @@ import {
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  MoonFilled,
   MoonOutlined,
   PictureOutlined,
   RobotOutlined,
@@ -81,7 +82,8 @@ function Preferences({ mode, setMode }: { mode: string; setMode: (mode: string) 
   const modes = [
     { key: 'system', label: t('跟随系统', 'System'), icon: <DesktopOutlined /> },
     { key: 'light', label: t('浅色', 'Light'), icon: <SunOutlined /> },
-    { key: 'dark', label: t('深色', 'Dark'), icon: <MoonOutlined /> },
+    { key: 'dark', label: t('暗黑', 'Dark'), icon: <MoonOutlined /> },
+    { key: 'oled', label: t('深色 OLED', 'OLED Dark'), icon: <MoonFilled /> },
   ]
   return (
     <div className="preferences">
@@ -202,7 +204,7 @@ function Login({ enter }: { enter: () => void }) {
   )
 }
 
-function Shell({ logout }: { logout: () => void }) {
+function Shell({ logout, dark }: { logout: () => void; dark: boolean }) {
   const t = useText(),
     { message } = App.useApp()
   const servers = useData<Server[]>('servers', 10000)
@@ -345,7 +347,7 @@ function Shell({ logout }: { logout: () => void }) {
           {nav}
         </Drawer>
       ) : (
-        <Layout.Sider theme="light" width={225} collapsedWidth={70} collapsed={fold}>
+        <Layout.Sider theme={dark ? 'dark' : 'light'} width={225} collapsedWidth={70} collapsed={fold}>
           {nav}
         </Layout.Sider>
       )}
@@ -404,7 +406,8 @@ function Root() {
   const { i18n } = useTranslation()
   const [mode, setMode] = useState(preference('mode') || 'system')
   const darkSystem = useMedia('(prefers-color-scheme: dark)')
-  const dark = mode === 'dark' || (mode === 'system' && darkSystem)
+  const oled = mode === 'oled'
+  const dark = oled || mode === 'dark' || (mode === 'system' && darkSystem)
   const [signed, set] = useState<boolean>()
   const session = useData<{ authenticated: boolean }>('auth/session')
   useEffect(() => {
@@ -414,8 +417,8 @@ function Root() {
   }, [])
   useEffect(() => {
     document.documentElement.lang = i18n.language
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-  }, [dark, i18n.language])
+    document.documentElement.dataset.theme = oled ? 'oled' : dark ? 'dark' : 'light'
+  }, [oled, dark, i18n.language])
   return (
     <ConfigProvider
       button={{ autoInsertSpace: false }}
@@ -426,14 +429,19 @@ function Root() {
           colorPrimary: '#6055e8',
           borderRadius: 8,
           fontFamily: '"Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif',
-          colorBgLayout: dark ? '#111520' : '#f5f7fc',
-          colorBgContainer: dark ? '#1b2030' : '#fff',
+          colorBgLayout: oled ? '#000' : dark ? '#0f0f0f' : '#f3f5fb',
+          colorBgContainer: oled ? '#0d0d0d' : dark ? '#1b1b1b' : '#fff',
+          colorBgElevated: oled ? '#141414' : dark ? '#232323' : '#fff',
+          colorFillAlter: oled ? '#141414' : dark ? '#232323' : '#f0f2f9',
+          colorFillTertiary: oled ? '#141414' : dark ? '#232323' : '#f0f2f9',
+          colorBorder: oled ? '#1c1c1c' : dark ? '#2a2a2a' : '#dfe3ef',
+          colorBorderSecondary: oled ? '#141414' : dark ? '#232323' : '#eef0f7',
           controlHeight: 35,
         },
         components: {
           Menu: {
             itemHeight: 44,
-            itemSelectedBg: dark ? '#343062' : '#eeedff',
+            itemSelectedBg: oled ? '#1a162e' : dark ? '#2b2742' : '#eceafe',
             itemSelectedColor: dark ? '#b9b3ff' : '#5042d7',
           },
           Button: { primaryShadow: 'none' },
@@ -445,7 +453,7 @@ function Root() {
         <Load query={session}>
           {(s) =>
             (signed ?? s.authenticated) ? (
-              <Shell logout={() => set(false)} />
+              <Shell logout={() => set(false)} dark={dark} />
             ) : (
               <Login enter={() => set(true)} />
             )
