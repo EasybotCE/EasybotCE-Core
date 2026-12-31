@@ -132,7 +132,7 @@ func mysqlDSN(raw string) (string, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 23
+const SchemaVersion = 24
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -613,7 +613,75 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := s.ensureIndex(ctx, "gateway_history", "idx_gateway_history_time", "category,at_ms"); err != nil {
 			return err
 		}
-		return s.markMigration(ctx, 23)
+		if err := s.markMigration(ctx, 23); err != nil {
+			return err
+		}
+	}
+	if version < 24 {
+		// Skill 内容最多 200000 字符、提示词最多 32000 字符，utf8mb4 下会超过
+		// TEXT 的 64 KiB 上限；MySQL 需升级为 MEDIUMTEXT，SQLite/PostgreSQL 无需调整。
+		if s.dialect == "mysql" {
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE records MODIFY COLUMN detail MEDIUMTEXT NOT NULL`); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS ai_chat_targets (
+			record_id VARCHAR(36) PRIMARY KEY,
+			adapter_id VARCHAR(120) NOT NULL,
+			peer_type VARCHAR(16) NOT NULL,
+			peer_id VARCHAR(120) NOT NULL,
+			UNIQUE(adapter_id, peer_type, peer_id))`); err != nil {
+			return err
+		}
+		if err := s.backfillAIChatTargets(ctx); err != nil {
+			return err
+		}
+		return s.markMigration(ctx, 24)
+	}
+	return nil
+}
+
+// backfillAIChatTargets 为已有 ai-chats 记录补建唯一性约束行；
+// 重复执行时跳过已存在的记录，保证迁移中断后可安全重试。
+func (s *Store) backfillAIChatTargets(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, detail FROM records WHERE kind='ai-chats'`)
+	if err != nil {
+		return err
+	}
+	type chatEntry struct {
+		id     string
+		target aiChatTarget
+	}
+	var entries []chatEntry
+	for rows.Next() {
+		var id, detail string
+		if err := rows.Scan(&id, &detail); err != nil {
+			rows.Close()
+			return err
+		}
+		if target, ok := parseAIChatTarget(detail); ok {
+			entries = append(entries, chatEntry{id: id, target: target})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, entry := range entries {
+		var count int
+		if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=? OR (adapter_id=? AND peer_type=? AND peer_id=?)`), entry.id, entry.target.AdapterID, entry.target.PeerType, entry.target.PeerID).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO ai_chat_targets(record_id,adapter_id,peer_type,peer_id) VALUES(?,?,?,?)`), entry.id, entry.target.AdapterID, entry.target.PeerType, entry.target.PeerID); err != nil {
+			if isUniqueViolation(err) {
+				continue
+			}
+			return err
+		}
 	}
 	return nil
 }

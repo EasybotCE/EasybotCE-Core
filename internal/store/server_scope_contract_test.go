@@ -82,6 +82,9 @@ func newScopeContractFixture(t *testing.T, db *Store) *scopeContractFixture {
 			}
 		}
 		for _, record := range f.records {
+			if _, err := db.db.ExecContext(ctx, db.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), record.ID); err != nil {
+				t.Errorf("cleanup ai-chat target: %v", err)
+			}
 			if _, err := db.db.ExecContext(ctx, db.query(`DELETE FROM records WHERE id=?`), record.ID); err != nil {
 				t.Errorf("cleanup record: %v", err)
 			}
@@ -329,6 +332,15 @@ func assertAdapterDeletionContract(t *testing.T, f *scopeContractFixture) {
 		t.Fatal(err)
 	}
 	populateScopeRuntimeData(t, f, 0)
+	chat0, err := f.db.Save(f.ctx, model.Record{Kind: "ai-chats", Name: "adapter-chat-0", Detail: `{"adapterId":"` + f.adapters[0].ID + `","peerType":"group","peerId":"100"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat1, err := f.db.Save(f.ctx, model.Record{Kind: "ai-chats", Name: "adapter-chat-1", Detail: `{"adapterId":"` + f.adapters[1].ID + `","peerType":"group","peerId":"100"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.records = append(f.records, chat0, chat1)
 	if err := f.db.Delete(f.ctx, "adapters", f.adapters[0].ID); err != nil {
 		t.Fatal(err)
 	}
@@ -338,6 +350,14 @@ func assertAdapterDeletionContract(t *testing.T, f *scopeContractFixture) {
 	if _, err := f.db.Get(f.ctx, "adapters", f.adapters[0].ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("deleted adapter still exists: %v", err)
 	}
+	if _, err := f.db.Get(f.ctx, "ai-chats", chat0.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("deleted adapter's AI chat still exists: %v", err)
+	}
+	f.count(t, `SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=?`, 0, chat0.ID)
+	if _, err := f.db.Get(f.ctx, "ai-chats", chat1.ID); err != nil {
+		t.Fatalf("other adapter's AI chat removed: %v", err)
+	}
+	f.count(t, `SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=?`, 1, chat1.ID)
 	for _, tc := range []struct {
 		table string
 		count int

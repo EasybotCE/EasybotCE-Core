@@ -1,7 +1,13 @@
 // Package model contains shared data contracts without infrastructure dependencies.
 package model
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+// ErrDuplicateAIChat 表示同一群聊/频道已存在 AI 对话配置，由存储层唯一约束返回。
+var ErrDuplicateAIChat = errors.New("duplicate AI chat conversation")
 
 // RecordDependencyError prevents deleting a command still used by a group.
 type RecordDependencyError struct {

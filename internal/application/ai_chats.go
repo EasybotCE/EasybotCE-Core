@@ -58,6 +58,9 @@ func (s *Records) applyAIChat(ctx context.Context, item Record, existing *Record
 			return Record{}, &ValidationError{Message: "不能修改配置所属的群聊"}
 		}
 	}
+	if _, err := s.repository.Get(ctx, "adapters", cfg.AdapterID); err != nil {
+		return Record{}, &ValidationError{Message: "所选适配器不存在"}
+	}
 	if _, err := s.repository.Get(ctx, aiModelKind, cfg.ModelID); err != nil {
 		return Record{}, &ValidationError{Message: "所选模型不存在"}
 	}

@@ -147,7 +147,10 @@ func (s *Adapters) Delete(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	return s.repository.Delete(ctx, "adapters", id)
+	aiConfigMu.Lock()
+	err := s.repository.Delete(ctx, "adapters", id)
+	aiConfigMu.Unlock()
+	return err
 }
 
 func parseAdapterJSON(value string) (json.RawMessage, error) {

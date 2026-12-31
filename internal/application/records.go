@@ -2,6 +2,9 @@ package application
 
 import (
 	"context"
+	"errors"
+	"sync"
+
 	"easybot/internal/model"
 )
 
@@ -32,6 +35,14 @@ type ServerDisconnector interface {
 type Records struct {
 	repository RecordRepository
 	bridges    ServerDisconnector
+}
+
+// aiConfigMu 串行化 AI 配置之间以及 AI 配置与适配器删除的引用校验和写入，
+// 避免并发请求绕过群聊唯一性或模型/Skill 引用完整性检查。
+var aiConfigMu sync.Mutex
+
+func aiConfigKind(kind string) bool {
+	return kind == aiProviderKind || kind == aiModelKind || kind == aiChatKind || kind == aiSkillKind
 }
 
 func NewRecords(repository RecordRepository, bridges ...ServerDisconnector) *Records {
@@ -83,6 +94,10 @@ func (s *Records) validateServerReference(ctx context.Context, item Record) erro
 
 func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 	item.ID = ""
+	if aiConfigKind(item.Kind) {
+		aiConfigMu.Lock()
+		defer aiConfigMu.Unlock()
+	}
 	if err := s.validateServerReference(ctx, item); err != nil {
 		return Record{}, err
 	}
@@ -132,12 +147,19 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 	}
 	item, err := s.repository.Save(ctx, item)
 	if err != nil {
+		if errors.Is(err, model.ErrDuplicateAIChat) {
+			return Record{}, &ValidationError{Message: "该群聊已存在 AI 对话配置"}
+		}
 		return Record{}, err
 	}
 	return publicRecord(item)
 }
 
 func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
+	if aiConfigKind(item.Kind) {
+		aiConfigMu.Lock()
+		defer aiConfigMu.Unlock()
+	}
 	if err := s.validateServerReference(ctx, item); err != nil {
 		return Record{}, err
 	}
@@ -224,6 +246,9 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 	}
 	item, err := s.repository.Save(ctx, item)
 	if err != nil {
+		if errors.Is(err, model.ErrDuplicateAIChat) {
+			return Record{}, &ValidationError{Message: "该群聊已存在 AI 对话配置"}
+		}
 		return Record{}, err
 	}
 	if revoke && s.bridges != nil {
@@ -235,6 +260,10 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 func (s *Records) Delete(ctx context.Context, kind, id string) error {
 	if !recordKindAvailable(kind) {
 		return unavailableRecordKind()
+	}
+	if aiConfigKind(kind) || kind == "adapters" {
+		aiConfigMu.Lock()
+		defer aiConfigMu.Unlock()
 	}
 	if err := s.rejectAIReference(ctx, kind, id); err != nil {
 		return err

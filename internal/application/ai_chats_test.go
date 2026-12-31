@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func seedAIRefs(repo *recordRepositoryFake) {
+	repo.items["adapter-1"] = Record{ID: "adapter-1", Kind: "adapters", Name: "适配器一", Detail: `{"adapterType":"Onebot11","config":{}}`, Enabled: true}
 	repo.items["provider-1"] = Record{ID: "provider-1", Kind: "ai-providers", Name: "供应商一", Detail: `{"provider":"openai","baseUrl":"https://api.openai.com/v1"}`, Enabled: true}
 	repo.items["provider-2"] = Record{ID: "provider-2", Kind: "ai-providers", Name: "供应商二", Detail: `{}`, Enabled: true}
 	repo.items["model-1"] = Record{ID: "model-1", Kind: "ai-models", Name: "通用模型", Detail: `{"providerId":"provider-1","model":"gpt-4o-mini"}`, Enabled: true}
@@ -124,6 +126,7 @@ func TestAIChatValidation(t *testing.T) {
 		{"long name", aiChatRecord(strings.Repeat("群", 81), validAIChatConfig()), "配置名称不能超过 80 个字符"},
 		{"invalid detail", Record{Kind: "ai-chats", Name: "测试群配置", Detail: "{"}, "AI 对话配置格式无效"},
 		{"missing adapter", mutate(func(c *aiChatConfig) { c.AdapterID = "  " }), "适配器标识无效"},
+		{"unknown adapter", mutate(func(c *aiChatConfig) { c.AdapterID = "missing" }), "所选适配器不存在"},
 		{"invalid peer type", mutate(func(c *aiChatConfig) { c.PeerType = "private" }), "会话类型无效"},
 		{"missing peer", mutate(func(c *aiChatConfig) { c.PeerID = "" }), "群聊标识无效"},
 		{"missing model", mutate(func(c *aiChatConfig) { c.ModelID = "" }), "请选择模型"},
@@ -230,6 +233,69 @@ func TestAIChatBlocksDeletingReferencedProviderModelAndSkill(t *testing.T) {
 	}
 	if err := service.Delete(ctx, "ai-skills", "skill-1"); err != nil {
 		t.Fatalf("skill should be deletable after chat config removal: %v", err)
+	}
+}
+
+func TestConcurrentAIChatCreatesKeepGroupUnique(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	seedAIRefs(repo)
+	service := NewRecords(repo)
+	ctx := context.Background()
+	const workers = 8
+	var wg sync.WaitGroup
+	results := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := service.Create(ctx, aiChatRecord("并发配置", validAIChatConfig()))
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	success, duplicated := 0, 0
+	for err := range results {
+		if err == nil {
+			success++
+			continue
+		}
+		if !strings.Contains(err.Error(), "该群聊已存在 AI 对话配置") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		duplicated++
+	}
+	if success != 1 || duplicated != workers-1 {
+		t.Fatalf("success=%d duplicated=%d, want 1 and %d", success, duplicated, workers-1)
+	}
+}
+
+func TestConcurrentChatCreationAndReferenceDeletionNeverLeaveDanglingReference(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		repo := newRecordRepositoryFake()
+		seedAIRefs(repo)
+		service := NewRecords(repo)
+		ctx := context.Background()
+		var wg sync.WaitGroup
+		var createErr, deleteErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, createErr = service.Create(ctx, aiChatRecord("并发引用", validAIChatConfig()))
+		}()
+		go func() {
+			defer wg.Done()
+			deleteErr = service.Delete(ctx, "ai-models", "model-1")
+		}()
+		wg.Wait()
+		if createErr == nil && deleteErr == nil {
+			t.Fatalf("iteration %d: model deleted while chat creation succeeded", i)
+		}
+		if createErr == nil {
+			if _, err := repo.Get(ctx, "ai-models", "model-1"); err != nil {
+				t.Fatalf("iteration %d: saved chat references deleted model: %v", i, err)
+			}
+		}
 	}
 }
 

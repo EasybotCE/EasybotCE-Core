@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +140,73 @@ func TestSchemaMigrationIsRecorded(t *testing.T) {
 	defer db.Close()
 	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("repeated startup changed migration version to %d, error %v", version, err)
+	}
+}
+
+func TestAIChatTargetsAndLongDetailsContract(t *testing.T) {
+	for _, backend := range []string{"sqlite", "external"} {
+		t.Run(backend, func(t *testing.T) {
+			dsn := filepath.Join(t.TempDir(), "ai-contract.db")
+			if backend == "external" {
+				dsn = os.Getenv("EASYBOT_TEST_DATABASE_DSN")
+				if dsn == "" {
+					t.Skip("set EASYBOT_TEST_DATABASE_DSN to verify the external AI records contract")
+				}
+			}
+			db, err := Open(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			// MySQL utf8mb4 下 30000 个中文字符约 90 KB，超过 TEXT 的 64 KiB 上限。
+			detail := `{"description":"长文本","content":"` + strings.Repeat("中", 30000) + `","source":"text"}`
+			created, err := db.Save(ctx, Record{Kind: "ai-skills", Name: "long-skill-" + uuid.NewString(), Detail: detail, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = db.Delete(context.Background(), "ai-skills", created.ID)
+			})
+			loaded, err := db.Get(ctx, "ai-skills", created.ID)
+			if err != nil || loaded.Detail != detail {
+				t.Fatalf("long detail roundtrip failed: len=%d err=%v", len(loaded.Detail), err)
+			}
+
+			adapterID := "adapter-" + uuid.NewString()
+			peerID := "peer-" + uuid.NewString()
+			chatDetail := `{"adapterId":"` + adapterID + `","peerType":"group","peerId":"` + peerID + `"}`
+			first, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat-1", Detail: chatDetail, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = db.Delete(context.Background(), "ai-chats", first.ID)
+			})
+			if _, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat-2", Detail: chatDetail, Enabled: true}); !errors.Is(err, model.ErrDuplicateAIChat) {
+				t.Fatalf("duplicate group chat error = %v, want %v", err, model.ErrDuplicateAIChat)
+			}
+			first.Name = "chat-1-updated"
+			if _, err := db.Save(ctx, first); err != nil {
+				t.Fatalf("updating own ai-chat failed: %v", err)
+			}
+			if err := db.Delete(ctx, "ai-chats", first.ID); err != nil {
+				t.Fatal(err)
+			}
+			var targets int
+			if err := db.db.QueryRowContext(ctx, db.query(`SELECT COUNT(*) FROM ai_chat_targets WHERE record_id=?`), first.ID).Scan(&targets); err != nil || targets != 0 {
+				t.Fatalf("target row not cleaned: count=%d err=%v", targets, err)
+			}
+			recreated, err := db.Save(ctx, Record{Kind: "ai-chats", Name: "chat-3", Detail: chatDetail, Enabled: true})
+			if err != nil {
+				t.Fatalf("recreate after delete failed: %v", err)
+			}
+			t.Cleanup(func() {
+				_ = db.Delete(context.Background(), "ai-chats", recreated.ID)
+			})
+		})
 	}
 }
 
