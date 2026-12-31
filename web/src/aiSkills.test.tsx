@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App } from 'antd'
 import i18n from 'i18next'
+import { initReactI18next } from 'react-i18next'
 import AiSkills from './AiSkills'
 import {
   buildSkillPayload,
@@ -32,6 +33,14 @@ beforeEach(async () => {
     addListener: vi.fn(),
     removeListener: vi.fn(),
   }))
+  if (!i18n.isInitialized) {
+    void i18n.use(initReactI18next).init({
+      lng: 'zh-CN',
+      fallbackLng: 'zh-CN',
+      resources: { 'zh-CN': { translation: {} }, 'en-US': { translation: {} } },
+      initAsync: false,
+    })
+  }
   await i18n.changeLanguage('zh-CN')
 })
 afterEach(() => {
@@ -266,6 +275,51 @@ test('AiSkills creates a skill from pasted text', async () => {
     source: 'text',
   })
   expect((await screen.findAllByText('群规助手')).length).toBeGreaterThan(0)
+})
+
+test('AiSkills blocks switching skills while an import is still reading', async () => {
+  const first: AiSkillRecord = {
+    id: 'skill-1',
+    kind: 'ai-skills',
+    name: '服务器状态',
+    detail: JSON.stringify({ content: '# 状态', source: 'md', fileName: 'status.md' }),
+    enabled: true,
+  }
+  const second: AiSkillRecord = {
+    id: 'skill-2',
+    kind: 'ai-skills',
+    name: '玩家查询',
+    detail: JSON.stringify({ content: '# 玩家', source: 'text' }),
+    enabled: true,
+  }
+  mockApi([first, second])
+  render(
+    <App>
+      <AiSkills />
+    </App>,
+  )
+  fireEvent.click(await screen.findByRole('button', { name: /服务器状态/ }))
+  expect((screen.getByLabelText('Skill 内容') as HTMLTextAreaElement).value).toBe('# 状态')
+
+  let release!: (value: string) => void
+  const pending = new Promise<string>((resolve) => {
+    release = resolve
+  })
+  const file = new File(['deferred'], 'slow.md', { type: 'text/markdown' })
+  Object.defineProperty(file, 'text', { value: () => pending })
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement
+  fireEvent.change(input, { target: { files: [file] } })
+  const secondButton = () => screen.getByRole('button', { name: /玩家查询/ }) as HTMLButtonElement
+  await waitFor(() => expect(secondButton().disabled).toBe(true), { timeout: 3000 })
+  fireEvent.click(secondButton())
+  expect((screen.getByLabelText('Skill 内容') as HTMLTextAreaElement).value).toBe('# 状态')
+
+  release('---\nname: 延迟技能\n---\n\n延迟内容')
+  await waitFor(
+    () => expect((screen.getByLabelText('Skill 内容') as HTMLTextAreaElement).value).toBe('延迟内容'),
+    { timeout: 3000 },
+  )
+  expect((screen.getByLabelText('Skill 名称') as HTMLInputElement).value).toBe('服务器状态')
 })
 
 test('AiSkills loads a markdown upload and toggles enabled state', async () => {

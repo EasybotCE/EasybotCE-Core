@@ -221,6 +221,21 @@ function Workspace({
 
   const providerIsCustom = providerDraft.provider === 'custom'
   const providerPreset = providerOption(providerDraft.provider)
+  const providerOptions = [...aiProviders, customProvider]
+  const providerSelectOptions =
+    providerIsCustom || providerPreset
+      ? providerOptions
+      : [
+          ...providerOptions.slice(0, -1),
+          {
+            key: providerDraft.provider,
+            label: providerDraft.provider,
+            baseUrl: '',
+            color: '#6b7280',
+            mark: '',
+          },
+          customProvider,
+        ]
   const editingProvider = selection?.kind === 'provider' ? activeProvider : undefined
   const linkedModels = editingProvider
     ? models.filter((item) => modelDetailOf(item).providerId === editingProvider.id)
@@ -398,13 +413,13 @@ function Workspace({
                     value={providerDraft.provider}
                     aria-label={t('提供商类型', 'Provider type')}
                     filterOption={(input, option) => {
-                      const preset = [...aiProviders, customProvider].find((item) => item.key === option?.value)
+                      const preset = providerSelectOptions.find((item) => item.key === option?.value)
                       return (preset?.label || '').toLowerCase().includes(input.trim().toLowerCase())
                     }}
                     onChange={(key: string) =>
                       updateProvider({ provider: key, baseUrl: providerOption(key)?.baseUrl || '' })
                     }
-                    options={[...aiProviders, customProvider].map((item) => ({
+                    options={providerSelectOptions.map((item) => ({
                       value: item.key,
                       label: (
                         <span className="provider-option">
@@ -426,7 +441,7 @@ function Workspace({
                   ) : (
                     <Input
                       readOnly
-                      value={providerPreset?.baseUrl || ''}
+                      value={providerDraft.baseUrl || providerPreset?.baseUrl || ''}
                       aria-label={t('API 地址', 'API address')}
                       className="ai-address-readonly"
                     />

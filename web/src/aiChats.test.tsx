@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App } from 'antd'
 import i18n from 'i18next'
+import { initReactI18next } from 'react-i18next'
 import AiChats from './AiChats'
 import type { AiModelRecord, AiProviderRecord } from './aiProviders'
 import {
@@ -40,6 +41,14 @@ beforeEach(async () => {
     addListener: vi.fn(),
     removeListener: vi.fn(),
   }))
+  if (!i18n.isInitialized) {
+    void i18n.use(initReactI18next).init({
+      lng: 'zh-CN',
+      fallbackLng: 'zh-CN',
+      resources: { 'zh-CN': { translation: {} }, 'en-US': { translation: {} } },
+      initAsync: false,
+    })
+  }
   await i18n.changeLanguage('zh-CN')
 })
 afterEach(() => {

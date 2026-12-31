@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Input, Switch, Tag, Upload } from 'antd'
 import { DeleteOutlined, PlusOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
 import { api, Blank, Confirm, id, Load, Panel, useAction, useData, useText } from './common'
@@ -56,6 +56,7 @@ function Workspace({
   const [showErrors, setShowErrors] = useState(false)
   const [importing, setImporting] = useState(false)
   const [search, setSearch] = useState('')
+  const importSeq = useRef(0)
 
   const editing = selectedId ? skills.find((item) => item.id === selectedId) : undefined
   const active = creating || !!editing
@@ -65,6 +66,8 @@ function Workspace({
   const contentLength = [...draft.content].length
 
   const applySelection = (skillId: string | null) => {
+    importSeq.current += 1
+    setImporting(false)
     setSelectedId(skillId)
     setCreating(skillId === null)
     setShowErrors(false)
@@ -81,6 +84,7 @@ function Workspace({
     setInitial(next)
   }
   const select = (skillId: string | null) => {
+    if (busy || importing) return
     if ((skillId === null && creating) || (skillId !== null && skillId === selectedId && !creating)) return
     if (dirty && !window.confirm(t('放弃未保存的修改？', 'Discard unsaved changes?'))) return
     applySelection(skillId)
@@ -92,9 +96,11 @@ function Workspace({
     showErrors && errors[key] ? <small className="field-error">{errors[key]}</small> : null
 
   const importFile = async (file: File) => {
+    const token = ++importSeq.current
     setImporting(true)
     try {
       const imported = await readSkillFile(file)
+      if (token !== importSeq.current) return
       setDraft((current) => ({
         ...current,
         name: current.name.trim() ? current.name : imported.name,
@@ -105,9 +111,10 @@ function Workspace({
       }))
       void message.success(t('已读取 ', 'Loaded ') + imported.fileName)
     } catch (error) {
+      if (token !== importSeq.current) return
       void message.error(error instanceof Error ? error.message : t('读取文件失败', 'Failed to read file'))
     } finally {
-      setImporting(false)
+      if (token === importSeq.current) setImporting(false)
     }
   }
 
@@ -202,6 +209,7 @@ function Workspace({
                       type="button"
                       className="ai-node-select"
                       aria-pressed={activeItem}
+                      disabled={busy || importing}
                       onClick={() => select(skill.id)}
                     >
                       <span className="ai-node-main">
@@ -381,7 +389,7 @@ function Workspace({
                 {t('保存', 'Save')}
               </Button>
               <Button
-                disabled={busy || !dirty}
+                disabled={busy || importing || !dirty}
                 onClick={() => {
                   setDraft(initial)
                   setShowErrors(false)
@@ -393,7 +401,7 @@ function Workspace({
                 <Confirm
                   icon={<DeleteOutlined />}
                   danger
-                  disabled={busy}
+                  disabled={busy || importing}
                   label={t('删除 Skill', 'Delete skill') + ' ' + editing.name}
                   question={t(
                     '删除该 Skill？被 AI 对话启用时需先在 AI 对话中停用。',
@@ -402,12 +410,7 @@ function Workspace({
                   action={async () => {
                     await api('records/ai-skills/' + id(editing.id), 'DELETE')
                     setSkills(skills.filter((item) => item.id !== editing.id))
-                    setSelectedId(null)
-                    setCreating(false)
-                    const next = emptySkillDraft()
-                    setDraft(next)
-                    setInitial(next)
-                    setShowErrors(false)
+                    applySelection(null)
                     void message.success(t('已删除', 'Deleted'))
                   }}
                 />

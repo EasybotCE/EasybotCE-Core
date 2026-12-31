@@ -232,8 +232,13 @@ export function modelDetailOf(record?: AiModelRecord): AiModelDetail {
 
 export function providerSummary(record: AiProviderRecord): { provider: string; label: string; baseUrl: string } {
   const detail = providerDetailOf(record)
-  const option = findProviderOption(detail.provider || '')
-  return { provider: option.key, label: option.label, baseUrl: detail.baseUrl || '' }
+  const rawProvider = (detail.provider || '').trim()
+  const option = providerOption(rawProvider)
+  return {
+    provider: option ? option.key : rawProvider || customProvider.key,
+    label: option ? option.label : rawProvider || customProvider.label,
+    baseUrl: detail.baseUrl || '',
+  }
 }
 
 // 自定义地址只允许填写到 /v1 的基础路径；非 http(s)、带查询参数或具体端点的地址会被拒绝。
@@ -266,12 +271,12 @@ export function emptyProviderDraft(providerKey = aiProviders[0].key): AiProvider
 
 export function providerDraftFromRecord(record: AiProviderRecord): AiProviderDraft {
   const detail = providerDetailOf(record)
-  const known = providerOption(detail.provider || '')
-  const provider = known ? known.key : 'custom'
+  const rawProvider = (detail.provider || '').trim()
+  const known = providerOption(rawProvider)
   return {
     name: record.name || '',
-    provider,
-    baseUrl: known ? known.baseUrl : detail.baseUrl || '',
+    provider: known ? known.key : rawProvider || 'custom',
+    baseUrl: detail.baseUrl || (known ? known.baseUrl : ''),
     apiKey: '',
     apiKeyConfigured: detail.apiKeyConfigured === true,
     clearApiKey: false,
@@ -297,10 +302,11 @@ export function validateProviderDraft(draft: AiProviderDraft, t: AiText): Record
 
 export function buildProviderPayload(draft: AiProviderDraft): { name: string; detail: string } {
   const preset = providerOption(draft.provider)
+  const trimmedUrl = draft.baseUrl.trim()
   const baseUrl =
     draft.provider === 'custom'
-      ? normalizeCustomBaseUrl(draft.baseUrl) || draft.baseUrl.trim()
-      : preset?.baseUrl || draft.baseUrl.trim()
+      ? normalizeCustomBaseUrl(trimmedUrl) || trimmedUrl
+      : trimmedUrl || preset?.baseUrl || ''
   const detail: AiProviderDetail & Record<string, unknown> = {
     provider: draft.provider,
     baseUrl,

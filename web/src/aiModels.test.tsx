@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App } from 'antd'
 import i18n from 'i18next'
+import { initReactI18next } from 'react-i18next'
 import AiModels from './AiModels'
 import {
   buildModelPayload,
@@ -12,6 +13,7 @@ import {
   modelDraftFromRecord,
   normalizeCustomBaseUrl,
   providerDraftFromRecord,
+  providerSummary,
   validateModelDraft,
   validateProviderDraft,
   type AiModelDraft,
@@ -38,6 +40,14 @@ beforeEach(async () => {
     addListener: vi.fn(),
     removeListener: vi.fn(),
   }))
+  if (!i18n.isInitialized) {
+    void i18n.use(initReactI18next).init({
+      lng: 'zh-CN',
+      fallbackLng: 'zh-CN',
+      resources: { 'zh-CN': { translation: {} }, 'en-US': { translation: {} } },
+      initAsync: false,
+    })
+  }
   await i18n.changeLanguage('zh-CN')
 })
 afterEach(() => {
@@ -198,16 +208,25 @@ test('provider payload keeps provider defaults and secret flags and trims values
   const off: AiProviderDraft = {
     ...emptyProviderDraft('openrouter'),
     name: '  官方账号  ',
-    baseUrl: 'https://evil.example.com/v9',
+    baseUrl: 'https://proxy.example.com/v1',
     clearApiKey: true,
   }
   const payload = buildProviderPayload(off)
   expect(payload.name).toBe('官方账号')
   const detail = JSON.parse(payload.detail) as Record<string, unknown>
   expect(detail.provider).toBe('openrouter')
-  expect(detail.baseUrl).toBe('https://openrouter.ai/api/v1')
+  expect(detail.baseUrl).toBe('https://proxy.example.com/v1')
   expect(detail.clearApiKey).toBe(true)
   expect(detail).not.toHaveProperty('apiKey')
+
+  const fallback: AiProviderDraft = {
+    ...emptyProviderDraft('openrouter'),
+    name: '官方账号',
+    baseUrl: '',
+  }
+  expect((JSON.parse(buildProviderPayload(fallback).detail) as Record<string, unknown>).baseUrl).toBe(
+    'https://openrouter.ai/api/v1',
+  )
 
   const custom: AiProviderDraft = {
     ...emptyProviderDraft('custom'),
@@ -292,6 +311,36 @@ test('drafts preserve configured key, custom address and model details', () => {
   expect(partial.parameters.temperature).toEqual({ enabled: true, value: 0.3 })
   expect(partial.parameters.topP).toEqual({ enabled: false, value: 1 })
   expect(partial.parameters.topK).toEqual({ enabled: false, value: 0 })
+})
+
+test('provider drafts preserve stored provider id and baseUrl on edit', () => {
+  const storedPreset = providerRecord({
+    detail: JSON.stringify({
+      provider: 'openrouter',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKeyConfigured: true,
+    }),
+  })
+  const presetDraft = providerDraftFromRecord(storedPreset)
+  expect(presetDraft.provider).toBe('openrouter')
+  expect(presetDraft.baseUrl).toBe('https://proxy.example.com/v1')
+  const presetDetail = JSON.parse(buildProviderPayload(presetDraft).detail) as Record<string, unknown>
+  expect(presetDetail.provider).toBe('openrouter')
+  expect(presetDetail.baseUrl).toBe('https://proxy.example.com/v1')
+  expect(providerSummary(storedPreset).baseUrl).toBe('https://proxy.example.com/v1')
+
+  const storedUnknown = providerRecord({
+    detail: JSON.stringify({ provider: 'my-gateway', baseUrl: 'https://gateway.example.com/v1' }),
+  })
+  const unknownDraft = providerDraftFromRecord(storedUnknown)
+  expect(unknownDraft.provider).toBe('my-gateway')
+  expect(unknownDraft.baseUrl).toBe('https://gateway.example.com/v1')
+  const unknownDetail = JSON.parse(
+    buildProviderPayload({ ...unknownDraft, name: '内部网关' }).detail,
+  ) as Record<string, unknown>
+  expect(unknownDetail.provider).toBe('my-gateway')
+  expect(unknownDetail.baseUrl).toBe('https://gateway.example.com/v1')
+  expect(providerSummary(storedUnknown).label).toBe('my-gateway')
 })
 
 test('page adds a provider first then adds a model under it with full configuration', async () => {
