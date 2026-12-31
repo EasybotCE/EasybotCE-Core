@@ -109,10 +109,10 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	if h.handleBindingCommand(id, event) {
 		return nil
 	}
-	if h.socialConsumer != nil {
-		h.socialConsumer(event)
-	}
 	if !admission.ServerEnabled {
+		if h.socialConsumer != nil {
+			h.socialConsumer(event)
+		}
 		h.adapterLogger.Debug("会话未关联启用服务器，跳过服务器功能", "adapter", id, "group", event.PeerID)
 		return nil
 	}
@@ -138,6 +138,11 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 			}
 			return err
 		}
+	}
+	// 基础消费者在服务器功能成功（或无需服务器功能）后执行一次；
+	// 处理器失败重试时不会重复触发基础功能。
+	if h.socialConsumer != nil {
+		h.socialConsumer(event)
 	}
 	h.adapterLogger.Debug("适配器事件", "event", event.Type, "adapter", id)
 	if event.Type != "message" || event.MessageType != "group" {

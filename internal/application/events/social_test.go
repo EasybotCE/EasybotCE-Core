@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -114,6 +115,35 @@ func TestBasicConsumerRunsWithoutServerLinkWhileServerFeaturesWaitForEnabledServ
 	service.OnSocialEvent("a", event)
 	if basic != 3 || server != 1 || len(router.social) != 1 {
 		t.Fatalf("enabled association basic=%d server=%d router=%d", basic, server, len(router.social))
+	}
+}
+
+func TestProcessorRetryRunsBasicConsumerOnce(t *testing.T) {
+	service, _, _, _, router := newService(t)
+	policy := &policyStub{groups: map[string]model.SocialGroup{}, links: map[string]bool{}}
+	policy.links[conversationKey("a", "group", "group1")] = true
+	basic, attempts := 0, 0
+	service.SetSocialPipeline(NewSocialPipeline(policy), func(types.Event) { basic++ })
+	failure := errors.New("processor failed")
+	service.SetSocialProcessor(func(types.Event) error {
+		attempts++
+		if attempts == 1 {
+			return failure
+		}
+		return nil
+	})
+	event := groupEvent("hello")
+	if err := service.ProcessSocialEvent("a", event); !errors.Is(err, failure) {
+		t.Fatalf("first attempt error = %v, want %v", err, failure)
+	}
+	if basic != 0 || attempts != 1 || len(router.social) != 0 {
+		t.Fatalf("failed attempt basic=%d attempts=%d router=%d", basic, attempts, len(router.social))
+	}
+	if err := service.ProcessSocialEvent("a", event); err != nil {
+		t.Fatalf("retry error = %v", err)
+	}
+	if basic != 1 || attempts != 2 || len(router.social) != 1 {
+		t.Fatalf("retry basic=%d attempts=%d router=%d, want 1,2,1", basic, attempts, len(router.social))
 	}
 }
 
