@@ -4,6 +4,7 @@ import {
   PlusOutlined, SendOutlined, CodeOutlined, PlayCircleOutlined, PauseCircleOutlined, ReloadOutlined,
   CloudDownloadOutlined, TeamOutlined, LinkOutlined, SafetyOutlined, AppstoreOutlined, PictureOutlined,
   MessageOutlined, KeyOutlined, SettingOutlined, ArrowRightOutlined, UploadOutlined,
+  FolderOutlined, FileTextOutlined, ArrowUpOutlined,
 } from '@ant-design/icons'
 import {
   api,
@@ -38,6 +39,9 @@ type ManagedJob = { id: string; serverId: string; state: string; stage: string; 
 type ManagedInstance = { serverId: string; mode: string; bridgeState?: string; state: string; directory: string; core: string; minecraftVersion: string; pid?: number; console: string[]; eulaAccepted: boolean; error?: string }
 type ManagedBackup = { name: string; locked: boolean; size: number; createdAt: string }
 type ManagedModule = { name: string; directory: string; enabled: boolean; size: number; modifiedAt: string }
+type ServerFileEntry = { name: string; path: string; isDir: boolean; size: number; modifiedAt: string }
+type ServerFileList = { path: string; entries: ServerFileEntry[] }
+type ServerFileContent = { path: string; size: number; content: string; modifiedAt: string }
 
 // 与服务端 DefaultModuleDirectory 保持一致：Bukkit 系列/Velocity 使用 plugins，其余模组核心使用 mods。
 function moduleKind(core?: string): 'plugins' | 'mods' {
@@ -146,6 +150,79 @@ function HostedSetup({ done }: { done: (serverId: string) => void }) {
   </div>
 }
 
+function ManagedFiles({ base, running }: { base: string; running: boolean }) {
+  const t = useText()
+  const { message } = App.useApp()
+  const [path, setPath] = useState('')
+  const list = useData<ServerFileList>(base + 'files?path=' + encodeURIComponent(path))
+  const [editing, setEditing] = useState<{ path: string; content: string } | null>(null)
+  const [saving, setSaving] = useState(false)
+  async function open(entry: ServerFileEntry) {
+    if (entry.isDir) {
+      setPath(entry.path)
+      return
+    }
+    try {
+      const file = await api<ServerFileContent>(base + 'files/content?path=' + encodeURIComponent(entry.path))
+      setEditing({ path: file.path, content: file.content })
+    } catch (e) {
+      void message.error(e instanceof Error ? e.message : t('读取文件失败', 'Could not read file'))
+    }
+  }
+  async function save() {
+    if (!editing) return
+    setSaving(true)
+    try {
+      await api(base + 'files/content', 'PUT', { path: editing.path, content: editing.content })
+      setEditing(null)
+      void message.success(t('已保存配置文件；重启服务器后生效', 'Config saved; restart the server to apply'))
+      list.reload()
+    } catch (e) {
+      void message.error(e instanceof Error ? e.message : t('保存文件失败', 'Could not save file'))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+  return <Panel
+    title={t('服务器文件', 'Server files')}
+    extra={<Space wrap>
+      <Button size="small" icon={<ArrowUpOutlined />} disabled={!path} onClick={() => setPath(parent)}>{t('上级目录', 'Parent')}</Button>
+      <Button size="small" onClick={() => list.reload()}>{t('刷新', 'Refresh')}</Button>
+    </Space>}
+  >
+    <p className="muted">{t('按服务器目录浏览配置文件；仅支持 UTF-8 文本配置文件（如 .yml/.json/.properties/.toml/.txt），单个文件上限 512 KiB。', 'Browse configuration files in the server directory. Only UTF-8 text files (e.g. .yml/.json/.properties/.toml/.txt) up to 512 KiB are supported.')}{running ? t(' 当前服务器正在运行，保存后需重启生效。', ' The server is running; restart to apply changes.') : ''}</p>
+    <p className="muted"><b>{t('当前目录', 'Current directory')}:</b> /{path}</p>
+    <Load query={list}>
+      {(data) => data.entries.length ? <Table<ServerFileEntry>
+        size="small"
+        pagination={false}
+        rowKey="path"
+        dataSource={data.entries}
+        columns={[
+          { title: t('名称', 'Name'), render: (_: unknown, row: ServerFileEntry) => <Button type="link" size="small" icon={row.isDir ? <FolderOutlined /> : <FileTextOutlined />} onClick={() => void open(row)}>{row.name}</Button> },
+          { title: t('类型', 'Type'), width: 80, render: (_: unknown, row: ServerFileEntry) => row.isDir ? t('目录', 'Folder') : t('文件', 'File') },
+          { title: t('大小', 'Size'), width: 100, render: (_: unknown, row: ServerFileEntry) => row.isDir ? '—' : `${(row.size / 1024).toFixed(1)} KiB` },
+          { title: t('修改时间', 'Modified'), width: 170, render: (_: unknown, row: ServerFileEntry) => date(row.modifiedAt) },
+        ]}
+      /> : <Blank text={t('目录为空', 'Directory is empty')} />}
+    </Load>
+    <Modal
+      open={!!editing}
+      width={820}
+      title={editing?.path}
+      confirmLoading={saving}
+      okText={t('保存', 'Save')}
+      cancelText={t('取消', 'Cancel')}
+      onCancel={() => setEditing(null)}
+      onOk={() => void save()}
+    >
+      {editing && <Input.TextArea aria-label={t('文件内容', 'File content')} value={editing.content} onChange={(e) => setEditing({ ...editing, content: e.target.value })} rows={18} spellCheck={false} style={{ fontFamily: 'monospace' }} />}
+      {running && <Alert type="info" showIcon style={{ marginTop: 8 }} title={t('保存后需重启服务器生效。', 'Restart the server to apply changes.')} />}
+    </Modal>
+  </Panel>
+}
+
 function ManagedOverview({ record, servers, state }: {
   record: Server
   servers: Servers
@@ -178,6 +255,7 @@ function ManagedOverview({ record, servers, state }: {
       </Panel>
       <Panel title={t('停服备份', 'Stopped-server backups')}><Space style={{ marginBottom: 12 }}><span>{t('保留数量', 'Retention')}</span><InputNumber min={1} max={100} value={retention} onChange={v => setRetention(Number(v || 10))} /><Button size="small" onClick={() => void run(() => api(base + 'backup-settings', 'PUT', { retention }))}>{t('保存策略', 'Save policy')}</Button><Button size="small" onClick={() => void run(async () => { await api(base + 'backups', 'POST', {}); backups.reload() })}>{t('立即备份', 'Back up now')}</Button></Space><Load query={backups}>{items => items.length ? <Table size="small" pagination={false} dataSource={items.map(file => ({ ...file, key: file.name }))} columns={[{ title: t('文件', 'File'), dataIndex: 'name' }, { title: t('大小', 'Size'), render: (_: unknown, row: ManagedBackup) => `${Math.round(row.size / 1024 / 1024 * 10) / 10} MiB` }, { title: t('操作', 'Actions'), render: (_: unknown, row: ManagedBackup) => <Space><a href={'/api/v1/' + base + 'backups/' + encodeURIComponent(row.name)}>{t('下载', 'Download')}</a><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/restore', 'POST', {}); state.reload(); backups.reload() })}>{t('恢复', 'Restore')}</Button><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/lock', 'PUT', { locked: !row.locked }); backups.reload() })}>{row.locked ? t('解锁', 'Unlock') : t('锁定', 'Lock')}</Button><Confirm label={t('删除备份', 'Delete backup')} question={row.locked ? t('该备份已锁定，不能删除。', 'This backup is locked and cannot be deleted.') : t('删除后无法恢复该备份文件。', 'This permanently deletes the backup file.')} disabled={row.locked} action={async () => { await api(base + 'backups/' + encodeURIComponent(row.name), 'DELETE'); backups.reload() }} /></Space> }]} /> : <Blank text={t('暂无备份', 'No backups')} />}</Load></Panel>
       <ManagedModules base={base} core={instance?.core} running={!!running} />
+      <ManagedFiles base={base} running={!!running} />
     </div>
     <aside className="managed-sidebar">
       <Panel title={t('进程操作', 'Process actions')}><div className="managed-actions">{operationButtons}</div><p className="muted">{t('Core 重启后托管服务器保持停止，需要从此处逐服启动。', 'Hosted servers stay stopped after Core restarts and must be started here.')}</p></Panel>

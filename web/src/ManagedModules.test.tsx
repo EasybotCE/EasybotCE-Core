@@ -60,6 +60,7 @@ test('hosted server overview lists plugins and toggles enable state through the 
       { name: 'Old-1.0.jar.disabled', directory: 'plugins', enabled: false, size: 1024, modifiedAt: '2026-12-31T00:00:00Z' },
     ],
     'managed-servers/srvM/modules/mods': [],
+    'managed-servers/srvM/files': { path: '', entries: [] },
     'servers/srvM/bridge': { connection: { state: 'offline' }, players: { summary: {} } },
   })
   render(

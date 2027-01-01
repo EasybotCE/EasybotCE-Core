@@ -192,6 +192,22 @@ func Run() (code int) {
 		logger.Error("托管服务器管理器初始化失败", "error", err)
 		return 1
 	}
+	// 托管进程状态变化以服务器作用域事件通知插件；订阅与授权仍由插件事件总线控制。
+	managedServers.SetProcessObserver(func(event managedserver.ProcessEvent) {
+		eventType := "server.process." + event.State
+		payload, marshalErr := json.Marshal(map[string]any{"state": event.State, "pid": event.PID, "error": event.Error, "at": event.At})
+		if marshalErr != nil {
+			return
+		}
+		_, _ = pluginManager.Events().Publish(ctx, plugin.EventEnvelope{
+			ID:         fmt.Sprintf("%s-%d", eventType, time.Now().UnixNano()),
+			Type:       eventType,
+			ServerID:   event.ServerID,
+			OccurredAt: event.At,
+			Source:     "managed",
+			Payload:    json.RawMessage(payload),
+		})
+	})
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
