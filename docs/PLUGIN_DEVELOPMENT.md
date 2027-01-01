@@ -64,6 +64,7 @@ module.exports = { loaded: true }
 | 权限 | 接口 | 说明 |
 | --- | --- | --- |
 | `log` | `logger.debug/info/warn/error` | 每分钟最多 100 条，每条最多 8192 字节 |
+| `logs` | `logs.query(options)` | 只读查询当前服务器日志（持久化与内存缓冲合并）；支持级别、组件、关键词、请求 ID、RFC3339 时间范围、分页；`serverId` 参数被忽略并强制使用当前服务器 |
 | `events` | `on(event, callback, priority)`, `off(id)` | 订阅服务器事件，必须有服务器身份 |
 | `config` | `config.get(key)`, `config.set(key, value)` | 绑定配置命名空间，`configSchema` 提供默认值 |
 | `storage` | `storage.get/set/delete` | 插件+服务器私有存储，原子写入，配额受限 |
@@ -74,7 +75,7 @@ module.exports = { loaded: true }
 | `binding` | `binding.isBound(platform, account)` | 只读绑定状态 |
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers` |
 | `route` | `route.list()` | 只读当前服务器参与（作为来源或目标）的消息连接和玩家连接配置；不含网关密钥 |
-| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)`、`config()`、`updateConfig(options)`、`upgrade(core, minecraftVersion, versionId)`、`delete(options)`、`install(options)` | 只作用于插件所在服务器（`install` 创建新托管服务器）；本机启停/备份/恢复/升级/删除异步受理，`config/updateConfig` 读写托管运行配置，安装返回 `jobId/serverId` |
+| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)`、`config()`、`updateConfig(options)`、`upgrade(core, minecraftVersion, versionId)`、`delete(options)`、`install(options)`、`files(path?)`、`readFile(path)`、`writeFile(path, content)`、`modules(kind)`、`setModuleEnabled(kind, name, enabled)`、`deleteModule(kind, name)`、`bridge(refresh?)`、`lockBackup(name, locked)`、`deleteBackup(name)`、`setBackupRetention(days)` | 只作用于插件所在服务器（`install` 创建新托管服务器）；本机启停/备份/恢复/升级/删除异步受理，`config/updateConfig` 读写托管运行配置，安装返回 `jobId/serverId`；托管文件、模块与备份管理仅限本机托管服务器，`bridge` 返回只读 Bridge 聚合快照 |
 | `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`sendMarkdown(adapterId, peerType, peerId, content, reference)`、`sendMedia(adapterId, peerType, peerId, fileInfo, reference)`、`sendCard(adapterId, peerType, peerId, card, reference)`、`uploadMedia(adapterId, peerType, peerId, fileType, url)`、`qq(adapterId, action, params)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；`qq` 为 QQ 官方 Bot 高级管理动作（频道成员/权限/表情表态/私信/Embed/Ark/媒体上传）；启停/重启异步受理，`test` 同步返回测试结果 |
 
 未授予的接口以惰性桩安装：调用不会抛错也不会产生效果，因此探测可选能力的插件不会在加载期崩溃。
@@ -168,6 +169,28 @@ logger.info(response.status, response.body)
 - 存储键最多 128 字节，单值最多 64 KiB，键数量上限 256，总配额 1 MiB。
 - 卸载插件时其数据目录一并删除。
 
+## 日志查询
+
+`logs` 权限提供只读日志查询，固定按插件运行所在服务器过滤；脚本传入的 `serverId` 不会生效。未授予权限时 `logs.query` 为惰性桩，返回空页。
+
+```js
+var page = logs.query({
+  levels: ['warn', 'error'],   // 也可用 level: 'warn' 或逗号分隔字符串
+  component: 'bridge',         // 日志来源，可选
+  query: '连接失败',            // 关键词（也可用 q）
+  requestId: 'req-1',          // 请求 ID，可选
+  from: '2027-01-01T00:00:00Z', // RFC3339，可选
+  to: '2027-01-02T00:00:00Z',   // RFC3339，可选
+  limit: 50,                   // 默认 100，范围 1–200
+  offset: 0                    // 非负整数
+})
+// => { items: [{ id, time, level, source, message, requestId? }], total, limit, offset }
+```
+
+- 级别仅接受 `debug`、`info`、`warn`、`error`；`query` 与 `q` 同时出现时优先 `query`。
+- 结果合并已持久化日志与尚在内存缓冲中的日志；日志按 Core 现有规则脱敏，但可能包含当前服务器相关上下文，仍应仅向可信插件授予 `logs`。
+- 参数非法（未知级别、超出范围的 limit、非 RFC3339 时间、from 晚于 to 等）会返回错误，不会静默忽略。
+
 ## 路由、服务器生命周期与 QQ/OneBot 管理
 
 以下接口均绑定插件运行所在服务器的身份，脚本不能传入其他服务器 ID，也不返回凭据或网关密钥。未授予对应权限时安装惰性桩（返回空数组或无效果），不会在加载期抛错。
@@ -197,6 +220,17 @@ server.install({                         // 创建并启动新的托管安装任
   version: { id: '...', core: 'paper', minecraftVersion: '1.21.4', downloadUrl: 'https://...' },
   javaVendor: 'temurin', minMemoryMb: 1024, maxMemoryMb: 4096, jvmArgs: [], eulaAccepted: true
 })
+// 以下仅本机托管服务器可用；路径相对服务器根目录，文件读写与模块变更需重启服务端生效。
+server.files('')                         // {path, entries:[{name,path,isDir,size,modifiedAt}]}，省略参数为根目录
+server.readFile('server.properties')     // {path,size,content,modifiedAt}，仅文本配置文件，≤512 KiB
+server.writeFile('server.properties', 'difficulty=hard') // 原子写入文本配置文件
+server.modules('plugins')                // [{name,directory,enabled,size,modifiedAt,meta?}]；Fabric/Forge/Quilt 等用 'mods'
+server.setModuleEnabled('plugins', 'Demo.jar', false)     // 通过 .disabled 后缀禁用
+server.deleteModule('plugins', 'Old.jar')                 // 删除单个 jar/zip 文件
+server.bridge(true)                      // 只读 Bridge 聚合快照；true 强制刷新，省略或 false 使用短期缓存
+server.lockBackup('20260101T000000Z.zip', true) // 锁定/解除锁定备份，锁定后拒绝删除
+server.deleteBackup('20260101T000000Z.zip')     // 删除未锁定备份
+server.setBackupRetention(5)             // 备份保留数量，1–100
 
 // adapter 权限：仅限与当前服务器已建立关联的适配器与会话。
 var adapters = adapter.list()            // [{id,name,type,enabled,status?}]，type 为 Onebot11/QQBot
@@ -223,6 +257,10 @@ adapter.qq(adapterId, 'guildMembers', {guildId: 'g1', limit: 100}) // QQ 官方 
 - `server.upgrade` 按 `(core, minecraftVersion, versionId)` 在上游版本目录中解析构建并执行升级（版本解析与升级在后台完成，失败写入 Core 日志）；`server.install` 需要提供完整 `version` 对象（含 `id`/`core`/`minecraftVersion`/`downloadUrl`），下载地址仍受核心上游域名限制，调用同步返回 `jobId` 与 `serverId`。
 - `server.delete` 仅适用于本机托管服务器；`deleteFiles: true` 会删除服务器目录，属于高风险操作，仅授予 `server` 权限的插件可调用。
 - `server.backups` 与 `server.restore` 仅限本机托管服务器；恢复前会校验备份文件存在且为单个 `.zip` 文件名。备份与恢复会先停止服务器，可能耗时较长。
+- `server.files`、`readFile`、`writeFile`、`modules`、`setModuleEnabled`、`deleteModule`、`lockBackup`、`deleteBackup`、`setBackupRetention` 仅适用于本机托管服务器，远程接入会立即拒绝。文件路径拒绝 `..`、绝对路径、盘符、空字节与符号链接；只能编辑白名单文本扩展名（`.yml/.yaml/.json/.toml/.properties/.txt/.conf/.cfg/.ini/.md/.log/.sh/.bat/.cmd/.env/.xml`），读取与写入上限 512 KiB，内容必须为 UTF-8。模块操作仅接受 `plugins`/`mods` 与 `.jar`/`.zip`（含 `.disabled`），通过改名启停，不修改文件内容；模块上传仍只通过管理 HTTP API/工作台。
+- `server.bridge(refresh?)` 对远程与托管服务器均可用，返回与 `/api/v1/servers/{serverId}/bridge` 相同的只读聚合快照（连接、能力、画像、扩展、玩家），不包含 Bridge token；`refresh: true` 会触发上游只读查询，受插件 VM 2 秒执行超时约束，慢服可能超时，建议优先使用缓存读取。
+- `server.lockBackup`、`deleteBackup`、`setBackupRetention` 仅限本机托管服务器；备份名必须是单个 `.zip` 文件名，已锁定备份拒绝删除，保留数量范围 1–100。
+- `server` 权限允许修改当前服务器目录文件与删除服务器目录，属于高权限；请仅在信任插件且逐项授权后启用。
 - `adapter.test` 同步返回测试结果，受插件 VM 执行超时（默认 2 秒）约束，网络较慢时可能超时。
 - `server.console` 在托管服务器上要求进程正在运行；在远程服务器上通过 Bridge 执行，等待插件回执。单条指令最多 1000 字节且不能包含换行。
 - `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）以及适配器连接控制要求适配器已关联当前服务器；`members`、`send`、`sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
