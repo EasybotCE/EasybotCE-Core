@@ -474,8 +474,21 @@ func (r *Runtime) handleEvent(raw []byte, packet map[string]any) {
 			event.PeerID = user
 			event.SenderID = user
 		}
+		event.OperatorID = dataString(packet, "operator_id")
+		event.TargetID = dataString(packet, "target_id")
+		event.Comment = dataString(packet, "comment")
+		event.Flag = dataString(packet, "flag")
+		if duration, ok := packet["duration"].(float64); ok && duration >= 0 {
+			event.Duration = int(duration)
+		}
+		if file, ok := packet["file"].(map[string]any); ok {
+			event.FileName = dataString(file, "name")
+			if size, ok := file["size"].(float64); ok {
+				event.FileSize = int64(size)
+			}
+		}
 		if postType == "request" && event.Content == "" {
-			event.Content = dataString(packet, "comment")
+			event.Content = event.Comment
 		}
 	}
 	if r.onEvent != nil {

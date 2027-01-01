@@ -64,7 +64,7 @@ func TestAdapterExtendedManagementEndpoints(t *testing.T) {
 					t.Errorf("group_id = %v", req.Params["group_id"])
 				}
 				data = map[string]any{"group_id": 123, "group_name": "测试群"}
-			case "delete_msg", "set_group_ban", "set_group_kick":
+			case "delete_msg", "set_group_ban", "set_group_kick", "set_friend_add_request":
 				data = nil
 			default:
 				t.Errorf("unexpected action %s", req.Action)
@@ -138,7 +138,7 @@ func TestAdapterExtendedManagementEndpoints(t *testing.T) {
 
 	// 参数或白名单校验失败返回明确错误，不转发到协议端。
 	call(http.MethodPost, base+"/recall", map[string]any{"peerType": "bad", "peerId": "123", "messageId": "456"}, http.StatusBadRequest)
-	call(http.MethodPost, base+"/onebot", map[string]any{"action": "set_friend_add_request", "params": map[string]any{}}, http.StatusForbidden)
+	call(http.MethodPost, base+"/onebot", map[string]any{"action": "send_like", "params": map[string]any{}}, http.StatusForbidden)
 	call(http.MethodGet, base+"/info?targetType=group", nil, http.StatusBadRequest)
 	call(http.MethodPost, base+"/group-ban", map[string]any{"groupId": "", "userId": "1"}, http.StatusBadRequest)
 

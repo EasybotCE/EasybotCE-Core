@@ -154,10 +154,12 @@ type QQRuntime struct {
 	replySeqAt map[string]time.Time
 	// retryBaseDelay 是服务端内部错误重试的基础退避时间，测试可改为更短值。
 	retryBaseDelay time.Duration
+	// mediaCache 缓存按 URL 上传得到的 file_info 及其 TTL，过期前自动复用。
+	mediaCache map[string]mediaCacheEntry
 }
 
 func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
-	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), replySeq: map[string]int{}, replySeqAt: map[string]time.Time{}, retryBaseDelay: time.Second}
+	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), replySeq: map[string]int{}, replySeqAt: map[string]time.Time{}, retryBaseDelay: time.Second, mediaCache: map[string]mediaCacheEntry{}}
 }
 
 // SetLogger must be called before Start begins.
@@ -706,30 +708,37 @@ func (r *QQRuntime) waitRetryWindow(ctx context.Context) error {
 }
 
 func (r *QQRuntime) request(ctx context.Context, method, url string, body any, out any, token string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := r.waitRetryWindow(ctx); err != nil {
-		return err
-	}
 	var payload []byte
+	contentType := ""
 	if body != nil {
 		var err error
 		if payload, err = json.Marshal(body); err != nil {
 			return err
 		}
+		contentType = "application/json"
+	}
+	return r.requestRaw(ctx, method, url, payload, contentType, out, token)
+}
+
+// requestRaw 是带 token 刷新与有限重试的原始请求入口，供 JSON 与 multipart 共用。
+func (r *QQRuntime) requestRaw(ctx context.Context, method, url string, payload []byte, contentType string, out any, token string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := r.waitRetryWindow(ctx); err != nil {
+		return err
 	}
 	refreshed := false
 	for attempt := 0; ; attempt++ {
 		var reader io.Reader
-		if body != nil {
+		if payload != nil {
 			reader = bytes.NewReader(payload)
 		}
 		req, err := http.NewRequestWithContext(ctx, method, url, reader)
 		if err != nil {
 			return err
 		}
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
 		}
 		tokenValue := token
 		if tokenValue == "" {

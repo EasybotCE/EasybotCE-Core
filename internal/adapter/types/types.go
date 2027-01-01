@@ -36,28 +36,36 @@ type Status struct {
 type Event struct {
 	// ServerID is resolved from the server-conversation association, never from
 	// an untrusted platform payload. Simulations use the server route context.
-	ServerID        string          `json:"serverId,omitempty"`
-	OriginalContent string          `json:"originalContent,omitempty"`
-	Mentioned       bool            `json:"mentioned,omitempty"`
-	Platform        string          `json:"platform"`
-	AdapterID       string          `json:"adapterId"`
-	SenderRole      string          `json:"senderRole"`
-	IsBot           bool            `json:"isBot"`
-	ID              string          `json:"id"`
-	Type            string          `json:"type"`
-	SubType         string          `json:"subType,omitempty"`
-	MetaEventType   string          `json:"metaEventType,omitempty"`
-	NoticeType      string          `json:"noticeType,omitempty"`
-	MessageID       string          `json:"messageId,omitempty"`
-	MessageType     string          `json:"messageType,omitempty"`
-	SelfID          string          `json:"selfId,omitempty"`
-	PeerID          string          `json:"peerId,omitempty"`
-	SenderID        string          `json:"senderId,omitempty"`
-	SenderName      string          `json:"senderName,omitempty"`
-	Content         string          `json:"content,omitempty"`
-	Segments        []Segment       `json:"segments,omitempty"`
-	OccurredAt      time.Time       `json:"occurredAt"`
-	Raw             json.RawMessage `json:"raw,omitempty"`
+	ServerID        string    `json:"serverId,omitempty"`
+	OriginalContent string    `json:"originalContent,omitempty"`
+	Mentioned       bool      `json:"mentioned,omitempty"`
+	Platform        string    `json:"platform"`
+	AdapterID       string    `json:"adapterId"`
+	SenderRole      string    `json:"senderRole"`
+	IsBot           bool      `json:"isBot"`
+	ID              string    `json:"id"`
+	Type            string    `json:"type"`
+	SubType         string    `json:"subType,omitempty"`
+	MetaEventType   string    `json:"metaEventType,omitempty"`
+	NoticeType      string    `json:"noticeType,omitempty"`
+	MessageID       string    `json:"messageId,omitempty"`
+	MessageType     string    `json:"messageType,omitempty"`
+	SelfID          string    `json:"selfId,omitempty"`
+	PeerID          string    `json:"peerId,omitempty"`
+	SenderID        string    `json:"senderId,omitempty"`
+	SenderName      string    `json:"senderName,omitempty"`
+	Content         string    `json:"content,omitempty"`
+	Segments        []Segment `json:"segments,omitempty"`
+	// 通知与请求事件的常用扩展字段（OneBot 11 notice/request）。
+	OperatorID string          `json:"operatorId,omitempty"`
+	TargetID   string          `json:"targetId,omitempty"`
+	Comment    string          `json:"comment,omitempty"`
+	Flag       string          `json:"flag,omitempty"`
+	Duration   int             `json:"duration,omitempty"`
+	FileName   string          `json:"fileName,omitempty"`
+	FileSize   int64           `json:"fileSize,omitempty"`
+	OccurredAt time.Time       `json:"occurredAt"`
+	Raw        json.RawMessage `json:"raw,omitempty"`
 }
 
 type Segment struct {

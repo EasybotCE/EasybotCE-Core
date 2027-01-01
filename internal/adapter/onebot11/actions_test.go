@@ -61,6 +61,16 @@ func startActionMock(t *testing.T) (*Runtime, func()) {
 					t.Errorf("kick params %v", p)
 				}
 				data = nil
+			case "set_friend_add_request":
+				if p["flag"] != "friend-flag" || p["approve"] != true {
+					t.Errorf("friend approval params %v", p)
+				}
+				data = nil
+			case "set_group_add_request":
+				if p["flag"] != "group-flag" || p["sub_type"] != "add" || p["approve"] != false {
+					t.Errorf("group approval params %v", p)
+				}
+				data = nil
 			case "get_status":
 				data = map[string]any{"online": true, "good": true}
 			default:
@@ -142,8 +152,15 @@ func TestManagerActionWhitelistAndDispatch(t *testing.T) {
 	if err != nil || packet["retcode"] != float64(0) {
 		t.Fatalf("allowed action = %v err=%v", packet, err)
 	}
-	if _, err := m.Action(ctx, "ob", "set_friend_add_request", nil); err == nil {
+	if _, err := m.Action(ctx, "ob", "send_like", nil); err == nil {
 		t.Fatal("non-whitelisted action accepted")
+	}
+	// 好友/群邀请审批动作在 OneBot 审批场景开放。
+	if _, err := m.Action(ctx, "ob", "set_friend_add_request", map[string]any{"flag": "friend-flag", "approve": true}); err != nil {
+		t.Fatalf("friend approval: %v", err)
+	}
+	if _, err := m.Action(ctx, "ob", "set_group_add_request", map[string]any{"flag": "group-flag", "sub_type": "add", "approve": false}); err != nil {
+		t.Fatalf("group approval: %v", err)
 	}
 	if _, err := m.Action(ctx, "qq", "get_status", nil); err == nil {
 		t.Fatal("QQ adapter accepted as OneBot")
@@ -183,11 +200,13 @@ func TestOneBotNoticeAndRequestEventParsing(t *testing.T) {
 	deliver(`{"post_type":"request","request_type":"group","group_id":12345,"user_id":42,"comment":"let me in","flag":"f1","self_id":7,"time":1700000002}`)
 	deliver(`{"post_type":"request","request_type":"friend","user_id":42,"comment":"add me","flag":"f2","self_id":7,"time":1700000003}`)
 	deliver(`{"post_type":"meta_event","meta_event_type":"heartbeat","interval":15000,"self_id":7,"time":1700000004}`)
-	if len(events) != 5 {
+	deliver(`{"post_type":"notice","notice_type":"group_ban","group_id":12345,"user_id":42,"operator_id":43,"duration":600,"self_id":7,"time":1700000005}`)
+	deliver(`{"post_type":"notice","notice_type":"group_upload","group_id":12345,"user_id":42,"file":{"name":"a.txt","size":123},"self_id":7,"time":1700000006}`)
+	if len(events) != 7 {
 		t.Fatalf("events = %d: %#v", len(events), events)
 	}
 	groupRecall := events[0]
-	if groupRecall.Type != "notice" || groupRecall.NoticeType != "group_recall" || groupRecall.MessageType != "group" || groupRecall.PeerID != "12345" || groupRecall.SenderID != "42" {
+	if groupRecall.Type != "notice" || groupRecall.NoticeType != "group_recall" || groupRecall.MessageType != "group" || groupRecall.PeerID != "12345" || groupRecall.SenderID != "42" || groupRecall.OperatorID != "43" {
 		t.Fatalf("group recall = %+v", groupRecall)
 	}
 	friendAdd := events[1]
@@ -195,15 +214,23 @@ func TestOneBotNoticeAndRequestEventParsing(t *testing.T) {
 		t.Fatalf("friend add = %+v", friendAdd)
 	}
 	groupRequest := events[2]
-	if groupRequest.Type != "request" || groupRequest.SubType != "group" || groupRequest.MessageType != "group" || groupRequest.PeerID != "12345" || groupRequest.SenderID != "42" || groupRequest.Content != "let me in" {
+	if groupRequest.Type != "request" || groupRequest.SubType != "group" || groupRequest.MessageType != "group" || groupRequest.PeerID != "12345" || groupRequest.SenderID != "42" || groupRequest.Content != "let me in" || groupRequest.Comment != "let me in" || groupRequest.Flag != "f1" {
 		t.Fatalf("group request = %+v", groupRequest)
 	}
 	friendRequest := events[3]
-	if friendRequest.Type != "request" || friendRequest.SubType != "friend" || friendRequest.MessageType != "private" || friendRequest.PeerID != "42" || friendRequest.Content != "add me" {
+	if friendRequest.Type != "request" || friendRequest.SubType != "friend" || friendRequest.MessageType != "private" || friendRequest.PeerID != "42" || friendRequest.Content != "add me" || friendRequest.Flag != "f2" {
 		t.Fatalf("friend request = %+v", friendRequest)
 	}
 	if events[4].Type != "meta_event" || events[4].MetaEventType != "heartbeat" {
 		t.Fatalf("meta event = %+v", events[4])
+	}
+	groupBan := events[5]
+	if groupBan.Type != "notice" || groupBan.NoticeType != "group_ban" || groupBan.MessageType != "group" || groupBan.PeerID != "12345" || groupBan.SenderID != "42" || groupBan.OperatorID != "43" || groupBan.Duration != 600 {
+		t.Fatalf("group ban = %+v", groupBan)
+	}
+	groupUpload := events[6]
+	if groupUpload.Type != "notice" || groupUpload.NoticeType != "group_upload" || groupUpload.FileName != "a.txt" || groupUpload.FileSize != 123 {
+		t.Fatalf("group upload = %+v", groupUpload)
 	}
 	// 事件准入只接受 OneBot 消息、QQ 官方群通知以及 OneBot 群/私聊通知与请求。
 	cases := []struct {
