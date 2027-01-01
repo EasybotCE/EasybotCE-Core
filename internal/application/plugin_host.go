@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -30,6 +31,8 @@ type PluginHostBackend struct {
 	Bridges       PluginBridgeRuntime
 	Managed       PluginManagedRuntime
 	Adapters      PluginAdapterRuntime
+	Snapshots     PluginBridgeSnapshotReader
+	LogQuery      PluginLogQuery
 	Logger        *slog.Logger
 }
 
@@ -68,6 +71,25 @@ type PluginManagedRuntime interface {
 	UpgradeToVersion(context.Context, string, string, string, string) error
 	Delete(context.Context, string, bool) error
 	StartInstall(context.Context, managedserver.InstallRequest) (managedserver.Job, error)
+	ListModules(context.Context, string, string) ([]managedserver.ModuleFile, error)
+	SetModuleEnabled(context.Context, string, string, string, bool) (managedserver.ModuleFile, error)
+	DeleteModule(context.Context, string, string, string) error
+	ListServerFiles(context.Context, string, string) (managedserver.ServerFileList, error)
+	ReadServerFile(context.Context, string, string) (managedserver.ServerFileContent, error)
+	WriteServerFile(context.Context, string, string, string) (managedserver.ServerFileContent, error)
+	LockBackup(string, string, bool) error
+	DeleteBackup(string, string) error
+	SetBackupRetention(context.Context, string, int) error
+}
+
+// PluginBridgeSnapshotReader 读取当前服务器的只读 Bridge 聚合快照。
+type PluginBridgeSnapshotReader interface {
+	Read(context.Context, string, bool) (BridgeSnapshot, error)
+}
+
+// PluginLogQuery 按服务器作用域查询运行日志（持久化与内存缓冲合并）。
+type PluginLogQuery interface {
+	List(context.Context, model.LogFilter) (LogPage, error)
 }
 
 // PluginAdapterRuntime 是 QQ 官方 Bot / OneBot 11 管理端口。
@@ -97,6 +119,7 @@ func (b PluginHostBackend) Query() plugin.QueryAPI     { return pluginQueryAPI{b
 func (b PluginHostBackend) Route() plugin.RouteAPI     { return pluginRouteAPI{b} }
 func (b PluginHostBackend) Server() plugin.ServerAPI   { return pluginServerAPI{b} }
 func (b PluginHostBackend) Adapter() plugin.AdapterAPI { return pluginAdapterAPI{b} }
+func (b PluginHostBackend) Logs() plugin.LogsAPI       { return pluginLogsAPI{b} }
 
 type pluginPlayerAPI struct{ backend PluginHostBackend }
 
@@ -175,6 +198,19 @@ func toJSONMap(value any) (map[string]any, error) {
 	out := map[string]any{}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// toJSONSlice 把带 json 标签的切片转成脚本友好的对象数组。
+func toJSONSlice[T any](items []T) ([]map[string]any, error) {
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		row, err := toJSONMap(item)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }
@@ -651,6 +687,114 @@ func (a pluginServerAPI) Install(ctx context.Context, options map[string]any) (m
 	return map[string]any{"accepted": true, "jobId": job.ID, "serverId": job.ServerID, "state": job.State, "stage": job.Stage}, nil
 }
 
+// Files/ReadFile/WriteFile 只在本机托管服务器上浏览与编辑文本文件；远程接入
+// 服务器没有本机目录。路径、扩展名、大小与 UTF-8 校验由托管管理器执行。
+func (a pluginServerAPI) Files(ctx context.Context, serverID, path string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	list, err := a.backend.Managed.ListServerFiles(ctx, serverID, path)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(list)
+}
+
+func (a pluginServerAPI) ReadFile(ctx context.Context, serverID, path string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	content, err := a.backend.Managed.ReadServerFile(ctx, serverID, path)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(content)
+}
+
+func (a pluginServerAPI) WriteFile(ctx context.Context, serverID, path, content string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	written, err := a.backend.Managed.WriteServerFile(ctx, serverID, path, content)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(written)
+}
+
+// Modules/SetModuleEnabled/DeleteModule 管理当前托管服务器的 plugins 或 mods
+// 目录；远程接入服务器返回错误。变更在服务端重启后生效。
+func (a pluginServerAPI) Modules(ctx context.Context, serverID, kind string) ([]map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	items, err := a.backend.Managed.ListModules(ctx, serverID, kind)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONSlice(items)
+}
+
+func (a pluginServerAPI) SetModuleEnabled(ctx context.Context, serverID, kind, name string, enabled bool) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	file, err := a.backend.Managed.SetModuleEnabled(ctx, serverID, kind, name, enabled)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(file)
+}
+
+func (a pluginServerAPI) DeleteModule(ctx context.Context, serverID, kind, name string) error {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return err
+	}
+	return a.backend.Managed.DeleteModule(ctx, serverID, kind, name)
+}
+
+// Bridge 返回当前服务器的只读 Bridge 聚合快照（连接、能力、画像、扩展、玩家），
+// 不包含令牌。远程与托管服务器均可读取；refresh 为 true 时跳过短期缓存。
+func (a pluginServerAPI) Bridge(ctx context.Context, serverID string, refresh bool) (map[string]any, error) {
+	if a.backend.Snapshots == nil {
+		return nil, errors.New("Bridge 快照服务不可用")
+	}
+	snapshot, err := a.backend.Snapshots.Read(ctx, serverID, refresh)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(snapshot)
+}
+
+// LockBackup/DeleteBackup/SetBackupRetention 管理当前托管服务器的备份；已锁定
+// 的备份无法删除，保留数量限制为 1 到 100。
+func (a pluginServerAPI) LockBackup(ctx context.Context, serverID, name string, locked bool) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	if err := a.backend.Managed.LockBackup(serverID, name, locked); err != nil {
+		return nil, err
+	}
+	return map[string]any{"name": name, "locked": locked}, nil
+}
+
+func (a pluginServerAPI) DeleteBackup(ctx context.Context, serverID, name string) error {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return err
+	}
+	return a.backend.Managed.DeleteBackup(serverID, name)
+}
+
+func (a pluginServerAPI) SetBackupRetention(ctx context.Context, serverID string, retention int) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	if err := a.backend.Managed.SetBackupRetention(ctx, serverID, retention); err != nil {
+		return nil, err
+	}
+	return map[string]any{"backupRetention": retention}, nil
+}
+
 // pluginAdapterAPI 暴露与当前服务器关联的适配器与会话能力。只有与当前服务器
 // 建立关联的适配器或会话才可被查询和操作。
 type pluginAdapterAPI struct{ backend PluginHostBackend }
@@ -1042,4 +1186,197 @@ func (a pluginAdapterAPI) QQAction(ctx context.Context, serverID, adapterID, act
 		return nil, err
 	}
 	return runtime.QQAction(ctx, adapterID, action, params)
+}
+
+const pluginLogMaxLimit = 200
+
+type pluginLogsAPI struct{ backend PluginHostBackend }
+
+// Query 按当前服务器作用域查询运行日志。支持的选项包括 level/levels、
+// component、query、requestId、from、to、limit、offset；serverId 始终使用宿主
+// 注入的服务器，脚本传入的值会被忽略。
+func (a pluginLogsAPI) Query(ctx context.Context, serverID string, options map[string]any) (map[string]any, error) {
+	if a.backend.LogQuery == nil {
+		return nil, errors.New("日志查询服务不可用")
+	}
+	if serverID == "" {
+		return nil, errors.New("缺少服务器作用域")
+	}
+	filter, err := pluginLogFilter(options)
+	if err != nil {
+		return nil, err
+	}
+	filter.ServerID = serverID
+	page, err := a.backend.LogQuery.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(page)
+}
+
+func pluginLogFilter(options map[string]any) (model.LogFilter, error) {
+	filter := model.LogFilter{Limit: 100}
+	if options == nil {
+		return filter, nil
+	}
+	levels, err := pluginLogLevels(options)
+	if err != nil {
+		return model.LogFilter{}, err
+	}
+	filter.Levels = levels
+	for key, target := range map[string]*string{"component": &filter.Component, "requestId": &filter.RequestID} {
+		value, present, err := pluginLogString(options, key)
+		if err != nil {
+			return model.LogFilter{}, err
+		}
+		if present {
+			*target = value
+		}
+	}
+	// query 兼容 q；两者同时出现时优先 query。
+	keyword, present, err := pluginLogString(options, "query")
+	if err != nil {
+		return model.LogFilter{}, err
+	}
+	if !present {
+		keyword, _, err = pluginLogString(options, "q")
+		if err != nil {
+			return model.LogFilter{}, err
+		}
+	}
+	filter.Query = keyword
+	from, err := pluginLogTime(options, "from")
+	if err != nil {
+		return model.LogFilter{}, err
+	}
+	to, err := pluginLogTime(options, "to")
+	if err != nil {
+		return model.LogFilter{}, err
+	}
+	if from != nil && to != nil && from.After(*to) {
+		return model.LogFilter{}, errors.New("from must not be after to")
+	}
+	filter.From, filter.To = from, to
+	if value, present, err := pluginLogInteger(options, "limit"); err != nil {
+		return model.LogFilter{}, err
+	} else if present {
+		if value < 1 || value > pluginLogMaxLimit {
+			return model.LogFilter{}, errors.New("limit must be between 1 and 200")
+		}
+		filter.Limit = value
+	}
+	if value, present, err := pluginLogInteger(options, "offset"); err != nil {
+		return model.LogFilter{}, err
+	} else if present {
+		if value < 0 {
+			return model.LogFilter{}, errors.New("offset must be a non-negative integer")
+		}
+		filter.Offset = value
+	}
+	return filter, nil
+}
+
+func pluginLogLevels(options map[string]any) ([]string, error) {
+	levels := []string{}
+	seen := map[string]bool{}
+	add := func(raw []string) error {
+		for _, part := range raw {
+			level := strings.ToLower(strings.TrimSpace(part))
+			if level == "" {
+				continue
+			}
+			if level != "debug" && level != "info" && level != "warn" && level != "error" {
+				return errors.New("level must be debug/info/warn/error")
+			}
+			if !seen[level] {
+				seen[level] = true
+				levels = append(levels, level)
+			}
+		}
+		return nil
+	}
+	if raw, ok := options["level"]; ok && raw != nil {
+		value, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("level must be a string")
+		}
+		if err := add(strings.Split(value, ",")); err != nil {
+			return nil, err
+		}
+	}
+	if raw, ok := options["levels"]; ok && raw != nil {
+		switch typed := raw.(type) {
+		case string:
+			if err := add(strings.Split(typed, ",")); err != nil {
+				return nil, err
+			}
+		case []string:
+			if err := add(typed); err != nil {
+				return nil, err
+			}
+		case []any:
+			for _, item := range typed {
+				value, ok := item.(string)
+				if !ok {
+					return nil, errors.New("levels must be an array of strings")
+				}
+				if err := add([]string{value}); err != nil {
+					return nil, err
+				}
+			}
+		default:
+			return nil, errors.New("levels must be an array of strings")
+		}
+	}
+	return levels, nil
+}
+
+func pluginLogString(options map[string]any, key string) (string, bool, error) {
+	raw, ok := options[key]
+	if !ok || raw == nil {
+		return "", false, nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", true, errors.New(key + " must be a string")
+	}
+	return strings.TrimSpace(value), true, nil
+}
+
+func pluginLogTime(options map[string]any, key string) (*time.Time, error) {
+	value, present, err := pluginLogString(options, key)
+	if err != nil || !present || value == "" {
+		return nil, err
+	}
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return nil, errors.New(key + " must be an RFC3339 timestamp")
+	}
+	return &parsed, nil
+}
+
+func pluginLogInteger(options map[string]any, key string) (int, bool, error) {
+	raw, ok := options[key]
+	if !ok || raw == nil {
+		return 0, false, nil
+	}
+	switch typed := raw.(type) {
+	case int:
+		return typed, true, nil
+	case int64:
+		return int(typed), true, nil
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || math.Trunc(typed) != typed || typed < math.MinInt32 || typed > math.MaxInt32 {
+			return 0, true, errors.New(key + " must be an integer")
+		}
+		return int(typed), true, nil
+	case string:
+		value, err := strconv.Atoi(strings.TrimSpace(typed))
+		if err != nil {
+			return 0, true, errors.New(key + " must be an integer")
+		}
+		return value, true, nil
+	default:
+		return 0, true, errors.New(key + " must be an integer")
+	}
 }

@@ -168,7 +168,7 @@ func Run() (code int) {
 		if err != nil {
 			return plugin.Host{InitError: err}
 		}
-		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New(runtime.PluginLogSource(pluginID, serverID))}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query(), Route: pluginBackend.Route(), Server: pluginBackend.Server(), Adapter: pluginBackend.Adapter()}
+		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New(runtime.PluginLogSource(pluginID, serverID))}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query(), Route: pluginBackend.Route(), Server: pluginBackend.Server(), Adapter: pluginBackend.Adapter(), Logs: pluginBackend.Logs()}
 	}
 	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), hostFactory, db)
 	if err != nil {
@@ -226,8 +226,9 @@ func Run() (code int) {
 	// the online player list. The player list comes from a bridge snapshot and is
 	// best-effort, so a disconnected server still renders a template.
 	snapshots := application.NewBridgeSnapshots(db, bridges, bridgeInfo)
+	pluginLogService := application.NewLogs(db, logs, writer)
 	renderContext := application.StoreRenderContextProvider{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}}
-	pluginBackend = application.PluginHostBackend{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}, Routes: db, ServerRecords: db, Bridges: bridges, Managed: managedServers, Adapters: adapters, Logger: logs.New("plugin")}
+	pluginBackend = application.PluginHostBackend{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}, Routes: db, ServerRecords: db, Bridges: bridges, Managed: managedServers, Adapters: adapters, Snapshots: snapshots, LogQuery: pluginLogService, Logger: logs.New("plugin")}
 	if err := pluginManager.StartEnabled(ctx); err != nil {
 		logger.Error("插件恢复启动失败", "error", err)
 	}

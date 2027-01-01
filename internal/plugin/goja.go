@@ -365,6 +365,12 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"list": func() (any, error) { return []any{}, nil },
 		})
 	}
+	if !host.Permissions["logs"] || host.Logs == nil {
+		emptyPage := func(...any) (any, error) {
+			return map[string]any{"items": []any{}, "total": 0, "limit": 0, "offset": 0}, nil
+		}
+		_ = vm.Set("logs", map[string]any{"query": emptyPage})
+	}
 	if !host.Permissions["server"] || host.Server == nil {
 		noop := func(...any) (any, error) { return nil, nil }
 		_ = vm.Set("server", map[string]any{
@@ -373,6 +379,10 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"backup": noop, "backups": noop, "restore": noop,
 			"config": noop, "updateConfig": noop, "upgrade": noop,
 			"delete": noop, "install": noop,
+			"files": noop, "readFile": noop, "writeFile": noop,
+			"modules": noop, "setModuleEnabled": noop, "deleteModule": noop,
+			"bridge": noop, "lockBackup": noop, "deleteBackup": noop,
+			"setBackupRetention": noop,
 		})
 	}
 	if !host.Permissions["adapter"] || host.Adapter == nil {
@@ -586,6 +596,57 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			},
 			"install": func(options map[string]any) (any, error) {
 				return host.Server.Install(callCtx(), options)
+			},
+			"files": func(path ...string) (any, error) {
+				rel := ""
+				if len(path) > 0 {
+					rel = path[0]
+				}
+				return host.Server.Files(callCtx(), host.ServerID, rel)
+			},
+			"readFile": func(path string) (any, error) {
+				return host.Server.ReadFile(callCtx(), host.ServerID, path)
+			},
+			"writeFile": func(path, content string) (any, error) {
+				return host.Server.WriteFile(callCtx(), host.ServerID, path, content)
+			},
+			"modules": func(kind string) (any, error) {
+				return host.Server.Modules(callCtx(), host.ServerID, kind)
+			},
+			"setModuleEnabled": func(kind, name string, enabled bool) (any, error) {
+				return host.Server.SetModuleEnabled(callCtx(), host.ServerID, kind, name, enabled)
+			},
+			"deleteModule": func(kind, name string) (any, error) {
+				if err := host.Server.DeleteModule(callCtx(), host.ServerID, kind, name); err != nil {
+					return nil, err
+				}
+				return true, nil
+			},
+			"bridge": func(refresh ...bool) (any, error) {
+				force := false
+				if len(refresh) > 0 {
+					force = refresh[0]
+				}
+				return host.Server.Bridge(callCtx(), host.ServerID, force)
+			},
+			"lockBackup": func(name string, locked bool) (any, error) {
+				return host.Server.LockBackup(callCtx(), host.ServerID, name, locked)
+			},
+			"deleteBackup": func(name string) (any, error) {
+				if err := host.Server.DeleteBackup(callCtx(), host.ServerID, name); err != nil {
+					return nil, err
+				}
+				return true, nil
+			},
+			"setBackupRetention": func(days int) (any, error) {
+				return host.Server.SetBackupRetention(callCtx(), host.ServerID, days)
+			},
+		})
+	}
+	if host.Permissions["logs"] && host.Logs != nil {
+		_ = vm.Set("logs", map[string]any{
+			"query": func(options map[string]any) (any, error) {
+				return host.Logs.Query(callCtx(), host.ServerID, options)
 			},
 		})
 	}
