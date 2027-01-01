@@ -121,3 +121,62 @@ func TestOneBotPrivateNoticeRequiresNoConversationLink(t *testing.T) {
 		t.Fatalf("private notice events = %#v", publisher.events)
 	}
 }
+
+func TestQQBotGroupNoticeAndRequestPublishServerScopedPluginEvents(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	policy := &noticePolicyStub{linked: true, enabled: true, servers: []string{"srv1", "srv2"}}
+	publisher := &noticePublisherStub{}
+	var consumed []types.Event
+	service := New(context.Background(), policy, &bindingsStub{}, logger, logger)
+	service.SetSocialPipeline(NewSocialPipeline(policy), func(event types.Event) { consumed = append(consumed, event) })
+	service.SetExtensionPublisher(publisher)
+
+	notice := types.Event{
+		Type: "notice", Platform: "qqbot", NoticeType: "group_member_add", ID: "qq-notice-1",
+		MessageType: "group", PeerID: "g1", SenderID: "u1", TargetID: "u1",
+	}
+	if err := service.ProcessSocialEvent("adapter1", notice); err != nil {
+		t.Fatal(err)
+	}
+	if len(publisher.events) != 2 || publisher.events[0].Type != "adapter.notice.received" || publisher.events[0].ServerID != "srv1" || publisher.events[0].Actor != "u1" || publisher.events[0].ID != "qq-notice-1" {
+		t.Fatalf("QQ notice events = %#v", publisher.events)
+	}
+	if len(consumed) != 0 {
+		t.Fatalf("QQ notice reached message consumers: %#v", consumed)
+	}
+
+	publisher.events = nil
+	request := types.Event{
+		Type: "request", Platform: "qqbot", SubType: "group", NoticeType: "group_join_request", ID: "j1",
+		MessageType: "group", PeerID: "g1", SenderID: "u2", Content: "let me in", Comment: "let me in", Flag: "j1",
+	}
+	if err := service.ProcessSocialEvent("adapter1", request); err != nil {
+		t.Fatal(err)
+	}
+	if len(publisher.events) != 2 || publisher.events[0].Type != "adapter.request.received" || publisher.events[0].ServerID != "srv1" || publisher.events[1].ServerID != "srv2" || publisher.events[0].Actor != "u2" || publisher.events[0].ID != "j1" {
+		t.Fatalf("QQ request events = %#v", publisher.events)
+	}
+
+	// 未关联启用服务器的 QQ 群事件只记录群发现，不投递给插件。
+	policy.linked, policy.enabled, policy.servers = false, false, nil
+	publisher.events = nil
+	unlinked := types.Event{
+		Type: "notice", Platform: "qqbot", NoticeType: "group_member_remove", ID: "qq-notice-2",
+		MessageType: "group", PeerID: "g2", SenderID: "u3", TargetID: "u3",
+	}
+	if err := service.ProcessSocialEvent("adapter1", unlinked); err != nil {
+		t.Fatal(err)
+	}
+	if len(publisher.events) != 0 {
+		t.Fatalf("unlinked QQ notice published: %#v", publisher.events)
+	}
+	found := false
+	for _, observed := range policy.observed {
+		if observed.PeerID == "g2" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unlinked QQ group was not observed: %#v", policy.observed)
+	}
+}

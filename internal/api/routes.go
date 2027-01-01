@@ -95,6 +95,7 @@ func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/adapter/{id}/upload-media", s.adapterUploadMedia)
 	mux.HandleFunc("POST /api/v1/adapter/{id}/qq", s.adapterQQAction)
 	mux.HandleFunc("POST /api/v1/adapter/{id}/media-file", s.adapterMediaFile)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/markdown-image", s.adapterMarkdownImage)
 }
 
 func (s *server) registerLogRoutes(mux *http.ServeMux) {

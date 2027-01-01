@@ -72,6 +72,47 @@ func TestAdapterQQAdvancedActionsAndMediaFile(t *testing.T) {
 			putBodies = append(putBodies, string(data))
 			mu.Unlock()
 			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/markdown-put/img":
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("markdown presigned PUT carried Authorization")
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/v2/media-images/prepare":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"upload_id":"img-up","presigned_url":"http://` + r.Host + `/markdown-put/img","expires_in":3600}`))
+		case r.URL.Path == "/v2/media-images/complete":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"image_id":"img1","url":"qqbot-media://image/v1/token","ttl":7776000,"preview_url":"https://preview.example/img1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/media-images":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"images":[{"image_id":"img1","url":"qqbot-media://image/v1/token"}],"next_cursor":"","total":1}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/media-images/img1/delete":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case r.URL.Path == "/v2/groups/g1/bot_state":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"member_openid":"bot","member_role":"admin"}`))
+		case r.URL.Path == "/v2/groups/g1/announces":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"announces":[{"content":"公告"}],"next_cursor":""}`))
+		case r.URL.Path == "/v2/groups/g1/join_request_list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"list":[{"join_request_id":"j1","member_openid":"u1"}],"next_cursor":""}`))
+		case r.URL.Path == "/v2/groups/g1/approval_join_request/u1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/groups/g1/member_blacklist":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"users":[{"member_openid":"u2"}],"next_cursor":""}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/groups/g1/member_blacklist":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"fail_openids":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/groups/g1/restrict_chat_setting":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"global_rule":{"mode":"none"},"members":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/groups/g1/restrict_chat_setting":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
 		case r.URL.Path == "/v2/groups/g1/upload_prepare":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"upload_id":"up1","block_size":"4","parts":[{"index":0,"presigned_url":"http://` + r.Host + `/put/0","block_size":"4"},{"index":1,"presigned_url":"http://` + r.Host + `/put/1","block_size":"4"}]}`))
@@ -192,6 +233,29 @@ func TestAdapterQQAdvancedActionsAndMediaFile(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "dm-reply") {
 		t.Fatalf("sendDM response = %s", w.Body.String())
 	}
+	// QQ 群管理动作统一经 /qq 分发。
+	for _, action := range []struct {
+		name   string
+		params map[string]any
+		want   string
+	}{
+		{"groupBotState", map[string]any{"groupId": "g1"}, "admin"},
+		{"groupAnnounces", map[string]any{"groupId": "g1"}, "公告"},
+		{"groupJoinRequests", map[string]any{"groupId": "g1"}, "j1"},
+		{"approveGroupJoinRequest", map[string]any{"groupId": "g1", "memberOpenid": "u1", "op": "approve", "joinRequestId": "j1"}, "approved"},
+		{"groupBlacklist", map[string]any{"groupId": "g1"}, "u2"},
+		{"modifyGroupBlacklist", map[string]any{"groupId": "g1", "op": "add", "memberOpenids": []any{"u1"}}, "failOpenids"},
+		{"getGroupRestrictChatSetting", map[string]any{"groupId": "g1"}, "global_rule"},
+		{"setGroupRestrictChatSetting", map[string]any{"groupId": "g1", "members": []any{map[string]any{"op": "del", "memberOpenId": "u1"}}}, "updated"},
+		{"markdownImages", map[string]any{}, "img1"},
+		{"deleteMarkdownImage", map[string]any{"imageId": "img1"}, "deleted"},
+		{"uploadMarkdownImage", map[string]any{"fileName": "a.png", "dataBase64": "ZmFrZS1wbmctYnl0ZXM="}, "qqbot-media://"},
+	} {
+		w = qqCall(map[string]any{"action": action.name, "params": action.params}, http.StatusOK)
+		if !strings.Contains(w.Body.String(), action.want) {
+			t.Fatalf("%s response = %s", action.name, w.Body.String())
+		}
+	}
 	qqCall(map[string]any{"action": "not-open", "params": map[string]any{}}, http.StatusForbidden)
 	qqCall(map[string]any{"action": "", "params": map[string]any{}}, http.StatusBadRequest)
 
@@ -219,8 +283,20 @@ func TestAdapterQQAdvancedActionsAndMediaFile(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "FI-CHUNK") {
 		t.Fatalf("chunked upload response = %s", w.Body.String())
 	}
+	// Markdown 素材图片上传使用专用 multipart 入口，返回 qqbot-media:// 引用。
+	var markdownBuf bytes.Buffer
+	markdownWriter := multipart.NewWriter(&markdownBuf)
+	_ = markdownWriter.WriteField("fileName", "a.png")
+	markdownPart, _ := markdownWriter.CreateFormFile("file", "a.png")
+	_, _ = markdownPart.Write([]byte("fake-png-bytes"))
+	_ = markdownWriter.Close()
+	w = call(http.MethodPost, "adapter/"+adapter.ID+"/markdown-image", markdownWriter.FormDataContentType(), &markdownBuf, http.StatusOK)
+	if !strings.Contains(w.Body.String(), "qqbot-media://image/v1/token") {
+		t.Fatalf("markdown image upload response = %s", w.Body.String())
+	}
 	// 非 multipart 请求被中间件拒绝。
 	call(http.MethodPost, "adapter/"+adapter.ID+"/media-file", "application/json", strings.NewReader(`{}`), http.StatusUnsupportedMediaType)
+	call(http.MethodPost, "adapter/"+adapter.ID+"/markdown-image", "application/json", strings.NewReader(`{}`), http.StatusUnsupportedMediaType)
 
 	mu.Lock()
 	defer mu.Unlock()
