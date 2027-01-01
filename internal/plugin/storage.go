@@ -183,6 +183,15 @@ type ServerAPI interface {
 	Backup(context.Context, string) (map[string]any, error)
 	Backups(context.Context, string) ([]map[string]any, error)
 	Restore(context.Context, string, string) (map[string]any, error)
+	// Config/UpdateConfig 读写托管服务器运行配置（内存、JVM 参数等）；
+	// Upgrade 按上游版本目录中的构建 ID 异步升级核心。
+	Config(context.Context, string) (map[string]any, error)
+	UpdateConfig(context.Context, string, int, int, []string) (map[string]any, error)
+	Upgrade(context.Context, string, string, string, string) (map[string]any, error)
+	// Delete 异步删除当前托管服务器（可选是否删除目录）；Install 按给定版本与
+	// 运行参数创建并安装新的托管服务器，返回后台任务 ID。
+	Delete(context.Context, string, bool) (map[string]any, error)
+	Install(context.Context, map[string]any) (map[string]any, error)
 }
 
 // AdapterAPI 暴露与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理能力。实现必须
@@ -206,6 +215,9 @@ type AdapterAPI interface {
 	SendMedia(context.Context, string, string, string, string, string, string) (string, error)
 	SendCard(context.Context, string, string, string, string, map[string]any, string) (string, error)
 	UploadMedia(context.Context, string, string, string, string, int, string) (map[string]any, error)
+	// QQAction 执行 QQ 官方 Bot 高级管理动作（频道成员/权限/表情表态/私信/
+	// Embed/Ark/媒体上传等），动作白名单与参数校验在适配器层完成。
+	QQAction(context.Context, string, string, string, map[string]any) (any, error)
 }
 type ConfigAPI interface {
 	Get(context.Context, string) (json.RawMessage, error)

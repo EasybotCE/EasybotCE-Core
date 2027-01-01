@@ -70,7 +70,7 @@ func validWriteType(r *http.Request) bool {
 		return false
 	}
 	parts := strings.Split(r.URL.Path, "/")
-	upload := r.Method == http.MethodPost && (r.URL.Path == "/api/v1/plugins/import" || r.URL.Path == "/api/v1/templates/import" || (len(parts) == 6 && strings.HasPrefix(r.URL.Path, "/api/v1/templates/") && parts[4] != "" && parts[5] == "draft") || (len(parts) == 7 && strings.HasPrefix(r.URL.Path, "/api/v1/managed-servers/") && parts[5] == "modules" && (parts[6] == "plugins" || parts[6] == "mods")))
+	upload := r.Method == http.MethodPost && (r.URL.Path == "/api/v1/plugins/import" || r.URL.Path == "/api/v1/templates/import" || (len(parts) == 6 && strings.HasPrefix(r.URL.Path, "/api/v1/templates/") && parts[4] != "" && parts[5] == "draft") || (len(parts) == 7 && strings.HasPrefix(r.URL.Path, "/api/v1/managed-servers/") && parts[5] == "modules" && (parts[6] == "plugins" || parts[6] == "mods")) || (len(parts) == 6 && strings.HasPrefix(r.URL.Path, "/api/v1/adapter/") && parts[4] != "" && parts[5] == "media-file"))
 	if upload {
 		return typ == "multipart/form-data" && params["boundary"] != ""
 	}

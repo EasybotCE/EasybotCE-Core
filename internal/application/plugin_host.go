@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,6 +63,11 @@ type PluginManagedRuntime interface {
 	BackupDetails(string) ([]managedserver.BackupInfo, error)
 	BackupPath(string, string) (string, error)
 	Restore(context.Context, string, string) error
+	RuntimeConfig(context.Context, string) (managedserver.RuntimeConfig, error)
+	UpdateRuntimeConfig(context.Context, string, int, int, []string) (managedserver.RuntimeConfig, error)
+	UpgradeToVersion(context.Context, string, string, string, string) error
+	Delete(context.Context, string, bool) error
+	StartInstall(context.Context, managedserver.InstallRequest) (managedserver.Job, error)
 }
 
 // PluginAdapterRuntime 是 QQ 官方 Bot / OneBot 11 管理端口。
@@ -78,6 +84,7 @@ type PluginAdapterRuntime interface {
 	SendMedia(context.Context, string, string, string, string, string) (string, error)
 	SendCard(context.Context, string, string, string, map[string]any, string) (string, error)
 	UploadMedia(context.Context, string, string, string, int, string) (map[string]any, error)
+	QQAction(context.Context, string, string, map[string]any) (any, error)
 	Recall(context.Context, string, string, string, string) error
 	Info(context.Context, string, string, string) (map[string]any, error)
 	Friends(context.Context, string) ([]map[string]any, error)
@@ -484,6 +491,166 @@ func (a pluginServerAPI) Restore(ctx context.Context, serverID, file string) (ma
 	return map[string]any{"accepted": true, "async": true, "operation": "restore", "file": file, "serverId": serverID}, nil
 }
 
+// Config 返回托管服务器的运行配置；UpdateConfig 持久化新的内存范围与 JVM 参数，
+// 需要重启托管进程后生效。两者均不返回 Bridge token 或绝对路径。
+func (a pluginServerAPI) Config(ctx context.Context, serverID string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	if a.backend.Managed == nil {
+		return nil, errors.New("本机托管运行时不可用")
+	}
+	config, err := a.backend.Managed.RuntimeConfig(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(config)
+}
+
+func (a pluginServerAPI) UpdateConfig(ctx context.Context, serverID string, minMemoryMB, maxMemoryMB int, jvmArgs []string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	if a.backend.Managed == nil {
+		return nil, errors.New("本机托管运行时不可用")
+	}
+	config, err := a.backend.Managed.UpdateRuntimeConfig(ctx, serverID, minMemoryMB, maxMemoryMB, jvmArgs)
+	if err != nil {
+		return nil, err
+	}
+	row, err := toJSONMap(config)
+	if err != nil {
+		return nil, err
+	}
+	row["requiresRestart"] = true
+	return row, nil
+}
+
+// Upgrade 按上游版本目录中的构建 ID 异步升级托管服务器核心；版本解析与备份
+// 下载可能耗时较长，仅返回已受理，结果可通过服务器状态与日志查看。
+func (a pluginServerAPI) Upgrade(ctx context.Context, serverID, core, minecraftVersion, versionID string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	versionID = strings.TrimSpace(versionID)
+	if versionID == "" {
+		return nil, errors.New("缺少升级版本 ID")
+	}
+	a.background(serverID, "upgrade", 30*time.Minute, func(c context.Context) error {
+		return a.backend.Managed.UpgradeToVersion(c, serverID, core, minecraftVersion, versionID)
+	})
+	return map[string]any{"accepted": true, "async": true, "operation": "upgrade", "serverId": serverID, "versionId": versionID}, nil
+}
+
+func optionString(options map[string]any, key string) string {
+	value, _ := options[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func optionInt(options map[string]any, key string) int {
+	switch value := options[key].(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(value))
+		return n
+	}
+	return 0
+}
+
+func optionBool(options map[string]any, key string) bool {
+	switch value := options[key].(type) {
+	case bool:
+		return value
+	case string:
+		parsed, _ := strconv.ParseBool(strings.TrimSpace(value))
+		return parsed
+	}
+	return false
+}
+
+func optionStrings(options map[string]any, key string) []string {
+	items, ok := options[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if value, ok := item.(string); ok {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+// Delete 异步删除当前托管服务器；deleteFiles 为 true 时同时删除服务器目录。
+func (a pluginServerAPI) Delete(ctx context.Context, serverID string, deleteFiles bool) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	if a.backend.Managed == nil {
+		return nil, errors.New("本机托管运行时不可用")
+	}
+	a.background(serverID, "delete", 30*time.Second, func(c context.Context) error {
+		return a.backend.Managed.Delete(c, serverID, deleteFiles)
+	})
+	return map[string]any{"accepted": true, "async": true, "operation": "delete", "serverId": serverID, "deleteFiles": deleteFiles}, nil
+}
+
+// Install 创建新的托管服务器记录并启动安装任务，返回 jobId 与 serverId。版本对象
+// 需包含 id/core/minecraftVersion/downloadUrl 等字段；下载地址仍受核心上游域名限制。
+func (a pluginServerAPI) Install(ctx context.Context, options map[string]any) (map[string]any, error) {
+	if a.backend.Managed == nil {
+		return nil, errors.New("本机托管运行时不可用")
+	}
+	name := optionString(options, "name")
+	subdirectory := optionString(options, "subdirectory")
+	core := strings.ToLower(optionString(options, "core"))
+	minecraftVersion := optionString(options, "minecraftVersion")
+	if name == "" || subdirectory == "" || core == "" || minecraftVersion == "" {
+		return nil, errors.New("安装需要 name、subdirectory、core 与 minecraftVersion")
+	}
+	rawVersion, ok := options["version"].(map[string]any)
+	if !ok || len(rawVersion) == 0 {
+		return nil, errors.New("version 必须是包含 id/core/minecraftVersion/downloadUrl 的对象")
+	}
+	encoded, err := json.Marshal(rawVersion)
+	if err != nil {
+		return nil, err
+	}
+	var version managedserver.Version
+	if err := json.Unmarshal(encoded, &version); err != nil {
+		return nil, errors.New("version 字段格式无效")
+	}
+	if version.ID == "" || version.Download == "" {
+		return nil, errors.New("version 缺少 id 或 downloadUrl")
+	}
+	req := managedserver.InstallRequest{
+		Server:           model.Record{Kind: "servers", Name: name, Enabled: true, Detail: "{}"},
+		Core:             core,
+		MinecraftVersion: minecraftVersion,
+		Version:          version,
+		Subdirectory:     subdirectory,
+		Vendor:           optionString(options, "javaVendor"),
+		MinMemory:        optionInt(options, "minMemoryMb"),
+		MaxMemory:        optionInt(options, "maxMemoryMb"),
+		JVMArgs:          optionStrings(options, "jvmArgs"),
+		EULAAccepted:     optionBool(options, "eulaAccepted"),
+	}
+	if req.Vendor == "" {
+		req.Vendor = "temurin"
+	}
+	job, err := a.backend.Managed.StartInstall(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"accepted": true, "jobId": job.ID, "serverId": job.ServerID, "state": job.State, "stage": job.Stage}, nil
+}
+
 // pluginAdapterAPI 暴露与当前服务器关联的适配器与会话能力。只有与当前服务器
 // 建立关联的适配器或会话才可被查询和操作。
 type pluginAdapterAPI struct{ backend PluginHostBackend }
@@ -849,4 +1016,30 @@ func (a pluginAdapterAPI) UploadMedia(ctx context.Context, serverID, adapterID, 
 // validAdapterPeerType 与 API 层保持一致，供插件宿主与 HTTP 入口复用。
 func validAdapterPeerType(value string) bool {
 	return value == "group" || value == "private" || value == "channel"
+}
+
+// QQAction 执行 QQ 官方 Bot 高级管理动作。除要求适配器关联当前服务器外，
+// 若参数带有 peerType+peerId，还要求该会话关联当前服务器。
+func (a pluginAdapterAPI) QQAction(ctx context.Context, serverID, adapterID, action string, params map[string]any) (any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	peerType, _ := params["peerType"].(string)
+	peerID, _ := params["peerId"].(string)
+	if peerType != "" && peerID != "" {
+		if !validAdapterPeerType(peerType) {
+			return nil, errors.New("会话类型必须是 group、private 或 channel")
+		}
+		if err := a.requireConversation(ctx, serverID, adapterID, peerType, peerID); err != nil {
+			return nil, err
+		}
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	return runtime.QQAction(ctx, adapterID, action, params)
 }

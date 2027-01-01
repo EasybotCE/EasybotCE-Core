@@ -62,6 +62,27 @@ func (s *stubServerAPI) Restore(_ context.Context, serverID, file string) (map[s
 	s.record("restore:"+file, serverID)
 	return map[string]any{"accepted": true, "file": file, "serverId": serverID}, nil
 }
+func (s *stubServerAPI) Config(_ context.Context, serverID string) (map[string]any, error) {
+	s.record("config", serverID)
+	return map[string]any{"core": "paper", "minMemoryMb": 1024, "maxMemoryMb": 2048}, nil
+}
+func (s *stubServerAPI) UpdateConfig(_ context.Context, serverID string, minMemoryMB, maxMemoryMB int, jvmArgs []string) (map[string]any, error) {
+	s.record("updateConfig", serverID)
+	return map[string]any{"minMemoryMb": minMemoryMB, "maxMemoryMb": maxMemoryMB, "requiresRestart": true}, nil
+}
+func (s *stubServerAPI) Upgrade(_ context.Context, serverID, core, minecraftVersion, versionID string) (map[string]any, error) {
+	s.record("upgrade:"+versionID, serverID)
+	return map[string]any{"accepted": true, "versionId": versionID, "serverId": serverID}, nil
+}
+func (s *stubServerAPI) Delete(_ context.Context, serverID string, deleteFiles bool) (map[string]any, error) {
+	s.record("delete", serverID)
+	return map[string]any{"accepted": true, "serverId": serverID, "deleteFiles": deleteFiles}, nil
+}
+func (s *stubServerAPI) Install(_ context.Context, options map[string]any) (map[string]any, error) {
+	name, _ := options["name"].(string)
+	s.stubbedCalls = append(s.stubbedCalls, "install:"+name)
+	return map[string]any{"accepted": true, "jobId": "job-1", "serverId": "server-new"}, nil
+}
 
 type stubAdapterAPI struct{ calls []string }
 
@@ -130,6 +151,10 @@ func (s *stubAdapterAPI) UploadMedia(_ context.Context, serverID, adapterID, pee
 	s.log("uploadMedia:"+adapterID+":"+peerType+":"+peerID+":"+fileURL, serverID)
 	return map[string]any{"fileInfo": "fi-1", "fileType": fileType}, nil
 }
+func (s *stubAdapterAPI) QQAction(_ context.Context, serverID, adapterID, action string, params map[string]any) (any, error) {
+	s.log("qq:"+adapterID+":"+action, serverID)
+	return map[string]any{"ok": true, "action": action}, nil
+}
 
 func TestGojaExtendedHostAPIsRequirePermission(t *testing.T) {
 	root := t.TempDir()
@@ -148,17 +173,17 @@ func TestGojaExtendedHostAPIsRequirePermission(t *testing.T) {
 	}
 	defer stop()
 	value, err := evalJS(t, runtime, "demo", "server-a",
-		`[route.list().length, server.status() === null, server.start() === null, server.backup() === null, server.backups() === null, server.restore("b.zip") === null, adapter.list().length, adapter.send("a","group","1","x") === null, adapter.onebot("a","get_status",{}) === null, adapter.start("a") === null, adapter.stop("a") === null, adapter.restart("a") === null, adapter.test("a") === null, adapter.sendMarkdown("a","group","1","# hi","") === null, adapter.sendMedia("a","group","1","fi","") === null, adapter.sendCard("a","group","1",{type:"tuwen"},"") === null, adapter.uploadMedia("a","group","1",1,"https://example.com/a.png") === null]`)
+		`[route.list().length, server.status() === null, server.start() === null, server.backup() === null, server.backups() === null, server.restore("b.zip") === null, server.config() === null, server.updateConfig({minMemoryMb:1024,maxMemoryMb:2048}) === null, server.upgrade("","","v1") === null, server.delete({deleteFiles:false}) === null, server.install({name:"x"}) === null, adapter.list().length, adapter.send("a","group","1","x") === null, adapter.onebot("a","get_status",{}) === null, adapter.start("a") === null, adapter.stop("a") === null, adapter.restart("a") === null, adapter.test("a") === null, adapter.sendMarkdown("a","group","1","# hi","") === null, adapter.sendMedia("a","group","1","fi","") === null, adapter.sendCard("a","group","1",{type:"tuwen"},"") === null, adapter.uploadMedia("a","group","1",1,"https://example.com/a.png") === null, adapter.qq("a","guildMembers",{}) === null]`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	list, _ := value.([]any)
-	if len(list) != 17 {
+	if len(list) != 23 {
 		t.Fatalf("ungranted extended APIs: %#v", value)
 	}
 	for i, item := range list {
 		switch i {
-		case 0, 6:
+		case 0, 11:
 			if item != float64(0) {
 				t.Fatalf("ungranted extended API %d = %#v", i, item)
 			}
@@ -207,13 +232,15 @@ func TestGojaExtendedHostAPIsUseInjectedServerScope(t *testing.T) {
 	if status["name"] != "Survival" || status["serverId"] != "server-a" {
 		t.Fatalf("server.status = %#v", value)
 	}
-	if _, err = evalJS(t, runtime, "demo", "server-a", `server.start(); server.stop(); server.restart(); server.console("list"); server.sendChat("hello"); server.runCommand("Alice", "say hi"); server.backup(); server.backups(); server.restore("backup.zip")`); err != nil {
+	if _, err = evalJS(t, runtime, "demo", "server-a", `server.start(); server.stop(); server.restart(); server.console("list"); server.sendChat("hello"); server.runCommand("Alice", "say hi"); server.backup(); server.backups(); server.restore("backup.zip"); server.config(); server.updateConfig({minMemoryMb:1024,maxMemoryMb:2048,jvmArgs:["-Dfile.encoding=UTF-8"]}); server.upgrade("paper","1.21.4","v1"); server.delete({deleteFiles:false}); server.install({name:"New"})`); err != nil {
 		t.Fatal(err)
 	}
 	wantServerCalls := []string{
 		"status:server-a", "start:server-a", "stop:server-a", "restart:server-a",
 		"console:list:server-a", "sendChat:hello:server-a", "runCommand:Alice:say hi:server-a",
 		"backup:server-a", "backups:server-a", "restore:backup.zip:server-a",
+		"config:server-a", "updateConfig:server-a", "upgrade:v1:server-a",
+		"delete:server-a", "install:New",
 	}
 	if len(servers.stubbedCalls) != len(wantServerCalls) {
 		t.Fatalf("server calls = %v", servers.stubbedCalls)
@@ -225,7 +252,7 @@ func TestGojaExtendedHostAPIsUseInjectedServerScope(t *testing.T) {
 	}
 
 	if _, err = evalJS(t, runtime, "demo", "server-a",
-		`adapter.list(); adapter.groups("adapter-1"); adapter.members("adapter-1","100"); adapter.send("adapter-1","group","100","hi"); adapter.recall("adapter-1","group","100","m1"); adapter.info("adapter-1","group","100"); adapter.friends("adapter-1"); adapter.onebot("adapter-1","get_status",{flag:true}); adapter.start("adapter-1"); adapter.stop("adapter-1"); adapter.restart("adapter-1"); adapter.test("adapter-1"); adapter.sendMarkdown("adapter-1","group","100","# hi","ref1"); adapter.sendMedia("adapter-1","group","100","FI","ref2"); adapter.sendCard("adapter-1","group","100",{type:"tuwen",content:{}},"ref3"); adapter.uploadMedia("adapter-1","group","100",1,"https://example.com/a.png")`); err != nil {
+		`adapter.list(); adapter.groups("adapter-1"); adapter.members("adapter-1","100"); adapter.send("adapter-1","group","100","hi"); adapter.recall("adapter-1","group","100","m1"); adapter.info("adapter-1","group","100"); adapter.friends("adapter-1"); adapter.onebot("adapter-1","get_status",{flag:true}); adapter.start("adapter-1"); adapter.stop("adapter-1"); adapter.restart("adapter-1"); adapter.test("adapter-1"); adapter.sendMarkdown("adapter-1","group","100","# hi","ref1"); adapter.sendMedia("adapter-1","group","100","FI","ref2"); adapter.sendCard("adapter-1","group","100",{type:"tuwen",content:{}},"ref3"); adapter.uploadMedia("adapter-1","group","100",1,"https://example.com/a.png"); adapter.qq("adapter-1","guildMembers",{guildId:"g1"})`); err != nil {
 		t.Fatal(err)
 	}
 	wantAdapterCalls := []string{
@@ -235,6 +262,7 @@ func TestGojaExtendedHostAPIsUseInjectedServerScope(t *testing.T) {
 		"start:adapter-1:server-a", "stop:adapter-1:server-a", "restart:adapter-1:server-a", "test:adapter-1:server-a",
 		"sendMarkdown:adapter-1:group:100:# hi:ref1:server-a", "sendMedia:adapter-1:group:100:FI:ref2:server-a",
 		"sendCard:adapter-1:group:100:ref3:server-a", "uploadMedia:adapter-1:group:100:https://example.com/a.png:server-a",
+		"qq:adapter-1:guildMembers:server-a",
 	}
 	if len(adapters.calls) != len(wantAdapterCalls) {
 		t.Fatalf("adapter calls = %v", adapters.calls)

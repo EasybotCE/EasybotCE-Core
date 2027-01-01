@@ -2,7 +2,10 @@ package api
 
 import (
 	"easybot/internal/application"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 )
 
 func (s *server) adapterTypes(w http.ResponseWriter, _ *http.Request) {
@@ -360,6 +363,78 @@ func (s *server) adapterUploadMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.adapterManager.UploadMedia(r.Context(), r.PathValue("id"), body.PeerType, body.PeerID, body.FileType, body.URL)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// adapterQQAction 执行白名单内的 QQ 官方 Bot 高级管理动作（频道成员、权限、
+// 表情表态、频道私信、Embed/Ark、媒体 URL/分片/二进制上传等）。
+func (s *server) adapterQQAction(w http.ResponseWriter, r *http.Request) {
+	if !s.extendedAdapter(w) {
+		return
+	}
+	var body struct {
+		Action string         `json:"action"`
+		Params map[string]any `json:"params"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Action) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "action is required"})
+		return
+	}
+	result, err := s.adapterManager.QQAction(r.Context(), r.PathValue("id"), body.Action, body.Params)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": result})
+}
+
+// adapterMediaFile 通过 multipart/form-data 上传本地媒体文件：mode=chunked 走官方
+// 分片流程（默认，≤200 MiB），mode=binary 走二进制直传（≤5 MiB）。字段：
+// peerType、peerId、fileType、fileName、mode、file。
+func (s *server) adapterMediaFile(w http.ResponseWriter, r *http.Request) {
+	if !s.extendedAdapter(w) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, (200<<20)+(2<<20))
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "media file must be multipart/form-data within 200 MiB"})
+		return
+	}
+	peerType, peerID := r.FormValue("peerType"), r.FormValue("peerId")
+	fileType, convErr := strconv.Atoi(strings.TrimSpace(r.FormValue("fileType")))
+	if convErr != nil || (peerType != "group" && peerType != "private") || peerID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "group/private peerType, peerId and numeric fileType are required"})
+		return
+	}
+	f, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "file field is required"})
+		return
+	}
+	defer f.Close()
+	fileName := strings.TrimSpace(r.FormValue("fileName"))
+	if fileName == "" {
+		fileName = header.Filename
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (200<<20)+1))
+	if err != nil || len(data) == 0 || len(data) > 200<<20 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "media file must be between 1 byte and 200 MiB"})
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(r.FormValue("mode")))
+	var result map[string]any
+	if mode == "binary" {
+		result, err = s.adapterManager.UploadMediaBinaryData(r.Context(), r.PathValue("id"), peerType, peerID, fileType, fileName, data)
+	} else {
+		result, err = s.adapterManager.UploadMediaChunkedData(r.Context(), r.PathValue("id"), peerType, peerID, fileType, fileName, data)
+	}
 	if err != nil {
 		writeAdapterError(w, err)
 		return
