@@ -52,6 +52,7 @@ var cores = []Core{
 	{ID: "forge", Name: "Forge", Kind: "mod", Source: "Forge", URL: "https://files.minecraftforge.net"},
 	{ID: "neoforge", Name: "NeoForge", Kind: "mod", Source: "NeoForged", URL: "https://maven.neoforged.net"},
 	{ID: "purpur", Name: "Purpur", Kind: "plugin", Source: "PurpurMC", URL: "https://api.purpurmc.org"},
+	{ID: "leaf", Name: "Leaf", Kind: "plugin", Source: "LeafMC", URL: "https://api.leafmc.one/v2"},
 	{ID: "bungeecord", Name: "BungeeCord", Kind: "proxy", Source: "SpigotMC Jenkins", URL: "https://ci.md-5.net"},
 }
 
@@ -120,6 +121,16 @@ func (c *Catalog) MinecraftVersions(ctx context.Context, core string) ([]GameVer
 		}
 		for _, item := range data.Versions {
 			add(item, "PurpurMC", true)
+		}
+	case "leaf":
+		var data struct {
+			Versions []string `json:"versions"`
+		}
+		if err := c.get(ctx, "https://api.leafmc.one/v2/projects/leaf", &data); err != nil {
+			return nil, err
+		}
+		for _, item := range data.Versions {
+			add(item, "LeafMC", isStableVersion(item))
 		}
 	case "forge":
 		var metadata struct {
@@ -288,6 +299,42 @@ func (c *Catalog) Versions(ctx context.Context, core, minecraft string) ([]Versi
 		}
 		for _, build := range data.Builds.All {
 			out = append(out, Version{ID: build, Build: build, Stable: true, Core: core, Minecraft: minecraft, Source: "PurpurMC", Name: "purpur-" + minecraft + "-" + build + ".jar", Download: endpoint + "/" + url.PathEscape(build) + "/download"})
+		}
+	case "leaf":
+		endpoint := "https://api.leafmc.one/v2/projects/leaf/versions/" + url.PathEscape(minecraft) + "/builds"
+		var data struct {
+			Builds []struct {
+				Build     uint64 `json:"build"`
+				Channel   string `json:"channel"`
+				Downloads struct {
+					Primary *struct {
+						Name   string `json:"name"`
+						SHA256 string `json:"sha256"`
+					} `json:"primary"`
+				} `json:"downloads"`
+			} `json:"builds"`
+		}
+		if err := c.get(ctx, endpoint, &data); err != nil {
+			return nil, err
+		}
+		// Leaf 的 build 列表是旧在前；反向遍历后与 Paper 目录保持最新在前。
+		for index := len(data.Builds) - 1; index >= 0; index-- {
+			item := data.Builds[index]
+			primary := item.Downloads.Primary
+			if primary == nil || item.Build == 0 || primary.Name == "" ||
+				strings.ContainsAny(primary.Name, `/\\`) || strings.ContainsRune(primary.Name, 0) {
+				continue
+			}
+			build := fmt.Sprint(item.Build)
+			out = append(out, Version{
+				ID: build, Build: build, Channel: item.Channel,
+				Stable: !strings.EqualFold(item.Channel, "experimental"),
+				Core:   core, Minecraft: minecraft, Source: "LeafMC",
+				Name: primary.Name,
+				Download: "https://api.leafmc.one/v2/projects/leaf/versions/" + url.PathEscape(minecraft) +
+					"/builds/" + url.PathEscape(build) + "/downloads/" + url.PathEscape(primary.Name),
+				SHA256: primary.SHA256,
+			})
 		}
 	case "forge":
 		var metadata struct {

@@ -82,6 +82,22 @@ func TestBungeeCordFallsBackToManagedProcess(t *testing.T) {
 	}
 }
 
+func TestLeafUsesBukkitBridgeArtifact(t *testing.T) {
+	artifact, err := resolveBridgeArtifact(context.Background(), "leaf", "1.21.8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artifact != "https://files.inectar.cn/d/easybot_bukkit/EasyBot-2.4.0.jar" {
+		t.Fatalf("Leaf artifact = %q, want the Bukkit Bridge artifact", artifact)
+	}
+}
+
+func TestLeafUsesPluginModules(t *testing.T) {
+	if got := DefaultModuleDirectory("leaf"); got != ModulePlugins {
+		t.Fatalf("Leaf module directory = %q, want %q", got, ModulePlugins)
+	}
+}
+
 func TestResolveKeepsManagedRoot(t *testing.T) {
 	root := t.TempDir()
 	m, err := New(root, nil, nil)
