@@ -74,8 +74,8 @@ module.exports = { loaded: true }
 | `binding` | `binding.isBound(platform, account)` | 只读绑定状态 |
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers` |
 | `route` | `route.list()` | 只读当前服务器参与（作为来源或目标）的消息连接和玩家连接配置；不含网关密钥 |
-| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)` | 只作用于插件所在服务器。启停/重启仅限本机托管服务器并异步受理；远程服务器通过 Bridge 发送聊天/执行指令 |
-| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单 |
+| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)` | 只作用于插件所在服务器。启停/重启/备份/恢复仅限本机托管服务器并异步受理；远程服务器通过 Bridge 发送聊天/执行指令 |
+| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；启停/重启异步受理，`test` 同步返回测试结果 |
 
 未授予的接口以惰性桩安装：调用不会抛错也不会产生效果，因此探测可选能力的插件不会在加载期崩溃。
 
@@ -92,7 +92,11 @@ on('server.player.join', function (event) {
 
 事件信封包含 `id`、`type`、`serverId`、`occurredAt`、`source`、`actor`、`payload`、`requestId`。
 
-当前发布的事件：`bridge.connected`、`bridge.disconnected`、`server.chat`、`server.player.join`、`server.player.leave`、`adapter.message.received`、`command.before_execute`、`command.after_execute`。
+当前发布的事件：`bridge.connected`、`bridge.disconnected`、`server.chat`、`server.player.join`、`server.player.leave`、`adapter.message.received`、`adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started`、`server.process.stopped`、`server.process.failed`、`command.before_execute`、`command.after_execute`。
+
+- `adapter.notice.received` / `adapter.request.received` 来自 OneBot 11 的群/私聊通知与请求事件，携带解析后的原始事件字段；只投递给与对应会话关联且启用的服务器。它们不进入命令、消息转发或 AI 对话链路。
+- `route.applied` 在路由拓扑成功应用后发送给涉及的服务器，负载包含 `revision` 与 `connections` 数量；插件收到后可按需重新调用 `route.list()`。
+- `server.process.started` / `stopped` / `failed` 来自本机托管进程，负载包含 `state`、`pid`、`error`、`at`；`failed` 表示非零退出或启动后的异常退出。
 
 - 投递要求事件带可信服务器身份；无服务器身份的事件不会投递给插件。
 - 每个插件+服务器最多 128 个订阅。
@@ -181,6 +185,9 @@ server.restart()
 server.console('list')                   // 托管：写入进程 stdin；远程：Bridge RUN_COMMAND（控制台身份）
 server.sendChat('来自插件的公告')         // Bridge SEND_TO_CHAT
 server.runCommand('Alice', 'say hi')     // Bridge RUN_COMMAND，指定玩家/控制台
+server.backup()                          // 仅托管服务器，异步停服备份 {accepted:true,async:true}
+server.backups()                         // [{name,locked,size,createdAt}]
+server.restore('20260101T...Z.zip')      // 仅托管服务器，异步恢复备份（需服务已停止/由恢复流程停止）
 
 // adapter 权限：仅限与当前服务器已建立关联的适配器与会话。
 var adapters = adapter.list()            // [{id,name,type,enabled,status?}]，type 为 Onebot11/QQBot
@@ -191,13 +198,20 @@ adapter.recall(adapterId, 'group', groupId, messageId)
 adapter.info(adapterId, 'group', groupId) // 另支持 guild、channel（QQ 官方 Bot）
 adapter.friends(adapterId)               // 仅 OneBot 11
 adapter.onebot(adapterId, 'get_status', {}) // 白名单动作，仅 OneBot 11
+adapter.start(adapterId)                 // 异步启动/恢复连接 {accepted:true,async:true}
+adapter.stop(adapterId)                  // 异步停止
+adapter.restart(adapterId)               // 异步重启
+adapter.test(adapterId)                  // 同步验证连接参数与鉴权
 ```
 
-- `server.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表已经启动/停止完成；请随后用 `server.status()` 轮询。异步操作会受宿主超时约束，失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
+- `server.start/stop/restart/backup/restore` 与 `adapter.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表操作完成；请随后用 `server.status()` / `adapter.list()` 轮询，或订阅 `server.process.*` 事件。异步操作失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
+- `server.backups` 与 `server.restore` 仅限本机托管服务器；恢复前会校验备份文件存在且为单个 `.zip` 文件名。备份与恢复会先停止服务器，可能耗时较长。
+- `adapter.test` 同步返回测试结果，受插件 VM 执行超时（默认 2 秒）约束，网络较慢时可能超时。
 - `server.console` 在托管服务器上要求进程正在运行；在远程服务器上通过 Bridge 执行，等待插件回执。单条指令最多 1000 字节且不能包含换行。
-- `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）要求适配器已关联当前服务器；`members`、`send`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
+- `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）以及适配器连接控制要求适配器已关联当前服务器；`members`、`send`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
 - OneBot 11 白名单动作：`get_login_info`、`get_status`、`get_version_info`、`get_group_list`、`get_group_info`、`get_group_member_list`、`get_group_member_info`、`get_friend_list`、`get_stranger_info`、`send_group_msg`、`send_private_msg`、`send_msg`、`delete_msg`、`set_group_ban`、`set_group_kick`。其他动作会被拒绝。
-- 所有接口都受插件 VM 单次执行超时（默认 2 秒）约束；耗时较长的平台请求可能超时失败，`server` 启停已改为异步受理以避免阻塞。
+- 所有接口都受插件 VM 单次执行超时（默认 2 秒）约束；耗时较长的平台请求可能超时失败，服务器与适配器的连接控制已改为异步受理以避免阻塞。
+- 仍未向插件开放服务器安装、升级、删除与进程配置修改；这些操作继续通过管理 HTTP API/控制台完成。
 
 ## 调试
 

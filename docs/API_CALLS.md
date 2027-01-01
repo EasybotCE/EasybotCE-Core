@@ -128,6 +128,9 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `POST /managed-servers/{serverId}/modules/{kind}` | 上传插件/模组文件，`multipart/form-data` 字段 `file`。仅允许 `.jar`/`.zip` 及 `.disabled` 形式，单个文件上限 128 MiB；同名文件被原子替换，文件名的路径部分会被丢弃。返回 201 与文件信息。 |
 | `PUT /managed-servers/{serverId}/modules/{kind}/{name}/enabled` | 请求体 `{"enabled":true|false}`。启用/禁用通过增删 `.disabled` 后缀重命名实现，不修改文件内容；目标不存在返回 404，冲突返回 409 |
 | `DELETE /managed-servers/{serverId}/modules/{kind}/{name}` | 删除目录下的单个插件/模组文件，成功返回 204。拒绝目录、符号链接、路径穿越与未知扩展名。文件变更在服务端重启后生效 |
+| `GET /managed-servers/{serverId}/files?path=` | 列出托管服务器根目录或子目录（`path` 为相对路径，空为根）；返回 `{path,entries:[{name,path,isDir,size,modifiedAt}]}`，目录优先排序，跳过符号链接。远程接入服务器返回 409 |
+| `GET /managed-servers/{serverId}/files/content?path=` | 读取允许在线编辑的 UTF-8 文本配置，返回 `{path,size,content,modifiedAt}`；扩展名白名单与 512 KiB 限制，二进制/过大文件返回 409 |
+| `PUT /managed-servers/{serverId}/files/content` | 请求体 `{path,content}`，原子写入已有或新建文本文件（同目录临时文件后重命名）；仅允许白名单扩展名、合法 UTF-8 与不超过 512 KiB；运行中保存需重启生效 |
 
 保留条件示例。`any` 和 `all` 可以包含服务器及子条件，嵌套最多五层。`atLeast` 只计算所选服务器。任一被引用的关联失效时暂停清理。
 
@@ -148,7 +151,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 - [OneBot 11](https://github.com/botuniverse/onebot-11/blob/master/api/public.md) 使用数字 `group_id` 与 `user_id`。预览调用 `get_group_member_list`，执行前分别用 `get_group_member_info` 和 `no_cache:true` 复查机器人和成员。移除使用 `set_group_kick`，`reject_add_request:false`。标准没有通用机器人标记，保护本机已识别账号及协议端标记的机器人，其余请加入豁免。
 - [QQ 官方群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 使用 OpenID 和游标分页。列表及详情需白名单（11253）。[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) 必须明确授权 `remove_member`。[移除接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html) 每次提交一人，便于核对回执。40103011 表示管理端未启用，40103012 表示群主未授权。平台限流时不自动重试移除。
 - [Satori](https://satori.chat/zh-CN/introduction.html) 为后续协议参考，当前未接入。
-- 消息撤回、群/频道信息与 OneBot 常用动作通过插件宿主 `adapter` 权限提供，细节和限制见 [社交接入说明](SOCIAL_STAGE.md#扩展管理与协议适配动作) 与 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)；当前没有对应的独立管理 HTTP 路由。
+- 消息撤回、群/频道信息与 OneBot 常用动作既可通过管理 HTTP 接口调用（见路由索引中的 `/api/v1/adapter/{id}/recall`、`/info`、`/friends`、`/onebot`、`/group-ban`、`/group-kick`），也可通过插件宿主 `adapter` 权限调用；细节和限制见 [社交接入说明](SOCIAL_STAGE.md#扩展管理与协议适配动作) 与 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。
 
 ### 旧命令迁移
 
@@ -186,6 +189,8 @@ curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"revision":0,"rou
 | `direction` | `both`、`mc2social`（Minecraft 到社交平台）或 `social2mc`（社交平台到 Minecraft）；缺省按 `both` 处理 |
 | `mcFormat` | Minecraft 消息转出模板，支持 `{server}`、`{player}`、`{content}` |
 | `socialFormat` | 社交消息转入模板，支持 `{group}`、`{sender}`、`{content}` |
+
+拓扑成功应用后，Core 向涉及的服务器发布插件事件 `route.applied`（负载含 `revision`、`connections`）；插件可订阅该事件并按需重新调用 `route.list()`。插件当前只读路由配置，不提供插件侧拓扑写入入口。
 
 命令类 Minecraft 聊天事件若标记 `use_command: true`，不会转发到社交平台。双向转发会抑制短时间内的自身回声；社交事件 ID 的去重状态在当前进程内保留，最长 10 分钟。转发依赖对应 Bridge 在线、同步规则启用以及该服务器的会话关联已启用；相关配置 CRUD 成功不等于消息已由真实 Minecraft 插件收发。
 
@@ -437,6 +442,12 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `POST /api/v1/adapter/{id}/start`、`stop`、`restart`、`test` | 适配器运行控制与连通测试 |
 | `GET /api/v1/adapter/{id}/status`、`capabilities`、`groups` | 适配器状态、能力和群列表 |
 | `POST /api/v1/adapter/{id}/send` | 发社交消息，body 字段 `messageType`、`peerId`、`message`，可选 `messageId` |
+| `POST /api/v1/adapter/{id}/recall` | 撤回消息，body `{peerType:"group"|"private"|"channel", peerId, messageId}`；OneBot 使用 `delete_msg`，QQ 官方 Bot 按会话类型调用 v2 撤回接口 |
+| `GET /api/v1/adapter/{id}/info?targetType=&targetId=` | 查询信息：`targetType=group`（OneBot `get_group_info` / QQ 群信息）、`guild`（QQ 频道服务器）、`channel`（QQ 子频道详情） |
+| `GET /api/v1/adapter/{id}/friends` | OneBot 11 好友列表（`get_friend_list`） |
+| `POST /api/v1/adapter/{id}/onebot` | 执行 OneBot 11 白名单动作，body `{action, params}`；拒绝白名单外动作（400/409） |
+| `POST /api/v1/adapter/{id}/group-ban` | OneBot 11 群禁言，body `{groupId, userId, duration}`，`duration` 为秒（0–2592000） |
+| `POST /api/v1/adapter/{id}/group-kick` | OneBot 11 移除群成员，body `{groupId, userId, rejectAddRequest?}` |
 | `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道；仅含适配器侧的发现与会话基本资料，不含启用或命令开关 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
@@ -447,7 +458,8 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `/api/v1/servers/{serverId}/groups/*`、`/private-accounts/*` | 服务器独立会话关联、开关与命令范围，详见服务器作用域契约 |
 | `/api/v1/servers/{serverId}/bindings/*` | 服务器绑定管理，详见第 9 节 |
 | `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
-| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`、`component`、`requestId`、`q`、`from`、`to` 分页筛选。日志页的快捷范围、自动刷新、关键词高亮与 CSV 导出由前端基于该接口实现，CSV 最多导出当前筛选的 500 条 |
+| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`（可逗号分隔多个级别，如 `warn,error`）、`component`、`requestId`、`q`、`from`、`to` 分页筛选。非法级别或时间返回 400 |
+| `GET /api/v1/logs/export` | 按与 `/logs` 相同的筛选参数返回 CSV 附件（UTF-8 BOM，表头 `time,level,source,requestId,message`），最多 10000 条，超出时响应头 `X-Easybot-Truncated: true`；合并持久化与内存缓冲记录 |
 | `/api/v1/managed-servers/*`、`/api/v1/managed-jobs/*` | 本机托管服务器的安装任务、核心目录、进程启停、控制台、备份、升级与插件/模组文件，详见 [本机托管服务器](MANAGED_SERVERS.md)；模块文件接口见本地工作台接口 |
 | `/api/v1/templates/*` | 图片模板导入、详情、删除、重载、预览、草稿与版本，详见第 11 节 |
 | `/api/v1/render-jobs/{renderId}`、`/image` | 渲染任务诊断与受控 PNG 读取 |
@@ -578,7 +590,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 
 - `grantedPermissions` 必须是插件声明权限的子集，否则返回错误。
 - 未授予的宿主 API 以惰性桩安装，调用无效果。
-- 除 `log/events/config/storage/http/ui/command/player/binding/query` 外，`route`、`server`、`adapter` 权限分别开放只读路由、当前服务器状态与受控生命周期、与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理接口；接口与限制见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。插件侧 `server.start/stop/restart` 异步受理，不返回操作完成结果。
+- 除 `log/events/config/storage/http/ui/command/player/binding/query` 外，`route`、`server`、`adapter` 权限分别开放只读路由、当前服务器状态与受控生命周期、与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理接口；接口与限制见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。插件侧 `server.start/stop/restart/backup/restore` 与 `adapter.start/stop/restart` 异步受理，不返回操作完成结果；`server.backups/backups` 可查看备份，`adapter.test` 同步返回测试结果。插件事件新增 `adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started/stopped/failed`。
 - `allowedHosts` 归一化为小写并按字母排序；空白名单等于禁止全部网络访问。
 - 服务器必须存在且启用，否则拒绝绑定。
 
@@ -599,7 +611,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 - `go test ./internal/bridge` 覆盖鉴权、重复令牌、连接撤销、双向转发、状态与绑定回调。另以原版 Java Bridge 1.7.1、1.7.5、1.7.6 和模拟游戏端在本机验证了协议互通。
 - 尚未由此文档或自动化测试证明：指定 Minecraft 插件成功加载、真实游戏内聊天双向收发、Paper/Spigot/Folia 兼容、公网 WSS、真实命令执行效果及插件侧权限行为。部署后应先用测试服验证，并把 `online` 状态、游戏内消息和服务器日志作为端到端证据。
 - 模板与插件（第 11、12 节）：本机 Edge 已验证入口像素、上下文和进程退出后恢复。插件通过内联 JavaScript 夹具模拟验证，真实包待验收，覆盖命令、事件、页面、存储、两服隔离与禁用后失效。仍未验证：真实平台图片送达（缺 OneBot/QQ 凭据）、渲染并发压测与最低配置、恶意外链/超大文件/死循环的完整对抗测试集。插件为 Goja 同进程运行，不是操作系统级沙箱。
-- 插件宿主的路由/服务器/适配器权限通过 Go 单元测试覆盖服务器作用域、未授权惰性桩、密钥不泄漏、托管与远程生命周期差异以及 QQ/OneBot 管理动作；真实 Minecraft 插件在游戏内调用与真实 QQ/OneBot 账号送达仍需环境验收。
+- 插件宿主的路由/服务器/适配器权限通过 Go 单元测试覆盖服务器作用域、未授权惰性桩、密钥不泄漏、托管与远程生命周期差异、备份/恢复、适配器连接控制以及 QQ/OneBot 管理动作；OneBot 通知/请求事件解析与插件事件投递由 events/adapter 测试覆盖；真实 Minecraft 插件在游戏内调用、托管进程事件联调与真实 QQ/OneBot 账号送达仍需环境验收。
 
 ## 12. 实现位置
 

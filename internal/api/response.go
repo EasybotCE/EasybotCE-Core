@@ -85,6 +85,10 @@ func writeAdapterError(w http.ResponseWriter, err error) {
 			status = http.StatusServiceUnavailable
 		case "adapter_type_unsupported":
 			status = http.StatusNotImplemented
+		case "adapter_action_denied":
+			status = http.StatusForbidden
+		case "adapter_unsupported":
+			status = http.StatusNotImplemented
 		}
 	} else if errors.Is(err, onebot11.ErrAdapterNotFound) || errors.Is(err, sql.ErrNoRows) {
 		status = http.StatusNotFound

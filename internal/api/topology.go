@@ -6,8 +6,10 @@ import (
 	"easybot/internal/bridge"
 	"easybot/internal/gateway"
 	"easybot/internal/model"
+	"easybot/internal/plugin"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"net/http"
@@ -255,6 +257,7 @@ func (s *server) routeRules(w http.ResponseWriter, r *http.Request) {
 	}
 	next.Revision++
 	s.present(ctx, &next)
+	s.publishRouteApplied(ctx, &next)
 	if bulk {
 		writeJSON(w, 200, next)
 	} else if r.Method == "DELETE" {
@@ -263,6 +266,40 @@ func (s *server) routeRules(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, next.Routes[len(next.Routes)-1])
 	}
 }
+
+// publishRouteApplied 在拓扑成功应用后向受影响的服务器发布 route.applied 事件，
+// 供插件刷新缓存或按需重新读取 route.list()。只发送修订号与连接数量，不包含密钥。
+func (s *server) publishRouteApplied(ctx context.Context, result *topology) {
+	publisher, ok := s.plugins.(interface{ Events() *plugin.EventBus })
+	if !ok || publisher.Events() == nil {
+		return
+	}
+	servers := map[string]bool{}
+	for _, c := range result.Routes {
+		if c.ServerID != "" {
+			servers[c.ServerID] = true
+		}
+		if c.Route.Target != "" {
+			servers[c.Route.Target] = true
+		}
+	}
+	payload, err := json.Marshal(map[string]any{"revision": result.Revision, "connections": len(result.Routes)})
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for serverID := range servers {
+		_, _ = publisher.Events().Publish(context.WithoutCancel(ctx), plugin.EventEnvelope{
+			ID:         fmt.Sprintf("route.applied-%d-%s", now.UnixNano(), serverID),
+			Type:       "route.applied",
+			ServerID:   serverID,
+			OccurredAt: now,
+			Source:     "core",
+			Payload:    payload,
+		})
+	}
+}
+
 func (s *server) checkTopology(ctx context.Context, old topology, t *topology) (rows []model.Record, links [][3]string, err error) {
 	bad := func(reason string) ([]model.Record, [][3]string, error) { return nil, nil, errors.New(reason) }
 	if len(t.Routes) > 256 || len(t.Layout) > 2048 {

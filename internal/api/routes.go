@@ -83,6 +83,12 @@ func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/adapter/{id}/capabilities", s.adapterCapabilities)
 	mux.HandleFunc("POST /api/v1/adapter/{id}/send", s.adapterSend)
 	mux.HandleFunc("GET /api/v1/adapter/{id}/groups", s.adapterGroups)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/recall", s.adapterRecall)
+	mux.HandleFunc("GET /api/v1/adapter/{id}/info", s.adapterInfo)
+	mux.HandleFunc("GET /api/v1/adapter/{id}/friends", s.adapterFriends)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/onebot", s.adapterOneBotAction)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/group-ban", s.adapterGroupBan)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/group-kick", s.adapterGroupKick)
 }
 
 func (s *server) registerLogRoutes(mux *http.ServeMux) {

@@ -109,6 +109,25 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	if h.handleBindingCommand(id, event) {
 		return nil
 	}
+	// OneBot 11 的通知/请求事件只投递为插件事件，不进入命令、转发或 AI 对话。
+	if event.Type == "notice" || event.Type == "request" {
+		if h.extensions != nil && admission.ServerEnabled {
+			if scoped, ok := h.records.(interface {
+				ServerIDsForConversation(context.Context, string, string, string) ([]string, error)
+			}); ok {
+				serverIDs, scopeErr := scoped.ServerIDsForConversation(h.ctx, id, event.MessageType, event.PeerID)
+				if scopeErr == nil {
+					payload, _ := json.Marshal(event)
+					eventType := "adapter." + event.Type + ".received"
+					for _, serverID := range serverIDs {
+						envelope := plugin.EventEnvelope{ID: event.ID, Type: eventType, ServerID: serverID, OccurredAt: event.OccurredAt, Source: id, Actor: event.SenderID, Payload: payload, RequestID: event.ID}
+						_, _ = h.extensions.Publish(h.ctx, envelope)
+					}
+				}
+			}
+		}
+		return nil
+	}
 	if !admission.ServerEnabled {
 		if h.socialConsumer != nil {
 			h.socialConsumer(event)

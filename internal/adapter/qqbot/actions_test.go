@@ -2,12 +2,54 @@ package qqbot
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestQQReplySequenceIncrementsPerReference(t *testing.T) {
+	var seqs []float64
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v2/groups/g1/messages" {
+			t.Errorf("unexpected path %s", req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		bodies = append(bodies, body)
+		if seq, ok := body["msg_seq"].(float64); ok {
+			seqs = append(seqs, seq)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"m"}`))
+	}))
+	defer server.Close()
+	r := connectedQQRuntime(server.URL)
+	ctx := context.Background()
+	for _, call := range []struct{ message, reference string }{
+		{"a", "ref1"}, {"b", "ref1"}, {"c", "ref2"}, {"d", ""},
+	} {
+		if _, err := r.SendReply(ctx, "group", "g1", call.message, call.reference); err != nil {
+			t.Fatalf("send %q: %v", call.reference, err)
+		}
+	}
+	if len(seqs) != 3 || seqs[0] != 1 || seqs[1] != 2 || seqs[2] != 1 {
+		t.Fatalf("msg_seq sequence = %v, want [1 2 1]", seqs)
+	}
+	if _, ok := bodies[0]["msg_id"]; !ok || bodies[0]["msg_id"] != "ref1" {
+		t.Fatalf("first body missing msg_id: %v", bodies[0])
+	}
+	if _, ok := bodies[3]["msg_seq"]; ok {
+		t.Fatalf("message without reference must not send msg_seq: %v", bodies[3])
+	}
+}
 
 func connectedQQRuntime(apiBase string) *QQRuntime {
 	r := NewQQRuntime("test", QQConfig{APIBase: apiBase, TokenURL: apiBase + "/token", AppID: "app", AppSecret: "secret", Heartbeat: 30000}, nil)

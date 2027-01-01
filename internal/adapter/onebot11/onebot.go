@@ -434,7 +434,7 @@ func (r *Runtime) handleEvent(raw []byte, packet map[string]any) {
 	event := Event{
 		ID:            firstString(packet, "message_id", "event_id"),
 		Type:          postType,
-		SubType:       dataString(packet, "sub_type"),
+		SubType:       firstString(packet, "sub_type", "request_type"),
 		MetaEventType: dataString(packet, "meta_event_type"),
 		NoticeType:    dataString(packet, "notice_type"),
 		MessageID:     dataString(packet, "message_id"),
@@ -461,6 +461,22 @@ func (r *Runtime) handleEvent(raw []byte, packet map[string]any) {
 		}
 		event.IsBot = event.SelfID != "" && event.SenderID == event.SelfID
 		event.Segments, event.Content = parseMessageSegments(packet["message"], dataString(packet, "raw_message"))
+	}
+	// notice/request 事件也解析群号、用户号和请求备注，供插件事件消费；事件类型和
+	// 原始负载保持完整，未映射的业务字段仍可从 Raw 读取。
+	if postType == "notice" || postType == "request" {
+		if group := dataString(packet, "group_id"); group != "" {
+			event.MessageType = "group"
+			event.PeerID = group
+			event.SenderID = firstString(packet, "user_id", "operator_id")
+		} else if user := firstString(packet, "user_id", "operator_id"); user != "" {
+			event.MessageType = "private"
+			event.PeerID = user
+			event.SenderID = user
+		}
+		if postType == "request" && event.Content == "" {
+			event.Content = dataString(packet, "comment")
+		}
 	}
 	if r.onEvent != nil {
 		r.onEvent(event)

@@ -2,6 +2,7 @@ package onebot11
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -164,5 +165,63 @@ func TestManagerActionWhitelistAndDispatch(t *testing.T) {
 	}
 	if _, err := m.Friends(ctx, "ob"); err != nil {
 		t.Fatalf("manager friends: %v", err)
+	}
+}
+
+func TestOneBotNoticeAndRequestEventParsing(t *testing.T) {
+	var events []Event
+	r := NewRuntime("a", Config{}, func(event Event) { events = append(events, event) })
+	deliver := func(raw string) {
+		var packet map[string]any
+		if err := json.Unmarshal([]byte(raw), &packet); err != nil {
+			t.Fatal(err)
+		}
+		r.handleEvent([]byte(raw), packet)
+	}
+	deliver(`{"post_type":"notice","notice_type":"group_recall","group_id":12345,"user_id":42,"operator_id":43,"self_id":7,"time":1700000000}`)
+	deliver(`{"post_type":"notice","notice_type":"friend_add","user_id":42,"self_id":7,"time":1700000001}`)
+	deliver(`{"post_type":"request","request_type":"group","group_id":12345,"user_id":42,"comment":"let me in","flag":"f1","self_id":7,"time":1700000002}`)
+	deliver(`{"post_type":"request","request_type":"friend","user_id":42,"comment":"add me","flag":"f2","self_id":7,"time":1700000003}`)
+	deliver(`{"post_type":"meta_event","meta_event_type":"heartbeat","interval":15000,"self_id":7,"time":1700000004}`)
+	if len(events) != 5 {
+		t.Fatalf("events = %d: %#v", len(events), events)
+	}
+	groupRecall := events[0]
+	if groupRecall.Type != "notice" || groupRecall.NoticeType != "group_recall" || groupRecall.MessageType != "group" || groupRecall.PeerID != "12345" || groupRecall.SenderID != "42" {
+		t.Fatalf("group recall = %+v", groupRecall)
+	}
+	friendAdd := events[1]
+	if friendAdd.Type != "notice" || friendAdd.NoticeType != "friend_add" || friendAdd.MessageType != "private" || friendAdd.PeerID != "42" || friendAdd.SenderID != "42" {
+		t.Fatalf("friend add = %+v", friendAdd)
+	}
+	groupRequest := events[2]
+	if groupRequest.Type != "request" || groupRequest.SubType != "group" || groupRequest.MessageType != "group" || groupRequest.PeerID != "12345" || groupRequest.SenderID != "42" || groupRequest.Content != "let me in" {
+		t.Fatalf("group request = %+v", groupRequest)
+	}
+	friendRequest := events[3]
+	if friendRequest.Type != "request" || friendRequest.SubType != "friend" || friendRequest.MessageType != "private" || friendRequest.PeerID != "42" || friendRequest.Content != "add me" {
+		t.Fatalf("friend request = %+v", friendRequest)
+	}
+	if events[4].Type != "meta_event" || events[4].MetaEventType != "heartbeat" {
+		t.Fatalf("meta event = %+v", events[4])
+	}
+	// 事件准入只接受 OneBot 消息、QQ 官方群通知以及 OneBot 群/私聊通知与请求。
+	cases := []struct {
+		event Event
+		want  bool
+	}{
+		{Event{Type: "message", Platform: "qq"}, true},
+		{Event{Type: "notice", Platform: "qq", MessageType: "group", PeerID: "1", SenderID: "2"}, true},
+		{Event{Type: "notice", Platform: "qq", MessageType: "private", PeerID: "2", SenderID: "2"}, true},
+		{Event{Type: "request", Platform: "qq", MessageType: "group", PeerID: "1", SenderID: "2"}, true},
+		{Event{Type: "notice", Platform: "qq", MessageType: "group", PeerID: "1"}, false},
+		{Event{Type: "meta_event", Platform: "qq"}, false},
+		{Event{Type: "notice", Platform: "qqbot", MessageType: "group"}, true},
+		{Event{Type: "request", Platform: "qqbot", MessageType: "group", PeerID: "1", SenderID: "2"}, false},
+	}
+	for _, test := range cases {
+		if got := acceptedSocialEvent(test.event); got != test.want {
+			t.Fatalf("acceptedSocialEvent(%+v) = %v, want %v", test.event, got, test.want)
+		}
 	}
 }
