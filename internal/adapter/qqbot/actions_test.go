@@ -72,7 +72,7 @@ func TestQQActionEndpoints(t *testing.T) {
 		switch req.Method + " " + req.URL.Path {
 		case "DELETE /v2/groups/g1/messages/m1", "DELETE /v2/users/u1/messages/m1", "DELETE /channels/c1/messages/m1":
 			_, _ = w.Write([]byte(`{}`))
-		case "GET /v2/groups/g1":
+		case "GET /v2/groups/g1/info":
 			_, _ = w.Write([]byte(`{"group_openid":"g1","group_name":"测试群"}`))
 		case "GET /guilds/guild1":
 			_, _ = w.Write([]byte(`{"id":"guild1","name":"频道服务器"}`))
@@ -119,7 +119,7 @@ func TestQQActionEndpoints(t *testing.T) {
 	}
 	wantCalls := []string{
 		"DELETE /v2/groups/g1/messages/m1", "DELETE /v2/users/u1/messages/m1", "DELETE /channels/c1/messages/m1",
-		"GET /v2/groups/g1", "GET /guilds/guild1", "GET /guilds/guild1/channels", "GET /channels/c1",
+		"GET /v2/groups/g1/info", "GET /guilds/guild1", "GET /guilds/guild1/channels", "GET /channels/c1",
 	}
 	if strings.Join(calls, "|") != strings.Join(wantCalls, "|") {
 		t.Fatalf("calls = %v, want %v", calls, wantCalls)

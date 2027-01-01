@@ -2,6 +2,9 @@ package onebot11
 
 import (
 	"context"
+	"encoding/base64"
+	"strconv"
+	"strings"
 	"time"
 
 	"easybot/internal/adapter/qqbot"
@@ -10,21 +13,23 @@ import (
 // allowedOneBotActions 是插件宿主可调用的 OneBot 11 动作白名单。只开放常用查询与
 // 消息/群管理动作，其余动作必须通过管理 API 或适配器自身流程调用。
 var allowedOneBotActions = map[string]bool{
-	"get_login_info":        true,
-	"get_status":            true,
-	"get_version_info":      true,
-	"get_group_list":        true,
-	"get_group_info":        true,
-	"get_group_member_list": true,
-	"get_group_member_info": true,
-	"get_friend_list":       true,
-	"get_stranger_info":     true,
-	"send_group_msg":        true,
-	"send_private_msg":      true,
-	"send_msg":              true,
-	"delete_msg":            true,
-	"set_group_ban":         true,
-	"set_group_kick":        true,
+	"get_login_info":         true,
+	"get_status":             true,
+	"get_version_info":       true,
+	"get_group_list":         true,
+	"get_group_info":         true,
+	"get_group_member_list":  true,
+	"get_group_member_info":  true,
+	"get_friend_list":        true,
+	"get_stranger_info":      true,
+	"send_group_msg":         true,
+	"send_private_msg":       true,
+	"send_msg":               true,
+	"delete_msg":             true,
+	"set_group_ban":          true,
+	"set_group_kick":         true,
+	"set_friend_add_request": true,
+	"set_group_add_request":  true,
 }
 
 func actionContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -304,6 +309,189 @@ func (m *Manager) qqRuntime(ctx context.Context, id, feature string) (*qqbot.QQR
 		return nil, &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持" + feature, Retryable: false}
 	}
 	return qq, nil
+}
+
+// SendMarkdown 发送 QQ 官方 Bot Markdown 消息（群聊/单聊或频道）。
+func (m *Manager) SendMarkdown(ctx context.Context, id, kind, peer, content, reference string) (string, error) {
+	qq, err := m.qqRuntime(ctx, id, "Markdown 消息")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.SendMarkdown(ctx, kind, peer, content, reference)
+}
+
+// SendMedia 使用已上传的 file_info 发送 QQ 官方 Bot 富媒体消息。
+func (m *Manager) SendMedia(ctx context.Context, id, kind, peer, fileInfo, reference string) (string, error) {
+	qq, err := m.qqRuntime(ctx, id, "富媒体消息")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.SendMedia(ctx, kind, peer, fileInfo, reference)
+}
+
+// SendCard 发送 QQ 官方 Bot 图文卡片消息（仅群聊/单聊）。
+func (m *Manager) SendCard(ctx context.Context, id, kind, peer string, card map[string]any, reference string) (string, error) {
+	qq, err := m.qqRuntime(ctx, id, "图文卡片消息")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.SendCard(ctx, kind, peer, card, reference)
+}
+
+// UploadMedia 通过 URL 上传 QQ 官方 Bot 媒体文件并返回 file_info。
+func (m *Manager) UploadMedia(ctx context.Context, id, kind, peer string, fileType int, fileURL string) (map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "媒体上传")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.UploadMedia(ctx, kind, peer, fileType, fileURL)
+}
+
+// UploadMediaBinaryData 直传 ≤5 MiB 的媒体文件内容。
+func (m *Manager) UploadMediaBinaryData(ctx context.Context, id, kind, peer string, fileType int, fileName string, data []byte) (map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "媒体上传")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.UploadMediaBinary(ctx, kind, peer, fileType, fileName, data)
+}
+
+// UploadMediaChunkedData 通过官方分片上传流程上传媒体文件并合并。
+func (m *Manager) UploadMediaChunkedData(ctx context.Context, id, kind, peer string, fileType int, fileName string, data []byte) (map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "媒体上传")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.UploadMediaChunked(ctx, kind, peer, fileType, fileName, data)
+}
+
+func qqActionString(params map[string]any, key string) string {
+	value, _ := params[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func qqActionInt(params map[string]any, key string) int {
+	switch value := params[key].(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(value))
+		return n
+	}
+	return 0
+}
+
+func qqActionBool(params map[string]any, key string) bool {
+	switch value := params[key].(type) {
+	case bool:
+		return value
+	case string:
+		parsed, _ := strconv.ParseBool(strings.TrimSpace(value))
+		return parsed
+	}
+	return false
+}
+
+func qqActionMap(params map[string]any, key string) (map[string]any, error) {
+	value, ok := params[key].(map[string]any)
+	if !ok || len(value) == 0 {
+		return nil, &APIError{Code: "adapter_invalid_target", Message: key + " 必须是非空对象"}
+	}
+	return value, nil
+}
+
+// QQAction 是 QQ 官方 Bot 高级管理动作的统一分发入口，供管理 HTTP API 与插件
+// 宿主使用；仅对 QQBot 适配器开放，动作白名单可在实现中集中维护。
+func (m *Manager) QQAction(ctx context.Context, id, action string, params map[string]any) (any, error) {
+	qq, err := m.qqRuntime(ctx, id, "QQ 管理动作")
+	if err != nil {
+		return nil, err
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	switch action {
+	case "guildMembers":
+		return qq.GuildMembers(ctx, qqActionString(params, "guildId"), qqActionInt(params, "limit"))
+	case "guildMember":
+		return qq.GuildMember(ctx, qqActionString(params, "guildId"), qqActionString(params, "userId"))
+	case "getChannelPermissions":
+		return qq.ChannelPermissions(ctx, qqActionString(params, "channelId"), qqActionString(params, "targetType"), qqActionString(params, "targetId"))
+	case "setChannelPermissions":
+		if err := qq.SetChannelPermissions(ctx, qqActionString(params, "channelId"), qqActionString(params, "targetType"), qqActionString(params, "targetId"), qqActionString(params, "add"), qqActionString(params, "remove")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"updated": true}, nil
+	case "addReaction":
+		if err := qq.AddReaction(ctx, qqActionString(params, "channelId"), qqActionString(params, "messageId"), qqActionInt(params, "emojiType"), qqActionString(params, "emojiId")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"added": true}, nil
+	case "removeReaction":
+		if err := qq.RemoveReaction(ctx, qqActionString(params, "channelId"), qqActionString(params, "messageId"), qqActionInt(params, "emojiType"), qqActionString(params, "emojiId")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"removed": true}, nil
+	case "reactionUsers":
+		return qq.ReactionUsers(ctx, qqActionString(params, "channelId"), qqActionString(params, "messageId"), qqActionInt(params, "emojiType"), qqActionString(params, "emojiId"), qqActionString(params, "cookie"), qqActionInt(params, "limit"))
+	case "createDM":
+		return qq.CreateDM(ctx, qqActionString(params, "recipientId"), qqActionString(params, "sourceGuildId"))
+	case "sendDM":
+		if markdown := qqActionString(params, "markdown"); markdown != "" {
+			return qq.SendDMMarkdown(ctx, qqActionString(params, "guildId"), markdown, qqActionString(params, "reference"))
+		}
+		return qq.SendDM(ctx, qqActionString(params, "guildId"), qqActionString(params, "content"), qqActionString(params, "reference"))
+	case "deleteDM":
+		if err := qq.DeleteDM(ctx, qqActionString(params, "guildId"), qqActionString(params, "messageId"), qqActionBool(params, "hideTip")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": true}, nil
+	case "sendEmbed":
+		embed, err := qqActionMap(params, "embed")
+		if err != nil {
+			return nil, err
+		}
+		return qq.SendEmbed(ctx, qqActionString(params, "channelId"), embed, qqActionString(params, "reference"))
+	case "sendArk":
+		ark, err := qqActionMap(params, "ark")
+		if err != nil {
+			return nil, err
+		}
+		return qq.SendArk(ctx, qqActionString(params, "channelId"), ark, qqActionString(params, "reference"))
+	case "sendMediaUrl":
+		return qq.SendMediaURL(ctx, qqActionString(params, "peerType"), qqActionString(params, "peerId"), qqActionInt(params, "fileType"), qqActionString(params, "url"), qqActionString(params, "reference"))
+	case "uploadMediaUrl":
+		return qq.UploadMedia(ctx, qqActionString(params, "peerType"), qqActionString(params, "peerId"), qqActionInt(params, "fileType"), qqActionString(params, "url"))
+	case "uploadMediaBinary", "uploadMediaChunked":
+		data, err := base64.StdEncoding.DecodeString(qqActionString(params, "dataBase64"))
+		if err != nil || len(data) == 0 {
+			return nil, &APIError{Code: "adapter_invalid_target", Message: "dataBase64 必须是有效的 Base64 文件内容"}
+		}
+		if action == "uploadMediaBinary" {
+			return qq.UploadMediaBinary(ctx, qqActionString(params, "peerType"), qqActionString(params, "peerId"), qqActionInt(params, "fileType"), qqActionString(params, "fileName"), data)
+		}
+		return qq.UploadMediaChunked(ctx, qqActionString(params, "peerType"), qqActionString(params, "peerId"), qqActionInt(params, "fileType"), qqActionString(params, "fileName"), data)
+	default:
+		return nil, &APIError{Code: "adapter_action_denied", Message: "该 QQ 管理动作未开放", Retryable: false}
+	}
 }
 
 // Recall 撤回消息。OneBot 11 通过 delete_msg 撤回，QQ 官方 Bot 按会话类型调用

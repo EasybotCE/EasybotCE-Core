@@ -124,7 +124,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `GET /routes/events` | 通过管理会话鉴权 WebSocket 每秒推送网关与消息投递状态。重连后客户端应重新读取拓扑快照 |
 | `/gateway/sessions`、`/gateway/history`、`/gateway/captures` | 查看当前会话、会话摘要及经鉴权下载捕获记录。捕获默认关闭，正文另受显式策略控制 |
 | `GET /directory/{players,accounts,bindings}` | 只读，`q`、`serverId`、`bound`、`online`（玩家）、`page`（从 1 开始），返回 `{items,total}`，每页 20 条。档案按服或会话保留最近观测，未知在线状态不计入离线 |
-| `GET /managed-servers/{serverId}/modules/{kind}` | 列出本机托管服务器 `plugins` 或 `mods` 目录中的 `.jar`/`.zip` 文件（含 `.disabled` 项），返回 `{name,directory,enabled,size,modifiedAt}` 数组。`kind` 仅接受 `plugins` 或 `mods`；远程接入服务器返回 409 |
+| `GET /managed-servers/{serverId}/modules/{kind}` | 列出本机托管服务器 `plugins` 或 `mods` 目录中的 `.jar`/`.zip` 文件（含 `.disabled` 项），返回 `{name,directory,enabled,size,modifiedAt,meta?}` 数组；`meta` 为从 `plugin.yml`/`paper-plugin.yml`/`velocity-plugin.json`/`fabric.mod.json`/`quilt.mod.json`/`mods.toml` 解析的 `{id,name,version,description,authors,dependencies,source}`（解析失败时省略）。`kind` 仅接受 `plugins` 或 `mods`；远程接入服务器返回 409 |
 | `POST /managed-servers/{serverId}/modules/{kind}` | 上传插件/模组文件，`multipart/form-data` 字段 `file`。仅允许 `.jar`/`.zip` 及 `.disabled` 形式，单个文件上限 128 MiB；同名文件被原子替换，文件名的路径部分会被丢弃。返回 201 与文件信息。 |
 | `PUT /managed-servers/{serverId}/modules/{kind}/{name}/enabled` | 请求体 `{"enabled":true|false}`。启用/禁用通过增删 `.disabled` 后缀重命名实现，不修改文件内容；目标不存在返回 404，冲突返回 409 |
 | `DELETE /managed-servers/{serverId}/modules/{kind}/{name}` | 删除目录下的单个插件/模组文件，成功返回 204。拒绝目录、符号链接、路径穿越与未知扩展名。文件变更在服务端重启后生效 |
@@ -151,7 +151,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 - [OneBot 11](https://github.com/botuniverse/onebot-11/blob/master/api/public.md) 使用数字 `group_id` 与 `user_id`。预览调用 `get_group_member_list`，执行前分别用 `get_group_member_info` 和 `no_cache:true` 复查机器人和成员。移除使用 `set_group_kick`，`reject_add_request:false`。标准没有通用机器人标记，保护本机已识别账号及协议端标记的机器人，其余请加入豁免。
 - [QQ 官方群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 使用 OpenID 和游标分页。列表及详情需白名单（11253）。[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) 必须明确授权 `remove_member`。[移除接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html) 每次提交一人，便于核对回执。40103011 表示管理端未启用，40103012 表示群主未授权。平台限流时不自动重试移除。
 - [Satori](https://satori.chat/zh-CN/introduction.html) 为后续协议参考，当前未接入。
-- 消息撤回、群/频道信息与 OneBot 常用动作既可通过管理 HTTP 接口调用（见路由索引中的 `/api/v1/adapter/{id}/recall`、`/info`、`/friends`、`/onebot`、`/group-ban`、`/group-kick`），也可通过插件宿主 `adapter` 权限调用；细节和限制见 [社交接入说明](SOCIAL_STAGE.md#扩展管理与协议适配动作) 与 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。
+- 消息撤回、群/频道信息、OneBot 常用动作以及 QQ 官方 Bot Markdown/富媒体/图文卡片消息和 URL 媒体上传，既可通过管理 HTTP 接口调用（见路由索引中的 `/api/v1/adapter/{id}/recall`、`/info`、`/friends`、`/onebot`、`/group-ban`、`/group-kick`、`/send-markdown`、`/send-media`、`/send-card`、`/upload-media`），也可通过插件宿主 `adapter` 权限调用；细节和限制见 [社交接入说明](SOCIAL_STAGE.md#扩展管理与协议适配动作) 与 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。
 
 ### 旧命令迁移
 
@@ -448,6 +448,12 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `POST /api/v1/adapter/{id}/onebot` | 执行 OneBot 11 白名单动作，body `{action, params}`；拒绝白名单外动作（400/409） |
 | `POST /api/v1/adapter/{id}/group-ban` | OneBot 11 群禁言，body `{groupId, userId, duration}`，`duration` 为秒（0–2592000） |
 | `POST /api/v1/adapter/{id}/group-kick` | OneBot 11 移除群成员，body `{groupId, userId, rejectAddRequest?}` |
+| `POST /api/v1/adapter/{id}/send-markdown` | QQ 官方 Bot Markdown 消息，body `{peerType, peerId, content, messageId?}`；`peerType` 为 group/private/channel，`messageId` 为被回复消息 ID |
+| `POST /api/v1/adapter/{id}/send-media` | QQ 官方 Bot 富媒体消息，body `{peerType, peerId, fileInfo, messageId?}`；`fileInfo` 来自上传接口，`peerType` 为 group/private |
+| `POST /api/v1/adapter/{id}/send-card` | QQ 官方 Bot 图文卡片消息，body `{peerType, peerId, card, messageId?}`；`card.type` 为 `tuwen`，`content` 需含 `title`/`description`/`url`/`pic_url`（后两者为 https） |
+| `POST /api/v1/adapter/{id}/upload-media` | QQ 官方 Bot URL 上传媒体，body `{peerType, peerId, fileType, url}`；`fileType` 为 1 图片/2 视频/3 语音/4 文件，返回 `{fileUuid, fileInfo, ttl}` |
+| `POST /api/v1/adapter/{id}/qq` | QQ 官方 Bot 高级管理动作统一入口，body `{action, params}`，返回 `{"result":...}`。支持动作：`guildMembers`、`guildMember`、`getChannelPermissions`、`setChannelPermissions`、`addReaction`、`removeReaction`、`reactionUsers`、`createDM`、`sendDM`、`deleteDM`、`sendEmbed`、`sendArk`、`sendMediaUrl`、`uploadMediaUrl`、`uploadMediaBinary`、`uploadMediaChunked`；未知动作返回 403 |
+| `POST /api/v1/adapter/{id}/media-file` | multipart/form-data 上传本地媒体文件并走 QQ 媒体上传：字段 `peerType`、`peerId`、`fileType`、`fileName`、`mode`（`chunked` 默认或 `binary`）、`file`；返回 `{fileUuid, fileInfo, ttl}`。`binary` 限 5 MiB，`chunked` 限 200 MiB |
 | `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道；仅含适配器侧的发现与会话基本资料，不含启用或命令开关 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
@@ -460,6 +466,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
 | `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`（可逗号分隔多个级别，如 `warn,error`）、`component`、`requestId`、`q`、`from`、`to` 分页筛选。非法级别或时间返回 400 |
 | `GET /api/v1/logs/export` | 按与 `/logs` 相同的筛选参数返回 CSV 附件（UTF-8 BOM，表头 `time,level,source,requestId,message`），最多 10000 条，超出时响应头 `X-Easybot-Truncated: true`；合并持久化与内存缓冲记录 |
+| `GET /api/v1/logs/stream` | 实时日志 SSE（`text/event-stream`），按与 `/logs` 相同的筛选参数推送内存缓冲中新增的 `LogEntry` JSON；每 15 秒发送注释保活，客户端断开后结束。日志页“实时流”开关与筛选预设（浏览器 localStorage）基于本接口与 `/logs` 实现 |
 | `/api/v1/managed-servers/*`、`/api/v1/managed-jobs/*` | 本机托管服务器的安装任务、核心目录、进程启停、控制台、备份、升级与插件/模组文件，详见 [本机托管服务器](MANAGED_SERVERS.md)；模块文件接口见本地工作台接口 |
 | `/api/v1/templates/*` | 图片模板导入、详情、删除、重载、预览、草稿与版本，详见第 11 节 |
 | `/api/v1/render-jobs/{renderId}`、`/image` | 渲染任务诊断与受控 PNG 读取 |
@@ -590,7 +597,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 
 - `grantedPermissions` 必须是插件声明权限的子集，否则返回错误。
 - 未授予的宿主 API 以惰性桩安装，调用无效果。
-- 除 `log/events/config/storage/http/ui/command/player/binding/query` 外，`route`、`server`、`adapter` 权限分别开放只读路由、当前服务器状态与受控生命周期、与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理接口；接口与限制见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。插件侧 `server.start/stop/restart/backup/restore` 与 `adapter.start/stop/restart` 异步受理，不返回操作完成结果；`server.backups/backups` 可查看备份，`adapter.test` 同步返回测试结果。插件事件新增 `adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started/stopped/failed`。
+- 除 `log/events/config/storage/http/ui/command/player/binding/query` 外，`route`、`server`、`adapter` 权限分别开放只读路由、当前服务器状态与受控生命周期、与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理接口；接口与限制见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。插件侧 `server.start/stop/restart/backup/restore/upgrade/delete` 与 `adapter.start/stop/restart` 异步受理，不返回操作完成结果；`server.backups/backups` 可查看备份，`server.config/updateConfig` 读写托管运行配置，`server.install` 创建并启动托管安装任务并返回 `jobId/serverId`，`adapter.test` 同步返回测试结果；`adapter` 另开放 `sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia` 及高级动作分发 `qq(adapterId, action, params)`（仅 QQ 官方 Bot，动作见管理 API 的 `/adapter/{id}/qq`）。插件事件新增 `adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started/stopped/failed`。
 - `allowedHosts` 归一化为小写并按字母排序；空白名单等于禁止全部网络访问。
 - 服务器必须存在且启用，否则拒绝绑定。
 

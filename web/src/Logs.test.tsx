@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, test, vi, expect } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react'
 import { App } from 'antd'
 import Logs from './Logs'
 
@@ -86,4 +86,44 @@ test('logs filter by keyword, highlight matches and offer quick time ranges and 
   expect(createObjectURL).toHaveBeenCalled()
   expect(anchorClick).toHaveBeenCalled()
   anchorClick.mockRestore()
+}, 15000)
+
+test('logs save filter presets and render live SSE rows', async () => {
+  mock({ logs: { items: [log], total: 1, limit: 30, offset: 0 } })
+  class FakeEventSource {
+    static instances: FakeEventSource[] = []
+    url: string
+    onmessage: ((event: { data: string }) => void) | null = null
+    close = vi.fn()
+    constructor(url: string) {
+      this.url = url
+      FakeEventSource.instances.push(this)
+    }
+  }
+  vi.stubGlobal('EventSource', FakeEventSource)
+  localStorage.clear()
+  render(
+    <App>
+      <Logs servers={{ data: [], reload: vi.fn() }} />
+    </App>,
+  )
+  expect(await screen.findByText('hello needle world')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText(/关键词|Keyword/), { target: { value: 'needle' } })
+  fireEvent.click(screen.getByRole('button', { name: /保存预设|Save preset/ }))
+  fireEvent.change(screen.getByLabelText(/预设名称|Preset name/), { target: { value: 'errors' } })
+  fireEvent.click(screen.getByRole('button', { name: /^保存$|^Save$/ }))
+  await waitFor(() => expect(localStorage.getItem('easybot_log_presets')).toContain('errors'))
+  fireEvent.mouseDown(screen.getByLabelText(/筛选预设|Filter preset/))
+  expect(await screen.findByRole('option', { name: /errors/ })).toBeTruthy()
+
+  fireEvent.click(screen.getByLabelText(/实时流|Live stream/))
+  await waitFor(() => expect(FakeEventSource.instances.length).toBe(1))
+  const stream = FakeEventSource.instances[0]
+  expect(stream.url).toContain('/api/v1/logs/stream?')
+  await act(async () => {
+    stream.onmessage?.({
+      data: JSON.stringify({ id: 'live-1', level: 'error', source: 'api', message: 'live message', requestId: 'r-live', time: '2026-12-31T10:00:00Z' }),
+    })
+  })
+  expect(await screen.findByText('live message')).toBeTruthy()
 }, 15000)

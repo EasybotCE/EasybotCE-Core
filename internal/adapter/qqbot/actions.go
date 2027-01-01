@@ -83,7 +83,7 @@ func (r *QQRuntime) GroupInfo(ctx context.Context, group string) (map[string]any
 		return nil, err
 	}
 	out := map[string]any{}
-	if err := r.request(ctx, http.MethodGet, r.config.APIBase+"/v2/groups/"+url.PathEscape(group), nil, &out, ""); err != nil {
+	if err := r.request(ctx, http.MethodGet, r.config.APIBase+"/v2/groups/"+url.PathEscape(group)+"/info", nil, &out, ""); err != nil {
 		return nil, err
 	}
 	return out, nil

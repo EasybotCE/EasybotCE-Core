@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -370,6 +371,8 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"status": noop, "start": noop, "stop": noop, "restart": noop,
 			"console": noop, "sendChat": noop, "runCommand": noop,
 			"backup": noop, "backups": noop, "restore": noop,
+			"config": noop, "updateConfig": noop, "upgrade": noop,
+			"delete": noop, "install": noop,
 		})
 	}
 	if !host.Permissions["adapter"] || host.Adapter == nil {
@@ -379,6 +382,8 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"list": empty, "groups": empty, "members": empty,
 			"send": noop, "recall": noop, "info": noop, "friends": empty, "onebot": noop,
 			"start": noop, "stop": noop, "restart": noop, "test": noop,
+			"sendMarkdown": noop, "sendMedia": noop, "sendCard": noop, "uploadMedia": noop,
+			"qq": noop,
 		})
 	}
 	if host.Permissions["command"] && host.Commands != nil {
@@ -520,6 +525,68 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"restore": func(file string) (any, error) {
 				return host.Server.Restore(callCtx(), host.ServerID, file)
 			},
+			"config": func() (any, error) {
+				return host.Server.Config(callCtx(), host.ServerID)
+			},
+			"updateConfig": func(options map[string]any) (any, error) {
+				number := func(key string) (int, error) {
+					value, ok := options[key]
+					if !ok {
+						return 0, errors.New(key + " is required")
+					}
+					switch typed := value.(type) {
+					case int:
+						return typed, nil
+					case int64:
+						return int(typed), nil
+					case float64:
+						return int(typed), nil
+					case string:
+						n, err := strconv.Atoi(strings.TrimSpace(typed))
+						if err != nil {
+							return 0, errors.New(key + " must be a number")
+						}
+						return n, nil
+					}
+					return 0, errors.New(key + " must be a number")
+				}
+				minMemory, err := number("minMemoryMb")
+				if err != nil {
+					return nil, err
+				}
+				maxMemory, err := number("maxMemoryMb")
+				if err != nil {
+					return nil, err
+				}
+				var args []string
+				if raw, ok := options["jvmArgs"]; ok && raw != nil {
+					items, ok := raw.([]any)
+					if !ok {
+						return nil, errors.New("jvmArgs must be an array of strings")
+					}
+					for _, item := range items {
+						arg, ok := item.(string)
+						if !ok {
+							return nil, errors.New("jvmArgs must be an array of strings")
+						}
+						args = append(args, arg)
+					}
+				}
+				return host.Server.UpdateConfig(callCtx(), host.ServerID, minMemory, maxMemory, args)
+			},
+			"upgrade": func(core, minecraftVersion, versionID string) (any, error) {
+				return host.Server.Upgrade(callCtx(), host.ServerID, core, minecraftVersion, versionID)
+			},
+			"delete": func(options map[string]any) (any, error) {
+				deleteFiles := false
+				if value, ok := options["deleteFiles"].(bool); ok {
+					deleteFiles = value
+				}
+				return host.Server.Delete(callCtx(), host.ServerID, deleteFiles)
+			},
+			"install": func(options map[string]any) (any, error) {
+				return host.Server.Install(callCtx(), options)
+			},
 		})
 	}
 	if host.Permissions["adapter"] && host.Adapter != nil {
@@ -560,6 +627,21 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			},
 			"test": func(adapterID string) (any, error) {
 				return host.Adapter.Test(callCtx(), host.ServerID, adapterID)
+			},
+			"sendMarkdown": func(adapterID, peerType, peerID, content, reference string) (any, error) {
+				return host.Adapter.SendMarkdown(callCtx(), host.ServerID, adapterID, peerType, peerID, content, reference)
+			},
+			"sendMedia": func(adapterID, peerType, peerID, fileInfo, reference string) (any, error) {
+				return host.Adapter.SendMedia(callCtx(), host.ServerID, adapterID, peerType, peerID, fileInfo, reference)
+			},
+			"sendCard": func(adapterID, peerType, peerID string, card map[string]any, reference string) (any, error) {
+				return host.Adapter.SendCard(callCtx(), host.ServerID, adapterID, peerType, peerID, card, reference)
+			},
+			"uploadMedia": func(adapterID, peerType, peerID string, fileType int, fileURL string) (any, error) {
+				return host.Adapter.UploadMedia(callCtx(), host.ServerID, adapterID, peerType, peerID, fileType, fileURL)
+			},
+			"qq": func(adapterID, action string, params map[string]any) (any, error) {
+				return host.Adapter.QQAction(callCtx(), host.ServerID, adapterID, action, params)
 			},
 		})
 	}

@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,10 @@ type pluginManagedFake struct {
 	backedUp  chan string
 	restored  chan string
 	backups   []managedserver.BackupInfo
+	configs   []string
+	upgraded  chan string
+	deleted   chan string
+	installs  []string
 }
 
 func (f *pluginManagedFake) List() ([]managedserver.Instance, error) { return f.instances, nil }
@@ -72,6 +77,29 @@ func (f *pluginManagedFake) Restore(_ context.Context, id, name string) error {
 		f.restored <- id + ":" + name
 	}
 	return nil
+}
+func (f *pluginManagedFake) RuntimeConfig(_ context.Context, id string) (managedserver.RuntimeConfig, error) {
+	return managedserver.RuntimeConfig{Mode: "managed", Core: "paper", MinecraftVersion: "1.21.4", MinMemoryMB: 1024, MaxMemoryMB: 2048, JVMArgs: []string{"-Dfile.encoding=UTF-8"}, EULAAccepted: true}, nil
+}
+func (f *pluginManagedFake) UpdateRuntimeConfig(_ context.Context, id string, minMemoryMB, maxMemoryMB int, jvmArgs []string) (managedserver.RuntimeConfig, error) {
+	f.configs = append(f.configs, id+":"+fmt.Sprint(minMemoryMB)+":"+fmt.Sprint(maxMemoryMB)+":"+strings.Join(jvmArgs, ","))
+	return managedserver.RuntimeConfig{Mode: "managed", Core: "paper", MinecraftVersion: "1.21.4", MinMemoryMB: minMemoryMB, MaxMemoryMB: maxMemoryMB, JVMArgs: jvmArgs}, nil
+}
+func (f *pluginManagedFake) UpgradeToVersion(_ context.Context, id, core, minecraftVersion, versionID string) error {
+	if f.upgraded != nil {
+		f.upgraded <- id + ":" + versionID
+	}
+	return nil
+}
+func (f *pluginManagedFake) Delete(_ context.Context, id string, deleteFiles bool) error {
+	if f.deleted != nil {
+		f.deleted <- id + ":" + fmt.Sprint(deleteFiles)
+	}
+	return nil
+}
+func (f *pluginManagedFake) StartInstall(_ context.Context, req managedserver.InstallRequest) (managedserver.Job, error) {
+	f.installs = append(f.installs, req.Server.Name+":"+req.Core+":"+req.MinecraftVersion+":"+req.Version.ID+":"+req.Version.Download+":"+req.Subdirectory+":"+fmt.Sprint(req.MinMemory)+":"+fmt.Sprint(req.MaxMemory))
+	return managedserver.Job{ID: "job-1", ServerID: "server-new", State: "queued", Stage: "waiting"}, nil
 }
 
 type pluginAdapterFake struct {
@@ -148,6 +176,26 @@ func (f *pluginAdapterFake) Test(_ context.Context, id string) (map[string]any, 
 	f.tested = append(f.tested, id)
 	return map[string]any{"connected": true}, nil
 }
+func (f *pluginAdapterFake) SendMarkdown(_ context.Context, id, kind, peer, content, reference string) (string, error) {
+	f.calls = append(f.calls, "sendMarkdown:"+id+":"+kind+":"+peer+":"+content+":"+reference)
+	return "md-1", nil
+}
+func (f *pluginAdapterFake) SendMedia(_ context.Context, id, kind, peer, fileInfo, reference string) (string, error) {
+	f.calls = append(f.calls, "sendMedia:"+id+":"+kind+":"+peer+":"+fileInfo+":"+reference)
+	return "media-1", nil
+}
+func (f *pluginAdapterFake) SendCard(_ context.Context, id, kind, peer string, card map[string]any, reference string) (string, error) {
+	f.calls = append(f.calls, "sendCard:"+id+":"+kind+":"+peer+":"+reference)
+	return "card-1", nil
+}
+func (f *pluginAdapterFake) UploadMedia(_ context.Context, id, kind, peer string, fileType int, fileURL string) (map[string]any, error) {
+	f.calls = append(f.calls, "uploadMedia:"+id+":"+kind+":"+peer+":"+fileURL)
+	return map[string]any{"fileInfo": "fi-1", "fileUuid": "fu-1", "ttl": 300}, nil
+}
+func (f *pluginAdapterFake) QQAction(_ context.Context, id, action string, params map[string]any) (any, error) {
+	f.calls = append(f.calls, "qq:"+id+":"+action)
+	return map[string]any{"ok": true}, nil
+}
 
 func newPluginHostFixture(t *testing.T) (*PluginHostBackend, *bridgeRuntimeFake, *pluginManagedFake, *pluginAdapterFake, map[string]string) {
 	t.Helper()
@@ -196,6 +244,7 @@ func newPluginHostFixture(t *testing.T) (*PluginHostBackend, *bridgeRuntimeFake,
 		instances: []managedserver.Instance{{ServerID: ids["managed"], Mode: "managed", State: "stopped", Directory: "managed", Core: "paper", MinecraftVersion: "1.21.4"}},
 		started:   make(chan string, 1), stopped: make(chan string, 1), restarted: make(chan string, 1),
 		backedUp: make(chan string, 1), restored: make(chan string, 1),
+		upgraded: make(chan string, 1), deleted: make(chan string, 1),
 		backups: []managedserver.BackupInfo{{Name: "backup.zip", Size: 1024, CreatedAt: time.Now().UTC()}},
 	}
 	adapters := &pluginAdapterFake{
@@ -373,6 +422,69 @@ func TestPluginServerAPILifecycleAndCommands(t *testing.T) {
 	if _, err := backend.Server().Backups(ctx, ids["serverA"]); err == nil || !strings.Contains(err.Error(), "远程接入") {
 		t.Fatalf("remote backups error = %v", err)
 	}
+	// 运行配置读取/更新与异步升级仅适用于托管服务器。
+	config, err := backend.Server().Config(ctx, ids["managed"])
+	if err != nil || config["core"] != "paper" || config["minMemoryMb"] != float64(1024) {
+		t.Fatalf("runtime config = %#v err=%v", config, err)
+	}
+	updated, err := backend.Server().UpdateConfig(ctx, ids["managed"], 1024, 2048, []string{"-Dfile.encoding=UTF-8"})
+	if err != nil || updated["requiresRestart"] != true || updated["minMemoryMb"] != float64(1024) {
+		t.Fatalf("update config = %#v err=%v", updated, err)
+	}
+	if len(managed.configs) != 1 || managed.configs[0] != ids["managed"]+":1024:2048:-Dfile.encoding=UTF-8" {
+		t.Fatalf("config updates = %v", managed.configs)
+	}
+	if _, err := backend.Server().Config(ctx, ids["serverA"]); err == nil || !strings.Contains(err.Error(), "远程接入") {
+		t.Fatalf("remote config error = %v", err)
+	}
+	if _, err := backend.Server().UpdateConfig(ctx, ids["serverA"], 1024, 2048, nil); err == nil || !strings.Contains(err.Error(), "远程接入") {
+		t.Fatalf("remote update config error = %v", err)
+	}
+	if accepted, err := backend.Server().Upgrade(ctx, ids["managed"], "paper", "1.21.4", "v1"); err != nil || accepted["accepted"] != true || accepted["versionId"] != "v1" {
+		t.Fatalf("upgrade = %#v err=%v", accepted, err)
+	}
+	select {
+	case got := <-managed.upgraded:
+		if got != ids["managed"]+":v1" {
+			t.Fatalf("upgrade target = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("managed upgrade not invoked")
+	}
+	if _, err := backend.Server().Upgrade(ctx, ids["managed"], "paper", "1.21.4", " "); err == nil {
+		t.Fatal("empty version ID accepted")
+	}
+	if _, err := backend.Server().Upgrade(ctx, ids["serverA"], "paper", "1.21.4", "v1"); err == nil || !strings.Contains(err.Error(), "远程接入") {
+		t.Fatalf("remote upgrade error = %v", err)
+	}
+	if accepted, err := backend.Server().Delete(ctx, ids["managed"], false); err != nil || accepted["accepted"] != true || accepted["deleteFiles"] != false {
+		t.Fatalf("delete = %#v err=%v", accepted, err)
+	}
+	select {
+	case got := <-managed.deleted:
+		if got != ids["managed"]+":false" {
+			t.Fatalf("delete target = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("managed delete not invoked")
+	}
+	if _, err := backend.Server().Delete(ctx, ids["serverA"], false); err == nil || !strings.Contains(err.Error(), "远程接入") {
+		t.Fatalf("remote delete error = %v", err)
+	}
+	if _, err := backend.Server().Install(ctx, map[string]any{"name": "x"}); err == nil {
+		t.Fatal("install without version accepted")
+	}
+	job, err := backend.Server().Install(ctx, map[string]any{
+		"name": "新服务器", "subdirectory": "new-server", "core": "paper", "minecraftVersion": "1.21.4",
+		"version":     map[string]any{"id": "1.21.4-100", "core": "paper", "minecraftVersion": "1.21.4", "downloadUrl": "https://api.papermc.io/v3/test.jar"},
+		"minMemoryMb": 1024, "maxMemoryMb": 2048, "jvmArgs": []any{"-Dfile.encoding=UTF-8"}, "javaVendor": "temurin", "eulaAccepted": true,
+	})
+	if err != nil || job["jobId"] != "job-1" || job["serverId"] != "server-new" || job["accepted"] != true {
+		t.Fatalf("install = %#v err=%v", job, err)
+	}
+	if len(managed.installs) != 1 || managed.installs[0] != "新服务器:paper:1.21.4:1.21.4-100:https://api.papermc.io/v3/test.jar:new-server:1024:2048" {
+		t.Fatalf("install request = %v", managed.installs)
+	}
 }
 
 func TestPluginAdapterAPIScopesToLinkedConversations(t *testing.T) {
@@ -483,6 +595,47 @@ func TestPluginAdapterAPIScopesToLinkedConversations(t *testing.T) {
 	}
 	if _, err := adapterAPI.Test(ctx, serverA, adapterB); err == nil {
 		t.Fatal("adapter test for unlinked adapter accepted")
+	}
+	// QQ 官方 Bot 扩展消息同样受服务器会话关联约束。
+	if id, err := adapterAPI.SendMarkdown(ctx, serverA, adapterA, "group", "100", "# 标题", "ref1"); err != nil || id != "md-1" {
+		t.Fatalf("sendMarkdown = %q err=%v", id, err)
+	}
+	if _, err := adapterAPI.SendMarkdown(ctx, serverA, adapterA, "group", "200", "# 标题", ""); err == nil {
+		t.Fatal("sendMarkdown to unlinked conversation accepted")
+	}
+	if _, err := adapterAPI.SendMarkdown(ctx, serverA, adapterA, "bad", "100", "# 标题", ""); err == nil {
+		t.Fatal("sendMarkdown with invalid peer type accepted")
+	}
+	if id, err := adapterAPI.SendMedia(ctx, serverA, adapterA, "group", "100", "FI-1", "ref2"); err != nil || id != "media-1" {
+		t.Fatalf("sendMedia = %q err=%v", id, err)
+	}
+	if _, err := adapterAPI.SendMedia(ctx, serverA, adapterA, "channel", "100", "FI-1", ""); err == nil {
+		t.Fatal("sendMedia to channel accepted")
+	}
+	if id, err := adapterAPI.SendCard(ctx, serverA, adapterA, "group", "100", map[string]any{"type": "tuwen"}, "ref3"); err != nil || id != "card-1" {
+		t.Fatalf("sendCard = %q err=%v", id, err)
+	}
+	if _, err := adapterAPI.SendCard(ctx, serverA, adapterA, "private", "200", map[string]any{"type": "tuwen"}, ""); err == nil {
+		t.Fatal("sendCard to unlinked private conversation accepted")
+	}
+	if result, err := adapterAPI.UploadMedia(ctx, serverA, adapterA, "group", "100", 1, "https://example.com/a.png"); err != nil || result["fileInfo"] != "fi-1" {
+		t.Fatalf("uploadMedia = %#v err=%v", result, err)
+	}
+	if _, err := adapterAPI.UploadMedia(ctx, serverA, adapterA, "channel", "100", 1, "https://example.com/a.png"); err == nil {
+		t.Fatal("uploadMedia to channel accepted")
+	}
+	// QQ 高级动作：适配器需关联当前服务器；带 peerType+peerId 时还要求会话关联。
+	if result, err := adapterAPI.QQAction(ctx, serverA, adapterA, "guildMembers", map[string]any{"guildId": "g1"}); err != nil || result.(map[string]any)["ok"] != true {
+		t.Fatalf("QQAction = %#v err=%v", result, err)
+	}
+	if _, err := adapterAPI.QQAction(ctx, serverA, adapterA, "sendMediaUrl", map[string]any{"peerType": "group", "peerId": "200", "fileType": 1, "url": "https://example.com/a.png"}); err == nil {
+		t.Fatal("QQAction with unlinked conversation accepted")
+	}
+	if _, err := adapterAPI.QQAction(ctx, serverA, adapterB, "guildMembers", map[string]any{"guildId": "g1"}); err == nil {
+		t.Fatal("QQAction for unlinked adapter accepted")
+	}
+	if _, err := adapterAPI.QQAction(ctx, serverA, adapterA, "sendMediaUrl", map[string]any{"peerType": "group", "peerId": "100", "fileType": 1, "url": "https://example.com/a.png"}); err != nil {
+		t.Fatalf("QQAction with linked conversation: %v", err)
 	}
 	// 实际运行时的调用日志应当只包含已授权服务器的调用。
 	joined := strings.Join(adapters.calls, "|")

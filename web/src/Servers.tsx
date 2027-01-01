@@ -38,7 +38,14 @@ type CoreVersion = { id: string; core: string; minecraftVersion: string; build?:
 type ManagedJob = { id: string; serverId: string; state: string; stage: string; progress: number; message: string; error?: string }
 type ManagedInstance = { serverId: string; mode: string; bridgeState?: string; state: string; directory: string; core: string; minecraftVersion: string; pid?: number; console: string[]; eulaAccepted: boolean; error?: string }
 type ManagedBackup = { name: string; locked: boolean; size: number; createdAt: string }
-type ManagedModule = { name: string; directory: string; enabled: boolean; size: number; modifiedAt: string }
+type ManagedModule = {
+  name: string
+  directory: string
+  enabled: boolean
+  size: number
+  modifiedAt: string
+  meta?: { id?: string; name?: string; version?: string; description?: string; authors?: string[]; dependencies?: string[]; source?: string }
+}
 type ServerFileEntry = { name: string; path: string; isDir: boolean; size: number; modifiedAt: string }
 type ServerFileList = { path: string; entries: ServerFileEntry[] }
 type ServerFileContent = { path: string; size: number; content: string; modifiedAt: string }
@@ -78,7 +85,7 @@ function ManagedModules({ base, core, running }: { base: string; core?: string; 
         rowKey="name"
         dataSource={items}
         columns={[
-          { title: t('文件名', 'File'), dataIndex: 'name' },
+          { title: t('文件名', 'File'), dataIndex: 'name', render: (_: unknown, row: ManagedModule) => <div><span>{row.name}</span>{row.meta && (row.meta.name || row.meta.version) && <div><small>{[row.meta.name, row.meta.version].filter(Boolean).join(' · ')}{row.meta.source ? ` (${row.meta.source})` : ''}</small></div>}{row.meta?.description && <div><small className="muted">{row.meta.description}</small></div>}</div> },
           { title: t('状态', 'State'), width: 90, render: (_: unknown, row: ManagedModule) => <Tag color={row.enabled ? 'success' : 'default'}>{row.enabled ? t('启用', 'Enabled') : t('已禁用', 'Disabled')}</Tag> },
           { title: t('大小', 'Size'), width: 100, render: (_: unknown, row: ManagedModule) => `${(row.size / 1024).toFixed(1)} KiB` },
           {

@@ -81,6 +81,43 @@ func TestLogsMultiLevelFilter(t *testing.T) {
 	}
 }
 
+// TestLogsStreamSSE 验证实时日志 SSE 仅推送匹配筛选条件的新增条目。
+func TestLogsStreamSSE(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "logs-stream.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	createTestSession(t, db)
+	logs := runtime.NewLogs(100, nil)
+	handler := New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), logs)
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/stream?level=warn", nil).WithContext(ctx)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(w, req)
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	logs.New("bridge").Log(context.Background(), slog.LevelWarn, "stream event", "server_id", "srv1")
+	logs.New("bridge").Log(context.Background(), slog.LevelInfo, "filtered info event")
+	time.Sleep(2200 * time.Millisecond)
+	cancel()
+	<-done
+	body := w.Body.String()
+	if !strings.Contains(body, "stream event") || !strings.Contains(body, `"level":"warn"`) {
+		t.Fatalf("SSE body missing warn event: %q", body)
+	}
+	if strings.Contains(body, "filtered info event") {
+		t.Fatalf("SSE body leaked filtered event: %q", body)
+	}
+	if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("content type = %q", w.Header().Get("Content-Type"))
+	}
+}
+
 func TestLogsExportCSV(t *testing.T) {
 	handler, _ := newLogTestHandler(t)
 	w := logRequest(t, handler, "/api/v1/logs/export?level=warn,error")
