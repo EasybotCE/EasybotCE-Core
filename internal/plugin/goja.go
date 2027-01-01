@@ -359,6 +359,26 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"server": func(string) (any, error) { return nil, nil },
 		})
 	}
+	if !host.Permissions["route"] || host.Route == nil {
+		_ = vm.Set("route", map[string]any{
+			"list": func() (any, error) { return []any{}, nil },
+		})
+	}
+	if !host.Permissions["server"] || host.Server == nil {
+		noop := func(...any) (any, error) { return nil, nil }
+		_ = vm.Set("server", map[string]any{
+			"status": noop, "start": noop, "stop": noop, "restart": noop,
+			"console": noop, "sendChat": noop, "runCommand": noop,
+		})
+	}
+	if !host.Permissions["adapter"] || host.Adapter == nil {
+		empty := func(...any) (any, error) { return []any{}, nil }
+		noop := func(...any) (any, error) { return nil, nil }
+		_ = vm.Set("adapter", map[string]any{
+			"list": empty, "groups": empty, "members": empty,
+			"send": noop, "recall": noop, "info": noop, "friends": empty, "onebot": noop,
+		})
+	}
 	if host.Permissions["command"] && host.Commands != nil {
 		_ = vm.Set("registerCommand", func(id, keyword string, options map[string]goja.Value) error {
 			match := ""
@@ -455,6 +475,68 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 					ctx = context.Background()
 				}
 				return host.Query.Query(ctx, host.ServerID, key)
+			},
+		})
+	}
+	// 路由、服务器生命周期与 QQ/OneBot 管理使用宿主注入的服务器身份；脚本不能
+	// 指定其他服务器。生命周期写操作在宿主中以异步受理方式执行，避免阻塞脚本 VM。
+	callCtx := func() context.Context {
+		if instance.callContext != nil {
+			return instance.callContext
+		}
+		return context.Background()
+	}
+	if host.Permissions["route"] && host.Route != nil {
+		_ = vm.Set("route", map[string]any{
+			"list": func() (any, error) { return host.Route.List(callCtx(), host.ServerID) },
+		})
+	}
+	if host.Permissions["server"] && host.Server != nil {
+		_ = vm.Set("server", map[string]any{
+			"status":  func() (any, error) { return host.Server.Status(callCtx(), host.ServerID) },
+			"start":   func() (any, error) { return host.Server.Start(callCtx(), host.ServerID) },
+			"stop":    func() (any, error) { return host.Server.Stop(callCtx(), host.ServerID) },
+			"restart": func() (any, error) { return host.Server.Restart(callCtx(), host.ServerID) },
+			"console": func(command string) (any, error) {
+				return host.Server.Console(callCtx(), host.ServerID, command)
+			},
+			"sendChat": func(text string) (any, error) {
+				if err := host.Server.SendChat(callCtx(), host.ServerID, text); err != nil {
+					return nil, err
+				}
+				return true, nil
+			},
+			"runCommand": func(playerName, command string) (any, error) {
+				return host.Server.RunCommand(callCtx(), host.ServerID, playerName, command)
+			},
+		})
+	}
+	if host.Permissions["adapter"] && host.Adapter != nil {
+		_ = vm.Set("adapter", map[string]any{
+			"list": func() (any, error) { return host.Adapter.List(callCtx(), host.ServerID) },
+			"groups": func(adapterID string) (any, error) {
+				return host.Adapter.Groups(callCtx(), host.ServerID, adapterID)
+			},
+			"members": func(adapterID, groupID string) (any, error) {
+				return host.Adapter.Members(callCtx(), host.ServerID, adapterID, groupID)
+			},
+			"send": func(adapterID, peerType, peerID, message string) (any, error) {
+				return host.Adapter.Send(callCtx(), host.ServerID, adapterID, peerType, peerID, message)
+			},
+			"recall": func(adapterID, peerType, peerID, messageID string) (any, error) {
+				if err := host.Adapter.Recall(callCtx(), host.ServerID, adapterID, peerType, peerID, messageID); err != nil {
+					return nil, err
+				}
+				return true, nil
+			},
+			"info": func(adapterID, targetType, targetID string) (any, error) {
+				return host.Adapter.Info(callCtx(), host.ServerID, adapterID, targetType, targetID)
+			},
+			"friends": func(adapterID string) (any, error) {
+				return host.Adapter.Friends(callCtx(), host.ServerID, adapterID)
+			},
+			"onebot": func(adapterID, action string, params map[string]any) (any, error) {
+				return host.Adapter.OneBot(callCtx(), host.ServerID, adapterID, action, params)
 			},
 		})
 	}

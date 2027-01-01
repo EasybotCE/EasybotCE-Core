@@ -43,6 +43,9 @@ Core 原生清单使用 UTF-8 JSON，文件名为 `manifest.json`。`schemaVersi
 | `player` | `player.online()`, `player.trigger(platform, account)` | 只读在线玩家与绑定玩家 |
 | `binding` | `binding.isBound(platform, account)` | 只读绑定状态 |
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers`，未知键拒绝 |
+| `route` | `route.list()` | 只读当前服务器作为来源或目标的连接配置；移除网关密钥 |
+| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)` | 仅作用于当前服务器；本机进程启停仅限托管服务器且异步受理 |
+| `adapter` | `adapter.list()`、`groups()`、`members()`、`send()`、`recall()`、`info()`、`friends()`、`onebot()` | 仅限与当前服务器关联的 QQ 官方 Bot / OneBot 11 适配器与会话；OneBot 动作有白名单 |
 
 ## 运行环境与所有权
 
@@ -66,7 +69,7 @@ Core 原生清单使用 UTF-8 JSON，文件名为 `manifest.json`。`schemaVersi
 | 插件目录/ZIP/单文件安装、依赖校验、显式升级 | 已实现 |
 | 插件生命周期与逐服务器授权 | 已实现；绑定授予权限、网络白名单与配置 |
 | 插件事件总线与命令注册 | 已实现；命令系统在数据库命令前匹配执行插件命令 |
-| 插件宿主 API（十项权限） | 已实现，见上表 |
+| 插件宿主 API（十三项权限，含路由、服务器生命周期与 QQ/OneBot 管理） | 已实现，见上表；`server` 启停异步受理，远程接入服务器仅支持状态/聊天/指令 |
 | 插件 schema 页面与动作 | 已实现，按服务器隔离 |
 | 插件运行时 | **模拟验证**：内联 JavaScript 夹具覆盖安装、授权、命令、事件、页面、存储和服务器隔离；真实插件包待验收 |
 | 适配器图片投递 | 已实现结构化 OneBot 图片段；真实平台送达未验证 |
