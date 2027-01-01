@@ -306,6 +306,50 @@ func (m *Manager) qqRuntime(ctx context.Context, id, feature string) (*qqbot.QQR
 	return qq, nil
 }
 
+// SendMarkdown 发送 QQ 官方 Bot Markdown 消息（群聊/单聊或频道）。
+func (m *Manager) SendMarkdown(ctx context.Context, id, kind, peer, content, reference string) (string, error) {
+	qq, err := m.qqRuntime(ctx, id, "Markdown 消息")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.SendMarkdown(ctx, kind, peer, content, reference)
+}
+
+// SendMedia 使用已上传的 file_info 发送 QQ 官方 Bot 富媒体消息。
+func (m *Manager) SendMedia(ctx context.Context, id, kind, peer, fileInfo, reference string) (string, error) {
+	qq, err := m.qqRuntime(ctx, id, "富媒体消息")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.SendMedia(ctx, kind, peer, fileInfo, reference)
+}
+
+// SendCard 发送 QQ 官方 Bot 图文卡片消息（仅群聊/单聊）。
+func (m *Manager) SendCard(ctx context.Context, id, kind, peer string, card map[string]any, reference string) (string, error) {
+	qq, err := m.qqRuntime(ctx, id, "图文卡片消息")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.SendCard(ctx, kind, peer, card, reference)
+}
+
+// UploadMedia 通过 URL 上传 QQ 官方 Bot 媒体文件并返回 file_info。
+func (m *Manager) UploadMedia(ctx context.Context, id, kind, peer string, fileType int, fileURL string) (map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "媒体上传")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.UploadMedia(ctx, kind, peer, fileType, fileURL)
+}
+
 // Recall 撤回消息。OneBot 11 通过 delete_msg 撤回，QQ 官方 Bot 按会话类型调用
 // v2 撤回接口。频道的 OneBot 侧没有通用撤回语义，只允许 QQ 官方 Bot。
 func (m *Manager) Recall(ctx context.Context, id, kind, peer, messageID string) error {

@@ -39,12 +39,15 @@ type Event = adaptertypes.Event
 type APIError = adaptertypes.APIError
 
 const (
-	qqAPIBase        = "https://api.sgroup.qq.com"
-	qqTokenURL       = "https://bots.qq.com/app/getAppAccessToken"
+	// 2026-08-10 起 QQ 机器人开放平台统一接口域名；保留配置覆盖以兼容本地模拟器。
+	qqAPIBase        = "https://api.bot.qq.com"
+	qqTokenURL       = "https://api.bot.qq.com/app/getAppAccessToken"
 	qqGatewayPath    = "/gateway"
 	qqDefaultIntents = (1 << 0) | (1 << 25) | (1 << 30)
 	// QQ 官方 Bot 只通过 Gateway WebSocket 长连接接收事件。
 	qqTransport = "gateway"
+	// 仅 50000000-59999999 服务端内部错误按官方建议做有限次指数退避重试。
+	qqMaxServerRetries = 2
 )
 
 // QQConfig is the official QQ Bot credential and Gateway configuration.
@@ -114,10 +117,10 @@ func ParseQQConfig(raw json.RawMessage) (QQConfig, error) {
 }
 
 type qqToken struct {
-	Code        int         `json:"code"`
-	Message     string      `json:"message"`
-	AccessToken string      `json:"access_token"`
-	ExpiresIn   json.Number `json:"expires_in"`
+	Code        int             `json:"code"`
+	Message     string          `json:"message"`
+	AccessToken string          `json:"access_token"`
+	ExpiresIn   json.RawMessage `json:"expires_in"`
 }
 type qqGateway struct {
 	URL string `json:"url"`
@@ -149,10 +152,12 @@ type QQRuntime struct {
 	// 对同一条 msg_id 的多条回复使用递增的 msg_seq。
 	replySeq   map[string]int
 	replySeqAt map[string]time.Time
+	// retryBaseDelay 是服务端内部错误重试的基础退避时间，测试可改为更短值。
+	retryBaseDelay time.Duration
 }
 
 func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
-	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), replySeq: map[string]int{}, replySeqAt: map[string]time.Time{}}
+	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), replySeq: map[string]int{}, replySeqAt: map[string]time.Time{}, retryBaseDelay: time.Second}
 }
 
 // SetLogger must be called before Start begins.
@@ -451,7 +456,8 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		e.OccurredAt = timestamp.UTC()
 	}
 	switch kind {
-	case "GROUP_ADD_ROBOT", "GROUP_MSG_RECEIVE", "GROUP_DEL_ROBOT", "GROUP_MSG_REJECT":
+	case "GROUP_ADD_ROBOT", "GROUP_DEL_ROBOT", "GROUP_MSG_RECEIVE", "GROUP_MSG_REJECT",
+		"GROUP_BOT_RECV_SCOPE_CHANGE", "GROUP_BOT_PROACTIVE_MSG_CHANGE", "GROUP_MEMBER_ROLE_CHANGE", "GROUP_BOT_PERMISSION_CHANGE":
 		e.Type = "notice"
 		e.MessageType = "group"
 		e.PeerID = d.GroupOpenID
@@ -548,39 +554,7 @@ func (r *QQRuntime) Send(ctx context.Context, kind, peer, message string) (strin
 	return r.SendReply(ctx, kind, peer, message, "")
 }
 func (r *QQRuntime) SendReply(ctx context.Context, kind, peer, message, reference string) (string, error) {
-	if r.Status().State != StateConnected {
-		return "", &APIError{Code: "adapter_offline", Message: "QQ Gateway 未连接", Retryable: true}
-	}
-	if _, err := r.accessToken(ctx); err != nil {
-		return "", err
-	}
-	path := r.config.APIBase
-	body := map[string]any{"content": message, "msg_type": 0}
-	if reference != "" {
-		body["msg_id"] = reference
-		body["msg_seq"] = r.nextReplySeq(kind, peer, reference)
-	}
-	if kind == "group" {
-		path += "/v2/groups/" + url.PathEscape(peer) + "/messages"
-	} else if kind == "private" {
-		path += "/v2/users/" + url.PathEscape(peer) + "/messages"
-	} else if kind == "channel" {
-		path += "/channels/" + url.PathEscape(peer) + "/messages"
-		delete(body, "msg_type")
-		delete(body, "msg_seq")
-	} else {
-		return "", &APIError{Code: "adapter_invalid_target", Message: "消息目标类型必须是 group、private 或 channel"}
-	}
-	var out struct {
-		ID string `json:"id"`
-	}
-	if err := r.request(ctx, http.MethodPost, path, body, &out, ""); err != nil {
-		return "", err
-	}
-	r.mu.Lock()
-	r.status.Sent++
-	r.mu.Unlock()
-	return out.ID, nil
+	return r.sendMessage(ctx, kind, peer, map[string]any{"content": message, "msg_type": 0}, reference)
 }
 func (r *QQRuntime) Groups(ctx context.Context) ([]map[string]any, error) {
 	if r.Status().State != StateConnected {
@@ -654,8 +628,8 @@ func (r *QQRuntime) accessToken(ctx context.Context) (string, error) {
 		return "", &APIError{Code: "adapter_auth_failed", Message: "QQ Bot token 获取失败"}
 	}
 	seconds := int64(3600)
-	if out.ExpiresIn != "" {
-		if n, e := strconv.ParseInt(string(out.ExpiresIn), 10, 64); e == nil && n > 0 {
+	if raw := strings.Trim(strings.TrimSpace(string(out.ExpiresIn)), `"`); raw != "" && raw != "null" {
+		if n, e := strconv.ParseInt(raw, 10, 64); e == nil && n > 0 {
 			seconds = n
 		}
 	}
@@ -665,79 +639,191 @@ func (r *QQRuntime) accessToken(ctx context.Context) (string, error) {
 	r.mu.Unlock()
 	return out.AccessToken, nil
 }
-func (r *QQRuntime) request(ctx context.Context, method, url string, body any, out any, token string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+
+type qqErrorEnvelope struct {
+	ErrCode json.RawMessage `json:"err_code"`
+	Code    json.RawMessage `json:"code"`
+	Message string          `json:"message"`
+	TraceID string          `json:"trace_id"`
+}
+
+func qqErrorCode(raw json.RawMessage) int {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0
+	}
+	var number int
+	if json.Unmarshal(raw, &number) == nil {
+		return number
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		number, _ = strconv.Atoi(strings.TrimSpace(text))
+		return number
+	}
+	return 0
+}
+
+func parseQQErrorEnvelope(data []byte) (qqErrorEnvelope, bool) {
+	var envelope qqErrorEnvelope
+	if len(data) == 0 || json.Unmarshal(data, &envelope) != nil {
+		return envelope, false
+	}
+	return envelope, true
+}
+
+func sleepWithContext(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (r *QQRuntime) retryDelay(attempt int) time.Duration {
+	base := r.retryBaseDelay
+	if base <= 0 {
+		base = time.Second
+	}
+	// 指数退避 + 0..base/2 的抖动，限制总重试次数由调用方控制。
+	jitter := time.Duration(time.Now().UnixNano() % int64(base/2+1))
+	return base<<uint(attempt) + jitter
+}
+
+func (r *QQRuntime) waitRetryWindow(ctx context.Context) error {
 	r.mu.RLock()
 	retryAt := r.retryAt
 	r.mu.RUnlock()
 	if delay := time.Until(retryAt); delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	var reader io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		reader = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
-	if err != nil {
-		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if token == "" {
-		r.mu.RLock()
-		token = r.token
-		r.mu.RUnlock()
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "QQBot "+token)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return &APIError{Code: "adapter_network_error", Message: "QQ Bot API 请求失败", Retryable: true}
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		message := fmt.Sprintf("QQ Bot API 返回 HTTP %d", resp.StatusCode)
-		message += r.responseErrorDetail(data, resp.Header.Get("X-Tps-Trace-Id"))
-		switch resp.StatusCode {
-		case http.StatusUnauthorized:
-			return &APIError{Code: "adapter_auth_failed", Message: "QQ Bot 鉴权失败，请检查 AppID 与 AppSecret；" + message, Retryable: false}
-		case http.StatusForbidden:
-			return &APIError{Code: "adapter_permission_denied", Message: "QQ Bot 权限不足，请检查机器人权限与事件订阅；" + message, Retryable: false}
-		case http.StatusTooManyRequests:
-			delay := retryAfter(resp.Header.Get("Retry-After"), time.Now())
-			r.mu.Lock()
-			if until := time.Now().Add(delay); until.After(r.retryAt) {
-				r.retryAt = until
-			}
-			r.mu.Unlock()
-			return &APIError{Code: "adapter_rate_limited", Message: "QQ Bot API 请求频率受限；" + message, Retryable: true}
-		default:
-			retryable := resp.StatusCode >= http.StatusInternalServerError
-			return &APIError{Code: "adapter_api_failed", Message: message, Retryable: retryable}
-		}
-	}
-	if out != nil && len(data) > 0 && json.Unmarshal(data, out) != nil {
-		return &APIError{Code: "adapter_protocol_error", Message: "QQ Bot API 响应无效"}
+		return sleepWithContext(ctx, delay)
 	}
 	return nil
+}
+
+func (r *QQRuntime) request(ctx context.Context, method, url string, body any, out any, token string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := r.waitRetryWindow(ctx); err != nil {
+		return err
+	}
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+	refreshed := false
+	for attempt := 0; ; attempt++ {
+		var reader io.Reader
+		if body != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, reader)
+		if err != nil {
+			return err
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		tokenValue := token
+		if tokenValue == "" {
+			r.mu.RLock()
+			tokenValue = r.token
+			r.mu.RUnlock()
+		}
+		if tokenValue != "" {
+			req.Header.Set("Authorization", "QQBot "+tokenValue)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return &APIError{Code: "adapter_network_error", Message: "QQ Bot API 请求失败", Retryable: true}
+		}
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		trace := resp.Header.Get("X-Tps-Trace-Id")
+		envelope, parsed := parseQQErrorEnvelope(data)
+		if parsed && envelope.TraceID != "" && trace == "" {
+			trace = envelope.TraceID
+		}
+		// 官方文档：成功响应直接返回业务数据，失败响应通过 err_code 判定；HTTP 200
+		// 也可能携带 err_code，因此不能只看 HTTP 状态码。
+		errCode := qqErrorCode(envelope.ErrCode)
+		failed := resp.StatusCode < 200 || resp.StatusCode >= 300
+		if !failed && errCode != 0 {
+			failed = true
+		}
+		if failed {
+			apiErr := r.failureError(resp.StatusCode, errCode, data, trace)
+			if apiErr.Code == "adapter_rate_limited" {
+				delay := retryAfter(resp.Header.Get("Retry-After"), time.Now())
+				r.mu.Lock()
+				if until := time.Now().Add(delay); until.After(r.retryAt) {
+					r.retryAt = until
+				}
+				r.mu.Unlock()
+			}
+			// 40011027：AccessToken 无效或过期。清空缓存后重新获取一次凭证并重试。
+			if errCode == 40011027 && !refreshed && url != r.config.TokenURL {
+				refreshed = true
+				r.mu.Lock()
+				r.token = ""
+				r.tokenExpiry = time.Time{}
+				r.mu.Unlock()
+				if _, tokenErr := r.accessToken(ctx); tokenErr != nil {
+					return tokenErr
+				}
+				continue
+			}
+			// 仅服务端内部错误（50000000-59999999）按文档做有限次指数退避重试；
+			// 发送请求体（含 msg_id/msg_seq）在重试间保持不变，平台按组合去重。
+			if errCode >= 50000000 && errCode <= 59999999 && attempt < qqMaxServerRetries {
+				if delayErr := sleepWithContext(ctx, r.retryDelay(attempt)); delayErr != nil {
+					return delayErr
+				}
+				continue
+			}
+			return apiErr
+		}
+		if out != nil && len(data) > 0 && json.Unmarshal(data, out) != nil {
+			return &APIError{Code: "adapter_protocol_error", Message: "QQ Bot API 响应无效"}
+		}
+		return nil
+	}
+}
+
+func (r *QQRuntime) failureError(status, errCode int, data []byte, trace string) *APIError {
+	message := "QQ Bot API 返回错误"
+	if status < 200 || status >= 400 {
+		message = fmt.Sprintf("QQ Bot API 返回 HTTP %d", status)
+	}
+	message += r.responseErrorDetail(data, trace)
+	switch {
+	case status == http.StatusUnauthorized || errCode == 40011027 || errCode == 40011005 || errCode == 40011035 || errCode == 11241 || errCode == 11243:
+		return &APIError{Code: "adapter_auth_failed", Message: "QQ Bot 鉴权失败，请检查 AppID 与 AppSecret；" + message, Retryable: false}
+	case status == http.StatusForbidden || errCode == 11253 || errCode == 11254 || errCode == 11264 || errCode == 40012009 || errCode == 40012010 || errCode == 40012011 || errCode == 40011030:
+		return &APIError{Code: "adapter_permission_denied", Message: "QQ Bot 权限不足，请检查机器人权限与事件订阅；" + message, Retryable: false}
+	case status == http.StatusTooManyRequests || errCode == 40023001 || errCode == 40011003 || errCode == 40034133:
+		return &APIError{Code: "adapter_rate_limited", Message: "QQ Bot API 请求频率受限；" + message, Retryable: true}
+	case status >= http.StatusInternalServerError || (errCode >= 50000000 && errCode <= 59999999):
+		return &APIError{Code: "adapter_api_failed", Message: message, Retryable: true}
+	default:
+		return &APIError{Code: "adapter_api_failed", Message: message, Retryable: false}
+	}
 }
 
 // Only expose documented diagnostic fields, never the complete response body.
 func (r *QQRuntime) responseErrorDetail(data []byte, trace string) string {
 	var body struct {
+		ErrCode json.RawMessage `json:"err_code"`
 		Code    json.RawMessage `json:"code"`
 		Message string          `json:"message"`
+		TraceID string          `json:"trace_id"`
 	}
 	clean := func(value string, limit int) string {
 		r.mu.RLock()
@@ -757,15 +843,23 @@ func (r *QQRuntime) responseErrorDetail(data []byte, trace string) string {
 	}
 	detail := ""
 	if json.Unmarshal(data, &body) == nil {
-		var code any
-		if json.Unmarshal(body.Code, &code) == nil {
-			switch code.(type) {
-			case string, float64:
-				detail += "；QQ 错误码：" + clean(string(body.Code), 64)
+		errorCode := ""
+		if raw := strings.TrimSpace(string(body.ErrCode)); raw != "" && raw != "null" && raw != "0" {
+			errorCode = strings.Trim(raw, `"`)
+		}
+		if errorCode == "" {
+			if raw := strings.TrimSpace(string(body.Code)); raw != "" && raw != "null" && raw != "0" {
+				errorCode = strings.Trim(raw, `"`)
 			}
+		}
+		if errorCode != "" {
+			detail += "；QQ 错误码：" + clean(errorCode, 64)
 		}
 		if message := clean(body.Message, 500); message != "" {
 			detail += "；平台说明：" + message
+		}
+		if body.TraceID != "" && trace == "" {
+			trace = body.TraceID
 		}
 	}
 	if trace = clean(trace, 128); trace != "" {
