@@ -75,4 +75,15 @@ test('logs filter by keyword, highlight matches and offer quick time ranges and 
   const before = fetcher.mock.calls.length
   fireEvent.click(screen.getByLabelText(/自动刷新|Auto refresh/))
   await waitFor(() => expect(fetcher.mock.calls.length).toBeGreaterThan(before))
+
+  // 导出按钮调用后端 /logs/export 并触发浏览器下载。
+  const createObjectURL = vi.fn(() => 'blob:mock')
+  Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true })
+  Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true })
+  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  fireEvent.click(screen.getByRole('button', { name: /导出 CSV|Export CSV/ }))
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/api/v1/logs/export?'))).toBe(true))
+  expect(createObjectURL).toHaveBeenCalled()
+  expect(anchorClick).toHaveBeenCalled()
+  anchorClick.mockRestore()
 }, 15000)

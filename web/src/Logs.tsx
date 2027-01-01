@@ -41,8 +41,8 @@ function highlight(text: string, keyword: string): ReactNode {
   if (start < text.length) parts.push(text.slice(start))
   return parts
 }
-function csvCell(value: unknown) {
-  return '"' + String(value ?? '').replace(/"/g, '""') + '"'
+function selectedLevels(value?: string) {
+  return (value || '').split(',').map((item) => item.trim()).filter(Boolean)
 }
 function Editor({ close, initial }: { close: () => void; initial: Settings }) {
   const t = useText(),
@@ -130,13 +130,18 @@ export default function Logs({ servers }: { servers: Servers }) {
   async function exportLogs() {
     setExporting(true)
     try {
-      const data = await api<{ items: Log[]; total: number }>('logs?limit=500&' + query)
-      const rows = [
-        ['time', 'level', 'source', 'requestId', 'message'],
-        ...(data.items || []).map((row) => [row.time, row.level, row.source, row.requestId, row.message]),
-      ]
-      const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
-      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
+      const response = await fetch('/api/v1/logs/export?' + query, { credentials: 'same-origin' })
+      if (!response.ok) {
+        let detail = ''
+        try {
+          const parsed = await response.json()
+          detail = parsed?.message || ''
+        } catch {
+          detail = ''
+        }
+        throw new Error(detail || response.statusText || 'export failed')
+      }
+      const blob = await response.blob()
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
@@ -145,7 +150,7 @@ export default function Logs({ servers }: { servers: Servers }) {
       link.click()
       link.remove()
       URL.revokeObjectURL(url)
-      void message.success(t('已导出最多 500 条匹配日志', 'Exported up to 500 matching entries'))
+      void message.success(t('已导出当前筛选结果（最多 10000 条）', 'Exported matching entries (up to 10000)'))
     } catch (e) {
       void message.error(e instanceof Error ? e.message : t('导出失败', 'Export failed'))
     } finally {
@@ -229,7 +234,17 @@ export default function Logs({ servers }: { servers: Servers }) {
         >
           {field('from', t('开始时间', 'From'), undefined, 'datetime-local')}
           {field('to', t('结束时间', 'To'), undefined, 'datetime-local')}
-          {field('level', t('级别', 'Level'), levels)}
+          <label>
+            {t('级别', 'Level')}
+            <Select
+              mode="multiple"
+              allowClear
+              placeholder={t('全部', 'All')}
+              options={levels}
+              value={selectedLevels(filters.level)}
+              onChange={(values: string[]) => set({ ...filters, level: values.join(',') })}
+            />
+          </label>
           {field('component', t('组件', 'Component'))}
           {field('q', t('关键词', 'Keyword'))}
           {field('requestId', 'Request ID')}

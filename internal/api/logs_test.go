@@ -1,0 +1,118 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"easybot/internal/runtime"
+	"easybot/internal/store"
+)
+
+func newLogTestHandler(t *testing.T) (http.Handler, *store.Store) {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "logs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	createTestSession(t, db)
+	now := time.Now().UTC()
+	entries := []runtime.LogEntry{
+		{ID: "log-info", Time: now.Add(-3 * time.Minute), Level: "info", Source: "bridge", Message: "info entry", RequestID: "r1"},
+		{ID: "log-warn", Time: now.Add(-2 * time.Minute), Level: "warn", Source: "api", Message: "warn entry", RequestID: "r2"},
+		{ID: "log-error", Time: now.Add(-1 * time.Minute), Level: "error", Source: "bridge", Message: "error entry, with \"quotes\"", RequestID: "r3"},
+	}
+	for _, entry := range entries {
+		if err := db.WriteLog(context.Background(), entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(20, nil))
+	return handler, db
+}
+
+func logRequest(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
+}
+
+func TestLogsMultiLevelFilter(t *testing.T) {
+	handler, _ := newLogTestHandler(t)
+	w := logRequest(t, handler, "/api/v1/logs?level=warn,error")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var page struct {
+		Items  []runtime.LogEntry `json:"items"`
+		Total  int                `json:"total"`
+		Limit  int                `json:"limit"`
+		Offset int                `json:"offset"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 2 || len(page.Items) != 2 {
+		t.Fatalf("multi-level page = %+v", page)
+	}
+	if page.Items[0].Level != "error" || page.Items[1].Level != "warn" {
+		t.Fatalf("multi-level items = %+v", page.Items)
+	}
+	// 单个 level 继续兼容。
+	w = logRequest(t, handler, "/api/v1/logs?level=info")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"log-info"`) || strings.Contains(w.Body.String(), `"id":"log-warn"`) {
+		t.Fatalf("single level: %d %s", w.Code, w.Body.String())
+	}
+	// 非法级别返回 400。
+	w = logRequest(t, handler, "/api/v1/logs?level=warn,bogus")
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "level must be") {
+		t.Fatalf("invalid level: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLogsExportCSV(t *testing.T) {
+	handler, _ := newLogTestHandler(t)
+	w := logRequest(t, handler, "/api/v1/logs/export?level=warn,error")
+	if w.Code != http.StatusOK {
+		t.Fatalf("export status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/csv") {
+		t.Fatalf("content type = %q", w.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(w.Header().Get("Content-Disposition"), ".csv") {
+		t.Fatalf("content disposition = %q", w.Header().Get("Content-Disposition"))
+	}
+	body := w.Body.String()
+	if !strings.HasPrefix(body, "\ufeff") {
+		t.Fatal("CSV missing UTF-8 BOM")
+	}
+	lines := strings.Split(strings.TrimSpace(strings.TrimPrefix(body, "\ufeff")), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("csv lines = %d: %q", len(lines), body)
+	}
+	if lines[0] != "time,level,source,requestId,message" {
+		t.Fatalf("csv header = %q", lines[0])
+	}
+	if !strings.Contains(lines[1], `"error entry, with ""quotes"""`) || !strings.Contains(lines[1], ",error,bridge,r3,") {
+		t.Fatalf("csv first row = %q", lines[1])
+	}
+	if !strings.Contains(lines[2], ",warn,api,r2,") {
+		t.Fatalf("csv second row = %q", lines[2])
+	}
+	// 非法级别导出返回 400 且不返回 CSV。
+	w = logRequest(t, handler, "/api/v1/logs/export?level=nope")
+	if w.Code != http.StatusBadRequest || strings.HasPrefix(w.Header().Get("Content-Type"), "text/csv") {
+		t.Fatalf("invalid export = %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+}

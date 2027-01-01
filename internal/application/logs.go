@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -124,6 +125,62 @@ func (s *Logs) List(ctx context.Context, filter model.LogFilter) (LogPage, error
 	return LogPage{Items: items, Total: total, Limit: filter.Limit, Offset: filter.Offset}, nil
 }
 
+// Export 返回最多 max 条匹配日志，合并持久化记录与尚未写入数据库的内存缓冲记录。
+// 它面向有限大小的导出，不改变 List 的分页语义；同一 ID 只返回一次。
+func (s *Logs) Export(ctx context.Context, filter model.LogFilter, max int) ([]model.LogEntry, error) {
+	if max <= 0 {
+		max = 1000
+	}
+	if filter.Limit <= 0 || filter.Limit > 500 {
+		filter.Limit = 500
+	}
+	filter.Offset = 0
+	filter.Query = runtime.NormalizeLogFilterText(filter.Query)
+	out := make([]model.LogEntry, 0, min(max, 1000))
+	seen := make(map[string]bool)
+	for offset := 0; len(out) < max; {
+		filter.Offset = offset
+		items, total, err := s.repository.ListLogs(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if len(out) >= max {
+				break
+			}
+			if seen[item.ID] {
+				continue
+			}
+			seen[item.ID] = true
+			out = append(out, item)
+		}
+		offset += len(items)
+		if len(items) == 0 || offset >= total {
+			break
+		}
+	}
+	for _, item := range s.logs.Recent(500) {
+		if len(out) >= max {
+			break
+		}
+		if seen[item.ID] || !matchesLog(item, filter) {
+			continue
+		}
+		seen[item.ID] = true
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Time.Equal(out[j].Time) {
+			return out[i].Time.After(out[j].Time)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if len(out) > max {
+		out = out[:max]
+	}
+	return out, nil
+}
+
 // matchesLog 与持久层筛选保持一致：内存缓冲的条目同样必须按服务器/适配器过滤，
 // 否则首屏会把 EasyBot 主程序的事件混进单台服务器的控制台。
 func matchesLog(item model.LogEntry, filter model.LogFilter) bool {
@@ -135,6 +192,7 @@ func matchesLog(item model.LogEntry, filter model.LogFilter) bool {
 		return false
 	}
 	return (filter.Level == "" || item.Level == filter.Level) &&
+		(len(filter.Levels) == 0 || slices.Contains(filter.Levels, item.Level)) &&
 		(filter.Component == "" || item.Source == filter.Component) &&
 		(filter.RequestID == "" || item.RequestID == filter.RequestID) &&
 		(filter.Query == "" || strings.Contains(strings.ToLower(item.Message), strings.ToLower(filter.Query))) &&

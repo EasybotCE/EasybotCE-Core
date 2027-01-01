@@ -87,6 +87,7 @@ func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
 
 func (s *server) registerLogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/logs", s.recentLogs)
+	mux.HandleFunc("GET /api/v1/logs/export", s.exportLogs)
 	mux.HandleFunc("GET /api/v1/logs/status", s.logStatus)
 	mux.HandleFunc("PUT /api/v1/logs/settings", s.updateLogSettings)
 }
