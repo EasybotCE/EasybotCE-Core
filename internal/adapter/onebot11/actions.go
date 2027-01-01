@@ -1,0 +1,389 @@
+package onebot11
+
+import (
+	"context"
+	"time"
+
+	"easybot/internal/adapter/qqbot"
+)
+
+// allowedOneBotActions 是插件宿主可调用的 OneBot 11 动作白名单。只开放常用查询与
+// 消息/群管理动作，其余动作必须通过管理 API 或适配器自身流程调用。
+var allowedOneBotActions = map[string]bool{
+	"get_login_info":        true,
+	"get_status":            true,
+	"get_version_info":      true,
+	"get_group_list":        true,
+	"get_group_info":        true,
+	"get_group_member_list": true,
+	"get_group_member_info": true,
+	"get_friend_list":       true,
+	"get_stranger_info":     true,
+	"send_group_msg":        true,
+	"send_private_msg":      true,
+	"send_msg":              true,
+	"delete_msg":            true,
+	"set_group_ban":         true,
+	"set_group_kick":        true,
+}
+
+func actionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, 10*time.Second)
+}
+
+// 以下是插件宿主与适配器管理可使用的扩展动作。每个方法都要求对应适配器已启动，
+// 并保留原有错误分类（离线、超时、限流、鉴权、协议等）。
+
+func (r *Runtime) Action(ctx context.Context, action string, params map[string]any) (map[string]any, error) {
+	if params == nil {
+		params = map[string]any{}
+	}
+	return r.call(ctx, action, params)
+}
+
+func (r *Runtime) dataArray(ctx context.Context, action string, params map[string]any) ([]map[string]any, error) {
+	packet, err := r.call(ctx, action, params)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := packet["data"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		if m, ok := item.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (r *Runtime) Friends(ctx context.Context) ([]map[string]any, error) {
+	return r.dataArray(ctx, "get_friend_list", map[string]any{})
+}
+
+func (r *Runtime) GroupInfo(ctx context.Context, group string) (map[string]any, error) {
+	gid, err := numberID(group)
+	if err != nil {
+		return nil, &APIError{Code: "adapter_invalid_target", Message: "群号必须是数字", Retryable: false}
+	}
+	packet, err := r.call(ctx, "get_group_info", map[string]any{"group_id": gid, "no_cache": true})
+	if err != nil {
+		return nil, err
+	}
+	if data, ok := packet["data"].(map[string]any); ok {
+		return data, nil
+	}
+	return map[string]any{}, nil
+}
+
+func (r *Runtime) StrangerInfo(ctx context.Context, user string) (map[string]any, error) {
+	uid, err := numberID(user)
+	if err != nil {
+		return nil, &APIError{Code: "adapter_invalid_target", Message: "用户 QQ 号必须是数字", Retryable: false}
+	}
+	packet, err := r.call(ctx, "get_stranger_info", map[string]any{"user_id": uid, "no_cache": true})
+	if err != nil {
+		return nil, err
+	}
+	if data, ok := packet["data"].(map[string]any); ok {
+		return data, nil
+	}
+	return map[string]any{}, nil
+}
+
+func (r *Runtime) DeleteMessage(ctx context.Context, messageID string) error {
+	id, err := numberID(messageID)
+	if err != nil {
+		return &APIError{Code: "adapter_invalid_target", Message: "消息 ID 必须是数字", Retryable: false}
+	}
+	_, err = r.call(ctx, "delete_msg", map[string]any{"message_id": id})
+	return err
+}
+
+func (r *Runtime) SetGroupBan(ctx context.Context, group, user string, duration int) error {
+	gid, err := numberID(group)
+	if err != nil {
+		return &APIError{Code: "adapter_invalid_target", Message: "群号必须是数字", Retryable: false}
+	}
+	uid, err := numberID(user)
+	if err != nil {
+		return &APIError{Code: "adapter_invalid_target", Message: "用户 QQ 号必须是数字", Retryable: false}
+	}
+	if duration < 0 || duration > 30*24*3600 {
+		return &APIError{Code: "adapter_invalid_target", Message: "禁言时长必须在 0 到 2592000 秒之间", Retryable: false}
+	}
+	_, err = r.call(ctx, "set_group_ban", map[string]any{"group_id": gid, "user_id": uid, "duration": duration})
+	return err
+}
+
+func (r *Runtime) SetGroupKick(ctx context.Context, group, user string, rejectAddRequest bool) error {
+	gid, err := numberID(group)
+	if err != nil {
+		return &APIError{Code: "adapter_invalid_target", Message: "群号必须是数字", Retryable: false}
+	}
+	uid, err := numberID(user)
+	if err != nil {
+		return &APIError{Code: "adapter_invalid_target", Message: "用户 QQ 号必须是数字", Retryable: false}
+	}
+	_, err = r.call(ctx, "set_group_kick", map[string]any{"group_id": gid, "user_id": uid, "reject_add_request": rejectAddRequest})
+	return err
+}
+
+// onlineRuntime 返回已启动的运行时；未启动时给出与发送接口一致的离线错误。
+func (m *Manager) onlineRuntime(id string) (runtimeAdapter, error) {
+	runtime := m.get(id)
+	if runtime == nil {
+		return nil, &APIError{Code: "adapter_offline", Message: "适配器尚未启动", Retryable: true}
+	}
+	return runtime, nil
+}
+
+// Action 执行白名单内的 OneBot 11 动作，只对 OneBot 11 适配器开放。
+func (m *Manager) Action(ctx context.Context, id, action string, params map[string]any) (map[string]any, error) {
+	if !allowedOneBotActions[action] {
+		return nil, &APIError{Code: "adapter_action_denied", Message: "该 OneBot 动作未开放", Retryable: false}
+	}
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if adapterType != "Onebot11" {
+		return nil, &APIError{Code: "adapter_type_unsupported", Message: "该适配器不是 OneBot 11", Retryable: false}
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return nil, err
+	}
+	actor, ok := runtime.(interface {
+		Action(context.Context, string, map[string]any) (map[string]any, error)
+	})
+	if !ok {
+		return nil, &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持该动作", Retryable: false}
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return actor.Action(ctx, action, params)
+}
+
+func (m *Manager) Friends(ctx context.Context, id string) ([]map[string]any, error) {
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if adapterType != "Onebot11" {
+		return nil, &APIError{Code: "adapter_type_unsupported", Message: "该适配器不是 OneBot 11", Retryable: false}
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return nil, err
+	}
+	friends, ok := runtime.(interface {
+		Friends(context.Context) ([]map[string]any, error)
+	})
+	if !ok {
+		return nil, &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持好友列表", Retryable: false}
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return friends.Friends(ctx)
+}
+
+func (m *Manager) StrangerInfo(ctx context.Context, id, user string) (map[string]any, error) {
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if adapterType != "Onebot11" {
+		return nil, &APIError{Code: "adapter_type_unsupported", Message: "该适配器不是 OneBot 11", Retryable: false}
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return nil, err
+	}
+	info, ok := runtime.(interface {
+		StrangerInfo(context.Context, string) (map[string]any, error)
+	})
+	if !ok {
+		return nil, &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持陌生人信息", Retryable: false}
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return info.StrangerInfo(ctx, user)
+}
+
+// GroupInfo 按适配器类型查询群信息：OneBot 使用 get_group_info，QQ 官方 Bot
+// 使用群 OpenID 的 v2 群信息接口。
+func (m *Manager) GroupInfo(ctx context.Context, id, group string) (map[string]any, error) {
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	if adapterType == "QQBot" {
+		qq, ok := runtime.(*qqbot.QQRuntime)
+		if !ok {
+			return nil, &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持群信息", Retryable: false}
+		}
+		return qq.GroupInfo(ctx, group)
+	}
+	if adapterType != "Onebot11" {
+		return nil, &APIError{Code: "adapter_type_unsupported", Message: "当前运行时不支持该适配器", Retryable: false}
+	}
+	info, ok := runtime.(interface {
+		GroupInfo(context.Context, string) (map[string]any, error)
+	})
+	if !ok {
+		return nil, &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持群信息", Retryable: false}
+	}
+	return info.GroupInfo(ctx, group)
+}
+
+func (m *Manager) GuildInfo(ctx context.Context, id, guild string) (map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "频道信息")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.GuildInfo(ctx, guild)
+}
+
+func (m *Manager) GuildChannels(ctx context.Context, id, guild string) ([]map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "子频道列表")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.GuildChannels(ctx, guild)
+}
+
+func (m *Manager) ChannelInfo(ctx context.Context, id, channel string) (map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "子频道信息")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.ChannelInfo(ctx, channel)
+}
+
+// Info 按目标类型分派群、频道服务器或子频道信息查询。OneBot 11 仅支持群信息，
+// QQ 官方 Bot 支持群、频道服务器与子频道。
+func (m *Manager) Info(ctx context.Context, id, targetType, targetID string) (map[string]any, error) {
+	switch targetType {
+	case "group":
+		return m.GroupInfo(ctx, id, targetID)
+	case "guild":
+		return m.GuildInfo(ctx, id, targetID)
+	case "channel":
+		return m.ChannelInfo(ctx, id, targetID)
+	default:
+		return nil, &APIError{Code: "adapter_invalid_target", Message: "目标类型必须是 group、guild 或 channel", Retryable: false}
+	}
+}
+
+func (m *Manager) qqRuntime(ctx context.Context, id, feature string) (*qqbot.QQRuntime, error) {
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if adapterType != "QQBot" {
+		return nil, &APIError{Code: "adapter_type_unsupported", Message: "该适配器不是 QQ 官方 Bot，不支持" + feature, Retryable: false}
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return nil, err
+	}
+	qq, ok := runtime.(*qqbot.QQRuntime)
+	if !ok {
+		return nil, &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持" + feature, Retryable: false}
+	}
+	return qq, nil
+}
+
+// Recall 撤回消息。OneBot 11 通过 delete_msg 撤回，QQ 官方 Bot 按会话类型调用
+// v2 撤回接口。频道的 OneBot 侧没有通用撤回语义，只允许 QQ 官方 Bot。
+func (m *Manager) Recall(ctx context.Context, id, kind, peer, messageID string) error {
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return err
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	switch adapterType {
+	case "QQBot":
+		qq, ok := runtime.(*qqbot.QQRuntime)
+		if !ok {
+			return &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持消息撤回", Retryable: false}
+		}
+		return qq.Recall(ctx, kind, peer, messageID)
+	case "Onebot11":
+		if kind == "channel" {
+			return &APIError{Code: "adapter_unsupported", Message: "OneBot 11 不支持频道消息撤回", Retryable: false}
+		}
+		deleter, ok := runtime.(interface {
+			DeleteMessage(context.Context, string) error
+		})
+		if !ok {
+			return &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持消息撤回", Retryable: false}
+		}
+		return deleter.DeleteMessage(ctx, messageID)
+	default:
+		return &APIError{Code: "adapter_type_unsupported", Message: "当前运行时不支持该适配器", Retryable: false}
+	}
+}
+
+func (m *Manager) SetGroupBan(ctx context.Context, id, group, user string, duration int) error {
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return err
+	}
+	if adapterType != "Onebot11" {
+		return &APIError{Code: "adapter_type_unsupported", Message: "只有 OneBot 11 支持群禁言动作", Retryable: false}
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return err
+	}
+	ban, ok := runtime.(interface {
+		SetGroupBan(context.Context, string, string, int) error
+	})
+	if !ok {
+		return &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持群禁言", Retryable: false}
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return ban.SetGroupBan(ctx, group, user, duration)
+}
+
+func (m *Manager) SetGroupKick(ctx context.Context, id, group, user string, rejectAddRequest bool) error {
+	adapterType, _, err := m.loadRawConfig(ctx, id)
+	if err != nil {
+		return err
+	}
+	if adapterType != "Onebot11" {
+		return &APIError{Code: "adapter_type_unsupported", Message: "只有 OneBot 11 支持群踢人动作", Retryable: false}
+	}
+	runtime, err := m.onlineRuntime(id)
+	if err != nil {
+		return err
+	}
+	kick, ok := runtime.(interface {
+		SetGroupKick(context.Context, string, string, bool) error
+	})
+	if !ok {
+		return &APIError{Code: "adapter_unsupported", Message: "当前运行时不支持群踢人", Retryable: false}
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return kick.SetGroupKick(ctx, group, user, rejectAddRequest)
+}

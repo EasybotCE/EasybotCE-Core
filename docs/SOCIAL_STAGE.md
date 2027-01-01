@@ -34,7 +34,16 @@
 - 服务器关联上的 `allowedCommands` 保存同服务器的命令允许列表；会话与命令开关对群、频道及私聊均生效。
 - 数据库迁移 8 为 social_groups；9 为 social_inbox；10 为群命令范围和 command_executions 及查询索引；17 删除适配器侧的会话启用、命令开关、允许列表与群启用凭据表，适配器目录仅保留发现与会话基本资料。升级前备份，新 schema 不支持直接用旧程序回退写入。MySQL DDL 中断后可检查已有列继续迁移。
 
+## 扩展管理与协议适配动作
+
+除收发消息、群目录和成员管理外，适配器补充了以下常用能力。它们当前通过插件宿主 `adapter` 权限暴露（见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)），没有新增管理 HTTP 路由；仅当适配器/会话已关联到插件所在服务器时才可调用。
+
+- **QQ 官方 Bot**：消息撤回（群/C2C/频道，`DELETE /v2/groups|users/{openid}/messages/{message_id}`、`DELETE /channels/{channel_id}/messages/{message_id}`）、群信息（`GET /v2/groups/{group_openid}`）、频道服务器信息（`GET /guilds/{guild_id}`）、子频道列表（`GET /guilds/{guild_id}/channels`）与子频道详情（`GET /channels/{channel_id}`）。这些接口沿用现有 Gateway 长连接与 HTTP API 客户端；工具调用仍需真实账号具备对应权限（部分接口需白名单），错误沿用现有分类与脱敏。
+- **OneBot 11**：好友列表（`get_friend_list`）、陌生人信息（`get_stranger_info`，`no_cache:true`）、群信息（`get_group_info`，`no_cache:true`）、撤回（`delete_msg`）、禁言（`set_group_ban`，0–2592000 秒）与踢人（`set_group_kick`，`reject_add_request:false`）；同时开放白名单内的原始动作查询（登录信息、状态、版本、群列表/成员、发送消息等）。数字 ID 在本地校验，非数字参数不会发送到协议端。
+- 仍未实现：QQ 官方媒体文件上传与富媒体消息、频道表情表态/权限设置、OneBot 11 好友申请/群邀请审批，以及真实账号下的平台权限验收。
+
 ## 验证边界
+
 
 本地自动化覆盖 Gateway 事件入库、入群观测、去重及跨重启存储、Gateway Resume、命令匹配/权限/身份/参数/限流，以及 Gateway → 收件箱 → 群/C2C/频道命令 → 平台 HTTP 回复集成链路。平台 401 不退出管理会话，管理会话 401 才退出。
 
