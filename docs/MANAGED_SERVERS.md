@@ -31,6 +31,7 @@ Bridge 制品按照核心类型下载到运行目录。Bukkit 系列放在 `plug
 
 - 目录类型只接受 `plugins` 或 `mods`；设置页按核心类型默认选择，例如 Paper 为 `plugins`、Fabric 为 `mods`。
 - 上传仅接受 `.jar`、`.zip` 及其 `.disabled` 形式，单个文件上限 128 MiB；先写入同目录临时文件，完成后原子替换。
+- 列表会从 jar/zip 中的 `plugin.yml`、`paper-plugin.yml`、`velocity-plugin.json`、`fabric.mod.json`、`quilt.mod.json` 或 `META-INF/mods.toml` 解析只读元数据（`meta`：id/name/version/description/authors/dependencies/source），解析失败时省略；不执行包内内容，不解析 Mod 完整依赖约束或远程市场版本。
 - 禁用通过把文件名改为 `<name>.disabled` 实现，不修改文件内容；启用恢复原文件名。
 - 文件操作限定在该托管服务器的 `appdata/servers/<目录>/plugins|mods` 内，拒绝路径分隔符、目录穿越、符号链接和目录目标。远程接入服务器没有本机插件目录。
 - 文件变更在服务器运行时也可以执行，但需要重启服务器后才会被服务端加载；页面会显示该提示。
@@ -44,10 +45,11 @@ Bridge 制品按照核心类型下载到运行目录。Bukkit 系列放在 `plug
 - 仅支持 UTF-8 文本配置文件：`.yml`、`.yaml`、`.json`、`.toml`、`.properties`、`.txt`、`.conf`、`.cfg`、`.ini`、`.md`、`.log`、`.sh`、`.bat`、`.cmd`、`.env`、`.xml`；单个文件读取与写入上限 512 KiB，拒绝二进制或含 NUL 的内容。
 - 写入先落同目录临时文件再原子替换；可更新已有文件或在已存在目录中新建文本文件。运行中也可编辑，但需要重启服务端后生效，页面会提示。
 - 托管进程启动、正常退出与异常退出会通过插件事件 `server.process.started` / `server.process.stopped` / `server.process.failed` 发布（负载含 `state`、`pid`、`error`、`at`）。
+- 插件 `server` 权限额外支持托管运行配置读写（`server.config/updateConfig`：内存范围与 JVM 参数，保存后需重启生效）、按上游版本目录解析的异步升级（`server.upgrade`）、异步删除（`server.delete`）与按给定版本对象启动安装任务（`server.install`，返回 `jobId/serverId`）；`server.install` 的版本对象需包含 `id/core/minecraftVersion/downloadUrl`，下载仍受核心上游域名限制。
 
 ## 当前验证边界
 
-- **已实现**：API 鉴权、目录安全校验、任务持久化、核心目录请求、Java 下载映射、真实进程生命周期、控制台、备份与删除保护、plugins/mods 文件查看/上传/启停/删除、服务器文件浏览与文本配置编辑、插件托管进程事件，以及日志页面快捷时间范围、自动刷新、多级别筛选、关键词高亮与后端 CSV 导出（最多 10000 条）。
-- **模拟验证**：任务恢复、取消、失败重试、备份锁定、路径穿越、符号链接拒绝、扩展名与大小校验、模块启停与上传 API、服务器文件读写与越界拒绝、进程观察者事件由 Go 测试覆盖；日志筛选/导出与模块面板由前端 Vitest 与 API 测试覆盖。
+- **已实现**：API 鉴权、目录安全校验、任务持久化、核心目录请求、Java 下载映射、真实进程生命周期、控制台、备份与删除保护、plugins/mods 文件查看/上传/启停/删除与 jar 元数据解析、服务器文件浏览与文本配置编辑、插件托管进程事件，托管运行配置/升级/删除/安装插件 API，以及日志页面快捷时间范围、自动刷新、多级别筛选、关键词高亮、SSE 实时流、筛选预设与后端 CSV 导出（最多 10000 条）。
+- **模拟验证**：任务恢复、取消、失败重试、备份锁定、路径穿越、符号链接拒绝、扩展名与大小校验、模块启停与上传 API、jar 元数据解析、服务器文件读写与越界拒绝、进程观察者事件、运行配置更新与插件安装/删除/升级分发由 Go 测试覆盖；日志筛选/导出/实时流/预设与模块面板由前端 Vitest 与 API 测试覆盖。
 - **真实环境验证**：本地核心下载和 Bridge 制品下载需要在管理员选择的 Minecraft 版本、Java 和操作系统组合中运行一次完整安装；插件/模组文件变更与配置修改被真实服务端加载的效果需在游戏服确认；托管进程事件在真实服务端启动/停止下的插件接收需联调确认。
 - **待实现**：BungeeCord Bridge 制品、Bridge 制品升级策略、Mod 依赖/版本信息解析、从远程地址或市场安装插件，以及不同 Minecraft 核心对 Java 主版本的更细粒度校验。

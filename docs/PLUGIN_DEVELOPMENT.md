@@ -74,8 +74,8 @@ module.exports = { loaded: true }
 | `binding` | `binding.isBound(platform, account)` | 只读绑定状态 |
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers` |
 | `route` | `route.list()` | 只读当前服务器参与（作为来源或目标）的消息连接和玩家连接配置；不含网关密钥 |
-| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)` | 只作用于插件所在服务器。启停/重启/备份/恢复仅限本机托管服务器并异步受理；远程服务器通过 Bridge 发送聊天/执行指令 |
-| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`sendMarkdown(adapterId, peerType, peerId, content, reference)`、`sendMedia(adapterId, peerType, peerId, fileInfo, reference)`、`sendCard(adapterId, peerType, peerId, card, reference)`、`uploadMedia(adapterId, peerType, peerId, fileType, url)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；启停/重启异步受理，`test` 同步返回测试结果；Markdown/富媒体/卡片/媒体上传仅 QQ 官方 Bot |
+| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)`、`config()`、`updateConfig(options)`、`upgrade(core, minecraftVersion, versionId)`、`delete(options)`、`install(options)` | 只作用于插件所在服务器（`install` 创建新托管服务器）；本机启停/备份/恢复/升级/删除异步受理，`config/updateConfig` 读写托管运行配置，安装返回 `jobId/serverId` |
+| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`sendMarkdown(adapterId, peerType, peerId, content, reference)`、`sendMedia(adapterId, peerType, peerId, fileInfo, reference)`、`sendCard(adapterId, peerType, peerId, card, reference)`、`uploadMedia(adapterId, peerType, peerId, fileType, url)`、`qq(adapterId, action, params)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；`qq` 为 QQ 官方 Bot 高级管理动作（频道成员/权限/表情表态/私信/Embed/Ark/媒体上传）；启停/重启异步受理，`test` 同步返回测试结果 |
 
 未授予的接口以惰性桩安装：调用不会抛错也不会产生效果，因此探测可选能力的插件不会在加载期崩溃。
 
@@ -188,6 +188,15 @@ server.runCommand('Alice', 'say hi')     // Bridge RUN_COMMAND，指定玩家/�
 server.backup()                          // 仅托管服务器，异步停服备份 {accepted:true,async:true}
 server.backups()                         // [{name,locked,size,createdAt}]
 server.restore('20260101T...Z.zip')      // 仅托管服务器，异步恢复备份（需服务已停止/由恢复流程停止）
+server.config()                          // 托管运行配置：core、minecraftVersion、minMemoryMb、maxMemoryMb、jvmArgs 等
+server.updateConfig({minMemoryMb: 1024, maxMemoryMb: 4096, jvmArgs: ['-Dfile.encoding=UTF-8']}) // 返回新配置与 requiresRestart:true
+server.upgrade('paper', '1.21.4', '1.21.4-build-id') // 按上游版本目录中的构建 ID 异步升级
+server.delete({deleteFiles: false})      // 异步删除当前托管服务器；deleteFiles=true 同时删除目录
+server.install({                         // 创建并启动新的托管安装任务，返回 {jobId, serverId}
+  name: '新服务器', subdirectory: 'new-server', core: 'paper', minecraftVersion: '1.21.4',
+  version: { id: '...', core: 'paper', minecraftVersion: '1.21.4', downloadUrl: 'https://...' },
+  javaVendor: 'temurin', minMemoryMb: 1024, maxMemoryMb: 4096, jvmArgs: [], eulaAccepted: true
+})
 
 // adapter 权限：仅限与当前服务器已建立关联的适配器与会话。
 var adapters = adapter.list()            // [{id,name,type,enabled,status?}]，type 为 Onebot11/QQBot
@@ -206,17 +215,22 @@ adapter.sendMarkdown(adapterId, 'group', groupId, '# 标题', reference?)   // Q
 adapter.sendMedia(adapterId, 'group', groupId, fileInfo, reference?)      // QQ 官方 Bot，msg_type=7
 adapter.sendCard(adapterId, 'group', groupId, {type:'tuwen', content:{...}}, reference?) // msg_type=8
 adapter.uploadMedia(adapterId, 'group', groupId, 1, 'https://example.com/a.png') // URL 上传返回 {fileInfo,fileUuid,ttl}
+adapter.qq(adapterId, 'guildMembers', {guildId: 'g1', limit: 100}) // QQ 官方 Bot 高级动作，见下
 ```
 
-- `server.start/stop/restart/backup/restore` 与 `adapter.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表操作完成；请随后用 `server.status()` / `adapter.list()` 轮询，或订阅 `server.process.*` 事件。异步操作失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
+- `server.start/stop/restart/backup/restore/upgrade/delete` 与 `adapter.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表操作完成；请随后用 `server.status()` / `adapter.list()` 轮询，或订阅 `server.process.*` 事件。异步操作失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
+- `server.config` / `server.updateConfig` 读写托管服务器内存范围（512–262144 MiB）与 JVM 参数（最多 64 项、单项 ≤200 字节、不含换行/NUL），保存后提示需重启生效；不返回 Bridge token 或绝对路径。
+- `server.upgrade` 按 `(core, minecraftVersion, versionId)` 在上游版本目录中解析构建并执行升级（版本解析与升级在后台完成，失败写入 Core 日志）；`server.install` 需要提供完整 `version` 对象（含 `id`/`core`/`minecraftVersion`/`downloadUrl`），下载地址仍受核心上游域名限制，调用同步返回 `jobId` 与 `serverId`。
+- `server.delete` 仅适用于本机托管服务器；`deleteFiles: true` 会删除服务器目录，属于高风险操作，仅授予 `server` 权限的插件可调用。
 - `server.backups` 与 `server.restore` 仅限本机托管服务器；恢复前会校验备份文件存在且为单个 `.zip` 文件名。备份与恢复会先停止服务器，可能耗时较长。
 - `adapter.test` 同步返回测试结果，受插件 VM 执行超时（默认 2 秒）约束，网络较慢时可能超时。
 - `server.console` 在托管服务器上要求进程正在运行；在远程服务器上通过 Bridge 执行，等待插件回执。单条指令最多 1000 字节且不能包含换行。
 - `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）以及适配器连接控制要求适配器已关联当前服务器；`members`、`send`、`sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
 - `sendMarkdown`/`sendMedia`/`sendCard`/`uploadMedia` 仅支持 QQ 官方 Bot；`sendMedia`、`sendCard`、`uploadMedia` 仅支持群聊/单聊，`sendMarkdown` 另支持频道。`uploadMedia` 当前只支持公网 URL 上传，返回 `fileInfo` 供 `sendMedia` 使用；`sendCard` 校验 `tuwen` 卡片的标题/描述/https 链接限制。群与单聊上传的文件不可跨场景使用。
-- OneBot 11 白名单动作：`get_login_info`、`get_status`、`get_version_info`、`get_group_list`、`get_group_info`、`get_group_member_list`、`get_group_member_info`、`get_friend_list`、`get_stranger_info`、`send_group_msg`、`send_private_msg`、`send_msg`、`delete_msg`、`set_group_ban`、`set_group_kick`。其他动作会被拒绝。
+- `adapter.qq(adapterId, action, params)` 支持 QQ 官方 Bot 高级动作：`guildMembers`、`guildMember`、`getChannelPermissions`、`setChannelPermissions`、`addReaction`、`removeReaction`、`reactionUsers`、`createDM`、`sendDM`、`deleteDM`、`sendEmbed`、`sendArk`、`sendMediaUrl`、`uploadMediaUrl`、`uploadMediaBinary`、`uploadMediaChunked`。参数与结果字段见 [API 手册](API_CALLS.md) 的 `/adapter/{id}/qq`；参数带 `peerType`+`peerId` 时还要求该会话关联当前服务器。
+- OneBot 11 白名单动作：`get_login_info`、`get_status`、`get_version_info`、`get_group_list`、`get_group_info`、`get_group_member_list`、`get_group_member_info`、`get_friend_list`、`get_stranger_info`、`send_group_msg`、`send_private_msg`、`send_msg`、`delete_msg`、`set_group_ban`、`set_group_kick`、`set_friend_add_request`、`set_group_add_request`。其他动作会被拒绝。
 - 所有接口都受插件 VM 单次执行超时（默认 2 秒）约束；耗时较长的平台请求可能超时失败，服务器与适配器的连接控制已改为异步受理以避免阻塞。
-- 仍未向插件开放服务器安装、升级、删除与进程配置修改；这些操作继续通过管理 HTTP API/控制台完成。
+- 仍未向插件开放路由拓扑写入/校验/应用、网关会话控制、远程地址或市场安装（当前无市场和受信任来源配置）；这些能力仍通过管理 HTTP API 完成。`extensions` 等插件实现状态与真实平台权限仍需按前述边界验证。
 
 ## 调试
 

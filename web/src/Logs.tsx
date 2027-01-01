@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { App, Button, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag } from 'antd'
 import { DownloadOutlined, SettingOutlined, SearchOutlined } from '@ant-design/icons'
-import { api, date, Load, Panel, useAction, useData, useText, type Servers, type Server } from './common'
+import { api, Blank, date, Load, Panel, useAction, useData, useText, type Servers, type Server } from './common'
 type Settings = { level: string; persistent: boolean; retentionDays: number; maxRows: number }
 type Log = { id: string; level: string; source: string; message: string; requestId: string; time: string }
 const levels = ['debug', 'info', 'warn', 'error'].map((value) => ({ value, label: value.toUpperCase() }))
@@ -108,7 +108,23 @@ export default function Logs({ servers }: { servers: Servers }) {
     [query, apply] = useState(''),
     [page, turn] = useState(1),
     [auto, setAuto] = useState(false),
-    [exporting, setExporting] = useState(false)
+    [exporting, setExporting] = useState(false),
+    [live, setLive] = useState(false),
+    [liveItems, setLiveItems] = useState<Log[]>([]),
+    [presets, setPresets] = useState<{ name: string; filters: Record<string, string> }[]>(() => {
+      try {
+        const raw = localStorage.getItem('easybot_log_presets')
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (Array.isArray(parsed)) return parsed
+        }
+      } catch {
+        /* ignore corrupted local presets */
+      }
+      return []
+    }),
+    [presetOpen, showPreset] = useState(false),
+    [presetName, setPresetName] = useState('')
   const list = useData<{ items: Log[]; total: number }>(
       'logs?limit=' + pageSize + '&offset=' + (page - 1) * pageSize + '&' + query,
       auto ? 5000 : 0,
@@ -116,11 +132,43 @@ export default function Logs({ servers }: { servers: Servers }) {
     adapters = useData<Server[]>('adapter/list')
   const settings = useData<Settings>(open ? 'logs/status' : '')
   const appliedKeyword = new URLSearchParams(query).get('q') || ''
+  // 实时流使用 SSE：切换筛选或离开页面时关闭连接。
+  useEffect(() => {
+    if (!live) return
+    const source = new EventSource('/api/v1/logs/stream?' + query)
+    source.onmessage = (event) => {
+      try {
+        const item = JSON.parse(event.data) as Log
+        setLiveItems((previous) => [item, ...previous].slice(0, 200))
+      } catch {
+        /* ignore malformed frame */
+      }
+    }
+    return () => source.close()
+  }, [live, query])
   function search(next: Record<string, string>, resetPage = true) {
     set(next)
     apply(buildQuery(next))
     if (resetPage) turn(1)
+    setLiveItems([])
     list.reload()
+  }
+  function savePreset() {
+    const name = presetName.trim()
+    if (!name) {
+      void message.warning(t('请输入预设名称', 'Enter a preset name'))
+      return
+    }
+    const next = [...presets.filter((item) => item.name !== name), { name, filters: { ...filters } }].slice(-20)
+    setPresets(next)
+    try {
+      localStorage.setItem('easybot_log_presets', JSON.stringify(next))
+    } catch {
+      /* ignore storage quota errors */
+    }
+    setPresetName('')
+    showPreset(false)
+    void message.success(t('已保存筛选预设', 'Filter preset saved'))
   }
   function quickRange(minutes: number) {
     const to = new Date()
@@ -211,6 +259,21 @@ export default function Logs({ servers }: { servers: Servers }) {
             >
               {t('不限时间', 'Any time')}
             </Button>
+            <Select
+              allowClear
+              size="small"
+              style={{ width: 150 }}
+              aria-label={t('筛选预设', 'Filter preset')}
+              placeholder={t('筛选预设', 'Filter preset')}
+              options={presets.map((preset) => ({ value: preset.name, label: preset.name }))}
+              onChange={(name: string) => {
+                const preset = presets.find((item) => item.name === name)
+                if (preset) search(preset.filters)
+              }}
+            />
+            <Button size="small" onClick={() => showPreset(true)}>
+              {t('保存预设', 'Save preset')}
+            </Button>
           </Space>
           <Space wrap>
             <Switch
@@ -220,6 +283,13 @@ export default function Logs({ servers }: { servers: Servers }) {
               onChange={(checked) => setAuto(checked)}
             />
             <span>{t('自动刷新（5 秒）', 'Auto refresh (5s)')}</span>
+            <Switch
+              size="small"
+              aria-label={t('实时流', 'Live stream')}
+              checked={live}
+              onChange={(checked) => setLive(checked)}
+            />
+            <span>{t('实时流', 'Live stream')}</span>
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportLogs()}>
               {t('导出 CSV', 'Export CSV')}
             </Button>
@@ -301,6 +371,58 @@ export default function Logs({ servers }: { servers: Servers }) {
           )}
         </Load>
       </Panel>
+      {live && (
+        <Panel title={t('实时日志流', 'Live log stream')} extra={<Tag color="processing">{t('SSE 实时', 'SSE live')}</Tag>}>
+          {liveItems.length ? (
+            <Table<Log>
+              size="small"
+              scroll={{ x: 740 }}
+              rowKey="id"
+              pagination={false}
+              dataSource={liveItems}
+              columns={[
+                { title: t('时间', 'Time'), dataIndex: 'time', width: 173, render: date },
+                {
+                  title: t('级别', 'Level'),
+                  dataIndex: 'level',
+                  width: 90,
+                  render: (level: string) => (
+                    <Tag color={level === 'warn' ? 'orange' : level === 'error' ? 'red' : 'blue'}>{level}</Tag>
+                  ),
+                },
+                { title: t('组件', 'Component'), dataIndex: 'source', width: 115 },
+                {
+                  title: t('消息', 'Message'),
+                  render: (_, l) => (
+                    <div className="break">
+                      {highlight(l.message, appliedKeyword)}
+                      <br />
+                      <small>{l.requestId}</small>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          ) : (
+            <Blank text={t('等待新日志…', 'Waiting for new logs…')} />
+          )}
+        </Panel>
+      )}
+      <Modal
+        open={presetOpen}
+        title={t('保存筛选预设', 'Save filter preset')}
+        okText={t('保存', 'Save')}
+        cancelText={t('取消', 'Cancel')}
+        onCancel={() => showPreset(false)}
+        onOk={savePreset}
+      >
+        <Input
+          aria-label={t('预设名称', 'Preset name')}
+          value={presetName}
+          onChange={(e) => setPresetName(e.target.value)}
+          placeholder={t('例如：错误日志', 'e.g. Errors')}
+        />
+      </Modal>
       {open && <Load query={settings}>{(s) => <Editor initial={s} close={() => show(false)} />}</Load>}
     </>
   )
