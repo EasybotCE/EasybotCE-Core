@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"easybot/internal/application"
+	"easybot/internal/model"
 	"easybot/internal/store"
 )
 
@@ -123,6 +125,107 @@ func (s *server) exportLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// matchesLogFilter 与持久层/内存缓冲筛选语义一致，用于实时 SSE 流。
+func matchesLogFilter(entry model.LogEntry, filter store.LogFilter) bool {
+	if filter.ServerID != "" && !strings.Contains(entry.Message, `"server_id"="`+filter.ServerID+`"`) {
+		return false
+	}
+	if filter.AdapterID != "" && !strings.Contains(entry.Message, `"adapter_id"="`+filter.AdapterID+`"`) && !strings.Contains(entry.Message, `"adapter"="`+filter.AdapterID+`"`) {
+		return false
+	}
+	if filter.Level != "" && entry.Level != filter.Level {
+		return false
+	}
+	if len(filter.Levels) > 0 {
+		found := false
+		for _, level := range filter.Levels {
+			if entry.Level == level {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	if filter.Component != "" && entry.Source != filter.Component {
+		return false
+	}
+	if filter.RequestID != "" && entry.RequestID != filter.RequestID {
+		return false
+	}
+	if filter.Query != "" && !strings.Contains(strings.ToLower(entry.Message), strings.ToLower(filter.Query)) {
+		return false
+	}
+	if filter.From != nil && entry.Time.Before(*filter.From) {
+		return false
+	}
+	if filter.To != nil && !entry.Time.Before(*filter.To) {
+		return false
+	}
+	return true
+}
+
+// streamLogs 以 SSE 推送实时运行日志（内存缓冲中新增且匹配筛选条件的条目）。
+// 事件为单条 LogEntry JSON；注释行作为保活。客户端断开或长时间无数据时结束。
+func (s *server) streamLogs(w http.ResponseWriter, r *http.Request) {
+	filter, err := parseLogFilter(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	seen := map[string]bool{}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			_, _ = w.Write([]byte(": ping\n\n"))
+			flusher.Flush()
+		case <-ticker.C:
+			entries := s.logs.Recent(500)
+			sent := false
+			// Recent 按最新在前返回；倒序发送使客户端按时间顺序追加。
+			for i := len(entries) - 1; i >= 0; i-- {
+				entry := entries[i]
+				if seen[entry.ID] || !matchesLogFilter(entry, filter) {
+					continue
+				}
+				seen[entry.ID] = true
+				if len(seen) > 4000 {
+					seen = map[string]bool{entry.ID: true}
+				}
+				data, marshalErr := json.Marshal(entry)
+				if marshalErr != nil {
+					continue
+				}
+				if _, writeErr := w.Write([]byte("data: " + string(data) + "\n\n")); writeErr != nil {
+					return
+				}
+				sent = true
+			}
+			if sent {
+				flusher.Flush()
+			}
+		}
+	}
 }
 
 func (s *server) logStatus(w http.ResponseWriter, r *http.Request) {

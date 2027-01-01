@@ -24,11 +24,12 @@ var maxModuleUploadBytes int64 = 128 << 20
 // ModuleFile 描述 plugins 或 mods 目录下的一个文件。禁用状态通过 .disabled
 // 后缀表示，不修改文件内容。
 type ModuleFile struct {
-	Name      string    `json:"name"`
-	Directory string    `json:"directory"`
-	Enabled   bool      `json:"enabled"`
-	Size      int64     `json:"size"`
-	Modified  time.Time `json:"modifiedAt"`
+	Name      string          `json:"name"`
+	Directory string          `json:"directory"`
+	Enabled   bool            `json:"enabled"`
+	Size      int64           `json:"size"`
+	Modified  time.Time       `json:"modifiedAt"`
+	Meta      *ModuleMetadata `json:"meta,omitempty"`
 }
 
 // DefaultModuleDirectory 返回该核心默认的插件/模组目录。
@@ -169,7 +170,7 @@ func (m *Manager) ListModules(ctx context.Context, id, kind string) ([]ModuleFil
 			continue
 		}
 		_, disabled := enabledModuleName(name)
-		out = append(out, ModuleFile{Name: name, Directory: kind, Enabled: !disabled, Size: info.Size(), Modified: info.ModTime().UTC()})
+		out = append(out, ModuleFile{Name: name, Directory: kind, Enabled: !disabled, Size: info.Size(), Modified: info.ModTime().UTC(), Meta: moduleMetadata(path)})
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
 	return out, nil
