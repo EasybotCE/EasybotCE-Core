@@ -13,9 +13,9 @@
 
 ## 核心目录和 Bridge 制品
 
-核心版本来自 PaperMC、FabricMC、QuiltMC、PurpurMC、MinecraftForge、NeoForged 和 BungeeCord 的上游目录。上游请求失败时页面显示真实错误，Core 不伪造版本。
+核心版本来自 PaperMC、FabricMC、QuiltMC、PurpurMC、LeafMC、MinecraftForge、NeoForged 和 BungeeCord 的上游目录。上游请求失败时页面显示真实错误，Core 不伪造版本。
 
-Bridge 制品按照核心类型下载到运行目录。Bukkit 系列放在 `plugins`，Fabric、Forge、NeoForge 和 Quilt 放在 `mods`，Velocity 放在 `plugins`。当前制品站为 `https://files.inectar.cn/`，运行时使用 `/d/` 下载地址，不把制品写入仓库。安装阶段会写入当前 Core 的 WebSocket 地址 `ws://127.0.0.1:26991/bridge` 和每台服务器独立的令牌。
+Bridge 制品按照核心类型下载到运行目录。Bukkit 系列（Paper、Purpur、Leaf）放在 `plugins`，Fabric、Forge、NeoForge 和 Quilt 放在 `mods`，Velocity 放在 `plugins`。当前制品站为 `https://files.inectar.cn/`，运行时使用 `/d/` 下载地址，不把制品写入仓库。安装阶段会写入当前 Core 的 WebSocket 地址 `ws://127.0.0.1:26991/bridge` 和每台服务器独立的令牌。
 
 当制品站没有所选 Minecraft 版本的匹配文件时，安装任务会失败并保留错误原因，避免把未兼容的插件静默装入服务器。BungeeCord 当前没有可用 Bridge 制品，安装会退化为普通本机托管，不建立长连接，也不会提供玩家事件、聊天、绑定和在线玩家等游戏内能力。页面会明确显示该状态。BungeeCord 仍可使用核心下载、Java 管理、启动、停止、重启、控制台、备份、恢复和删除。
 

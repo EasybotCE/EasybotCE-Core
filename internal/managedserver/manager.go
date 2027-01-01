@@ -1110,7 +1110,7 @@ func (m *Manager) deployBridge(ctx context.Context, dir string, req InstallReque
 
 func resolveBridgeArtifact(ctx context.Context, core, minecraft string) (string, error) {
 	core = strings.ToLower(strings.TrimSpace(core))
-	if core == "paper" || core == "purpur" {
+	if core == "paper" || core == "purpur" || core == "leaf" {
 		return "https://files.inectar.cn/d/easybot_bukkit/EasyBot-2.4.0.jar", nil
 	}
 	if core == "velocity" {
@@ -1162,7 +1162,7 @@ func writeBridgeConfig(dir, core, token string) error {
 	if url == "" {
 		url = "ws://127.0.0.1:26991/bridge"
 	}
-	if core == "paper" || core == "purpur" {
+	if core == "paper" || core == "purpur" || core == "leaf" {
 		config := "service:\n  url: \"" + url + "\"\n  token: \"" + token + "\"\n"
 		path := filepath.Join(dir, "plugins", "EasyBot", "config.yml")
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -1315,7 +1315,7 @@ func download(ctx context.Context, raw string, dst io.Writer, progress func(int6
 	}
 }
 func trustedHost(host string) bool {
-	for _, allowed := range []string{"api.papermc.io", "fill.papermc.io", "fill-data.papermc.io", "meta.fabricmc.net", "meta.quiltmc.org", "maven.quiltmc.org", "api.purpurmc.org", "api.adoptium.net", "maven.minecraftforge.net", "maven.neoforged.net", "ci.md-5.net", "files.minecraftforge.net", "files.inectar.cn", "github.com", "objects.githubusercontent.com", "aka.ms"} {
+	for _, allowed := range []string{"api.papermc.io", "fill.papermc.io", "fill-data.papermc.io", "meta.fabricmc.net", "meta.quiltmc.org", "maven.quiltmc.org", "api.purpurmc.org", "api.leafmc.one", "dl-data.leafmc.one", "api.adoptium.net", "maven.minecraftforge.net", "maven.neoforged.net", "ci.md-5.net", "files.minecraftforge.net", "files.inectar.cn", "github.com", "objects.githubusercontent.com", "aka.ms"} {
 		if host == allowed || strings.HasSuffix(host, "."+allowed) {
 			return true
 		}
