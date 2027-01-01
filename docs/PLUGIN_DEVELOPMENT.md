@@ -75,7 +75,7 @@ module.exports = { loaded: true }
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers` |
 | `route` | `route.list()` | 只读当前服务器参与（作为来源或目标）的消息连接和玩家连接配置；不含网关密钥 |
 | `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)` | 只作用于插件所在服务器。启停/重启/备份/恢复仅限本机托管服务器并异步受理；远程服务器通过 Bridge 发送聊天/执行指令 |
-| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；启停/重启异步受理，`test` 同步返回测试结果 |
+| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`sendMarkdown(adapterId, peerType, peerId, content, reference)`、`sendMedia(adapterId, peerType, peerId, fileInfo, reference)`、`sendCard(adapterId, peerType, peerId, card, reference)`、`uploadMedia(adapterId, peerType, peerId, fileType, url)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；启停/重启异步受理，`test` 同步返回测试结果；Markdown/富媒体/卡片/媒体上传仅 QQ 官方 Bot |
 
 未授予的接口以惰性桩安装：调用不会抛错也不会产生效果，因此探测可选能力的插件不会在加载期崩溃。
 
@@ -202,13 +202,18 @@ adapter.start(adapterId)                 // 异步启动/恢复连接 {accepted:
 adapter.stop(adapterId)                  // 异步停止
 adapter.restart(adapterId)               // 异步重启
 adapter.test(adapterId)                  // 同步验证连接参数与鉴权
+adapter.sendMarkdown(adapterId, 'group', groupId, '# 标题', reference?)   // QQ 官方 Bot，msg_type=2
+adapter.sendMedia(adapterId, 'group', groupId, fileInfo, reference?)      // QQ 官方 Bot，msg_type=7
+adapter.sendCard(adapterId, 'group', groupId, {type:'tuwen', content:{...}}, reference?) // msg_type=8
+adapter.uploadMedia(adapterId, 'group', groupId, 1, 'https://example.com/a.png') // URL 上传返回 {fileInfo,fileUuid,ttl}
 ```
 
 - `server.start/stop/restart/backup/restore` 与 `adapter.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表操作完成；请随后用 `server.status()` / `adapter.list()` 轮询，或订阅 `server.process.*` 事件。异步操作失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
 - `server.backups` 与 `server.restore` 仅限本机托管服务器；恢复前会校验备份文件存在且为单个 `.zip` 文件名。备份与恢复会先停止服务器，可能耗时较长。
 - `adapter.test` 同步返回测试结果，受插件 VM 执行超时（默认 2 秒）约束，网络较慢时可能超时。
 - `server.console` 在托管服务器上要求进程正在运行；在远程服务器上通过 Bridge 执行，等待插件回执。单条指令最多 1000 字节且不能包含换行。
-- `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）以及适配器连接控制要求适配器已关联当前服务器；`members`、`send`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
+- `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）以及适配器连接控制要求适配器已关联当前服务器；`members`、`send`、`sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
+- `sendMarkdown`/`sendMedia`/`sendCard`/`uploadMedia` 仅支持 QQ 官方 Bot；`sendMedia`、`sendCard`、`uploadMedia` 仅支持群聊/单聊，`sendMarkdown` 另支持频道。`uploadMedia` 当前只支持公网 URL 上传，返回 `fileInfo` 供 `sendMedia` 使用；`sendCard` 校验 `tuwen` 卡片的标题/描述/https 链接限制。群与单聊上传的文件不可跨场景使用。
 - OneBot 11 白名单动作：`get_login_info`、`get_status`、`get_version_info`、`get_group_list`、`get_group_info`、`get_group_member_list`、`get_group_member_info`、`get_friend_list`、`get_stranger_info`、`send_group_msg`、`send_private_msg`、`send_msg`、`delete_msg`、`set_group_ban`、`set_group_kick`。其他动作会被拒绝。
 - 所有接口都受插件 VM 单次执行超时（默认 2 秒）约束；耗时较长的平台请求可能超时失败，服务器与适配器的连接控制已改为异步受理以避免阻塞。
 - 仍未向插件开放服务器安装、升级、删除与进程配置修改；这些操作继续通过管理 HTTP API/控制台完成。

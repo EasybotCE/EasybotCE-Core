@@ -45,7 +45,7 @@ Core 原生清单使用 UTF-8 JSON，文件名为 `manifest.json`。`schemaVersi
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers`，未知键拒绝 |
 | `route` | `route.list()` | 只读当前服务器作为来源或目标的连接配置；移除网关密钥 |
 | `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)` | 仅作用于当前服务器；本机进程启停/备份/恢复仅限托管服务器且异步受理，进程事件见 `server.process.*` |
-| `adapter` | `adapter.list()`、`groups()`、`members()`、`send()`、`recall()`、`info()`、`friends()`、`onebot()`、`start()`、`stop()`、`restart()`、`test()` | 仅限与当前服务器关联的 QQ 官方 Bot / OneBot 11 适配器与会话；OneBot 动作有白名单 |
+| `adapter` | `adapter.list()`、`groups()`、`members()`、`send()`、`sendMarkdown()`、`sendMedia()`、`sendCard()`、`uploadMedia()`、`recall()`、`info()`、`friends()`、`onebot()`、`start()`、`stop()`、`restart()`、`test()` | 仅限与当前服务器关联的 QQ 官方 Bot / OneBot 11 适配器与会话；OneBot 动作有白名单；扩展消息与 URL 媒体上传仅 QQ 官方 Bot |
 
 ## 运行环境与所有权
 

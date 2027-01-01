@@ -151,7 +151,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 - [OneBot 11](https://github.com/botuniverse/onebot-11/blob/master/api/public.md) 使用数字 `group_id` 与 `user_id`。预览调用 `get_group_member_list`，执行前分别用 `get_group_member_info` 和 `no_cache:true` 复查机器人和成员。移除使用 `set_group_kick`，`reject_add_request:false`。标准没有通用机器人标记，保护本机已识别账号及协议端标记的机器人，其余请加入豁免。
 - [QQ 官方群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 使用 OpenID 和游标分页。列表及详情需白名单（11253）。[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) 必须明确授权 `remove_member`。[移除接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html) 每次提交一人，便于核对回执。40103011 表示管理端未启用，40103012 表示群主未授权。平台限流时不自动重试移除。
 - [Satori](https://satori.chat/zh-CN/introduction.html) 为后续协议参考，当前未接入。
-- 消息撤回、群/频道信息与 OneBot 常用动作既可通过管理 HTTP 接口调用（见路由索引中的 `/api/v1/adapter/{id}/recall`、`/info`、`/friends`、`/onebot`、`/group-ban`、`/group-kick`），也可通过插件宿主 `adapter` 权限调用；细节和限制见 [社交接入说明](SOCIAL_STAGE.md#扩展管理与协议适配动作) 与 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。
+- 消息撤回、群/频道信息、OneBot 常用动作以及 QQ 官方 Bot Markdown/富媒体/图文卡片消息和 URL 媒体上传，既可通过管理 HTTP 接口调用（见路由索引中的 `/api/v1/adapter/{id}/recall`、`/info`、`/friends`、`/onebot`、`/group-ban`、`/group-kick`、`/send-markdown`、`/send-media`、`/send-card`、`/upload-media`），也可通过插件宿主 `adapter` 权限调用；细节和限制见 [社交接入说明](SOCIAL_STAGE.md#扩展管理与协议适配动作) 与 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。
 
 ### 旧命令迁移
 
@@ -448,6 +448,10 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `POST /api/v1/adapter/{id}/onebot` | 执行 OneBot 11 白名单动作，body `{action, params}`；拒绝白名单外动作（400/409） |
 | `POST /api/v1/adapter/{id}/group-ban` | OneBot 11 群禁言，body `{groupId, userId, duration}`，`duration` 为秒（0–2592000） |
 | `POST /api/v1/adapter/{id}/group-kick` | OneBot 11 移除群成员，body `{groupId, userId, rejectAddRequest?}` |
+| `POST /api/v1/adapter/{id}/send-markdown` | QQ 官方 Bot Markdown 消息，body `{peerType, peerId, content, messageId?}`；`peerType` 为 group/private/channel，`messageId` 为被回复消息 ID |
+| `POST /api/v1/adapter/{id}/send-media` | QQ 官方 Bot 富媒体消息，body `{peerType, peerId, fileInfo, messageId?}`；`fileInfo` 来自上传接口，`peerType` 为 group/private |
+| `POST /api/v1/adapter/{id}/send-card` | QQ 官方 Bot 图文卡片消息，body `{peerType, peerId, card, messageId?}`；`card.type` 为 `tuwen`，`content` 需含 `title`/`description`/`url`/`pic_url`（后两者为 https） |
+| `POST /api/v1/adapter/{id}/upload-media` | QQ 官方 Bot URL 上传媒体，body `{peerType, peerId, fileType, url}`；`fileType` 为 1 图片/2 视频/3 语音/4 文件，返回 `{fileUuid, fileInfo, ttl}` |
 | `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道；仅含适配器侧的发现与会话基本资料，不含启用或命令开关 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
@@ -590,7 +594,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 
 - `grantedPermissions` 必须是插件声明权限的子集，否则返回错误。
 - 未授予的宿主 API 以惰性桩安装，调用无效果。
-- 除 `log/events/config/storage/http/ui/command/player/binding/query` 外，`route`、`server`、`adapter` 权限分别开放只读路由、当前服务器状态与受控生命周期、与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理接口；接口与限制见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。插件侧 `server.start/stop/restart/backup/restore` 与 `adapter.start/stop/restart` 异步受理，不返回操作完成结果；`server.backups/backups` 可查看备份，`adapter.test` 同步返回测试结果。插件事件新增 `adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started/stopped/failed`。
+- 除 `log/events/config/storage/http/ui/command/player/binding/query` 外，`route`、`server`、`adapter` 权限分别开放只读路由、当前服务器状态与受控生命周期、与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理接口；接口与限制见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。插件侧 `server.start/stop/restart/backup/restore` 与 `adapter.start/stop/restart` 异步受理，不返回操作完成结果；`server.backups/backups` 可查看备份，`adapter.test` 同步返回测试结果；`adapter` 另开放 `sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia`（仅 QQ 官方 Bot）。插件事件新增 `adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started/stopped/failed`。
 - `allowedHosts` 归一化为小写并按字母排序；空白名单等于禁止全部网络访问。
 - 服务器必须存在且启用，否则拒绝绑定。
 
