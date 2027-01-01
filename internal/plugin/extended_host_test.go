@@ -114,6 +114,22 @@ func (s *stubAdapterAPI) Test(_ context.Context, serverID, adapterID string) (ma
 	s.log("test:"+adapterID, serverID)
 	return map[string]any{"connected": true, "adapterId": adapterID}, nil
 }
+func (s *stubAdapterAPI) SendMarkdown(_ context.Context, serverID, adapterID, peerType, peerID, content, reference string) (string, error) {
+	s.log("sendMarkdown:"+adapterID+":"+peerType+":"+peerID+":"+content+":"+reference, serverID)
+	return "md-1", nil
+}
+func (s *stubAdapterAPI) SendMedia(_ context.Context, serverID, adapterID, peerType, peerID, fileInfo, reference string) (string, error) {
+	s.log("sendMedia:"+adapterID+":"+peerType+":"+peerID+":"+fileInfo+":"+reference, serverID)
+	return "media-1", nil
+}
+func (s *stubAdapterAPI) SendCard(_ context.Context, serverID, adapterID, peerType, peerID string, card map[string]any, reference string) (string, error) {
+	s.log("sendCard:"+adapterID+":"+peerType+":"+peerID+":"+reference, serverID)
+	return "card-1", nil
+}
+func (s *stubAdapterAPI) UploadMedia(_ context.Context, serverID, adapterID, peerType, peerID string, fileType int, fileURL string) (map[string]any, error) {
+	s.log("uploadMedia:"+adapterID+":"+peerType+":"+peerID+":"+fileURL, serverID)
+	return map[string]any{"fileInfo": "fi-1", "fileType": fileType}, nil
+}
 
 func TestGojaExtendedHostAPIsRequirePermission(t *testing.T) {
 	root := t.TempDir()
@@ -132,13 +148,25 @@ func TestGojaExtendedHostAPIsRequirePermission(t *testing.T) {
 	}
 	defer stop()
 	value, err := evalJS(t, runtime, "demo", "server-a",
-		`[route.list().length, server.status() === null, server.start() === null, server.backup() === null, server.backups() === null, server.restore("b.zip") === null, adapter.list().length, adapter.send("a","group","1","x") === null, adapter.onebot("a","get_status",{}) === null, adapter.start("a") === null, adapter.stop("a") === null, adapter.restart("a") === null, adapter.test("a") === null]`)
+		`[route.list().length, server.status() === null, server.start() === null, server.backup() === null, server.backups() === null, server.restore("b.zip") === null, adapter.list().length, adapter.send("a","group","1","x") === null, adapter.onebot("a","get_status",{}) === null, adapter.start("a") === null, adapter.stop("a") === null, adapter.restart("a") === null, adapter.test("a") === null, adapter.sendMarkdown("a","group","1","# hi","") === null, adapter.sendMedia("a","group","1","fi","") === null, adapter.sendCard("a","group","1",{type:"tuwen"},"") === null, adapter.uploadMedia("a","group","1",1,"https://example.com/a.png") === null]`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	list, _ := value.([]any)
-	if len(list) != 13 || list[0] != float64(0) || list[1] != true || list[2] != true || list[3] != true || list[4] != true || list[5] != true || list[6] != float64(0) || list[7] != true || list[8] != true || list[9] != true || list[10] != true || list[11] != true || list[12] != true {
-		t.Fatalf("ungranted extended APIs not inert: %#v", value)
+	if len(list) != 17 {
+		t.Fatalf("ungranted extended APIs: %#v", value)
+	}
+	for i, item := range list {
+		switch i {
+		case 0, 6:
+			if item != float64(0) {
+				t.Fatalf("ungranted extended API %d = %#v", i, item)
+			}
+		default:
+			if item != true {
+				t.Fatalf("ungranted extended API %d = %#v", i, item)
+			}
+		}
 	}
 	if routes.calls != 0 || len(servers.stubbedCalls) != 0 || len(adapters.calls) != 0 {
 		t.Fatalf("backend invoked without permission: route=%d server=%v adapter=%v", routes.calls, servers.stubbedCalls, adapters.calls)
@@ -197,7 +225,7 @@ func TestGojaExtendedHostAPIsUseInjectedServerScope(t *testing.T) {
 	}
 
 	if _, err = evalJS(t, runtime, "demo", "server-a",
-		`adapter.list(); adapter.groups("adapter-1"); adapter.members("adapter-1","100"); adapter.send("adapter-1","group","100","hi"); adapter.recall("adapter-1","group","100","m1"); adapter.info("adapter-1","group","100"); adapter.friends("adapter-1"); adapter.onebot("adapter-1","get_status",{flag:true}); adapter.start("adapter-1"); adapter.stop("adapter-1"); adapter.restart("adapter-1"); adapter.test("adapter-1")`); err != nil {
+		`adapter.list(); adapter.groups("adapter-1"); adapter.members("adapter-1","100"); adapter.send("adapter-1","group","100","hi"); adapter.recall("adapter-1","group","100","m1"); adapter.info("adapter-1","group","100"); adapter.friends("adapter-1"); adapter.onebot("adapter-1","get_status",{flag:true}); adapter.start("adapter-1"); adapter.stop("adapter-1"); adapter.restart("adapter-1"); adapter.test("adapter-1"); adapter.sendMarkdown("adapter-1","group","100","# hi","ref1"); adapter.sendMedia("adapter-1","group","100","FI","ref2"); adapter.sendCard("adapter-1","group","100",{type:"tuwen",content:{}},"ref3"); adapter.uploadMedia("adapter-1","group","100",1,"https://example.com/a.png")`); err != nil {
 		t.Fatal(err)
 	}
 	wantAdapterCalls := []string{
@@ -205,6 +233,8 @@ func TestGojaExtendedHostAPIsUseInjectedServerScope(t *testing.T) {
 		"send:adapter-1:group:100:hi:server-a", "recall:adapter-1:group:100:m1:server-a",
 		"info:adapter-1:group:100:server-a", "friends:adapter-1:server-a", "onebot:adapter-1:get_status:server-a",
 		"start:adapter-1:server-a", "stop:adapter-1:server-a", "restart:adapter-1:server-a", "test:adapter-1:server-a",
+		"sendMarkdown:adapter-1:group:100:# hi:ref1:server-a", "sendMedia:adapter-1:group:100:FI:ref2:server-a",
+		"sendCard:adapter-1:group:100:ref3:server-a", "uploadMedia:adapter-1:group:100:https://example.com/a.png:server-a",
 	}
 	if len(adapters.calls) != len(wantAdapterCalls) {
 		t.Fatalf("adapter calls = %v", adapters.calls)

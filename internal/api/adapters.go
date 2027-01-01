@@ -263,6 +263,110 @@ func (s *server) adapterGroupBan(w http.ResponseWriter, r *http.Request) {
 }
 
 // adapterGroupKick 移除 OneBot 11 群成员。
+// adapterSendMarkdown 发送 QQ 官方 Bot Markdown 消息（群聊/单聊/频道）。
+func (s *server) adapterSendMarkdown(w http.ResponseWriter, r *http.Request) {
+	if !s.extendedAdapter(w) {
+		return
+	}
+	var body struct {
+		PeerType  string `json:"peerType"`
+		PeerID    string `json:"peerId"`
+		Content   string `json:"content"`
+		MessageID string `json:"messageId"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if !validAdapterPeerType(body.PeerType) || body.PeerID == "" || body.Content == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "peerType, peerId and content are required"})
+		return
+	}
+	messageID, err := s.adapterManager.SendMarkdown(r.Context(), r.PathValue("id"), body.PeerType, body.PeerID, body.Content, body.MessageID)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"messageId": messageID})
+}
+
+// adapterSendMedia 使用已上传的 file_info 发送 QQ 官方 Bot 富媒体消息。
+func (s *server) adapterSendMedia(w http.ResponseWriter, r *http.Request) {
+	if !s.extendedAdapter(w) {
+		return
+	}
+	var body struct {
+		PeerType  string `json:"peerType"`
+		PeerID    string `json:"peerId"`
+		FileInfo  string `json:"fileInfo"`
+		MessageID string `json:"messageId"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if (body.PeerType != "group" && body.PeerType != "private") || body.PeerID == "" || body.FileInfo == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "group/private peerType, peerId and fileInfo are required"})
+		return
+	}
+	messageID, err := s.adapterManager.SendMedia(r.Context(), r.PathValue("id"), body.PeerType, body.PeerID, body.FileInfo, body.MessageID)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"messageId": messageID})
+}
+
+// adapterSendCard 发送 QQ 官方 Bot 图文卡片消息（仅群聊/单聊）。
+func (s *server) adapterSendCard(w http.ResponseWriter, r *http.Request) {
+	if !s.extendedAdapter(w) {
+		return
+	}
+	var body struct {
+		PeerType  string         `json:"peerType"`
+		PeerID    string         `json:"peerId"`
+		Card      map[string]any `json:"card"`
+		MessageID string         `json:"messageId"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if (body.PeerType != "group" && body.PeerType != "private") || body.PeerID == "" || len(body.Card) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "group/private peerType, peerId and card are required"})
+		return
+	}
+	messageID, err := s.adapterManager.SendCard(r.Context(), r.PathValue("id"), body.PeerType, body.PeerID, body.Card, body.MessageID)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"messageId": messageID})
+}
+
+// adapterUploadMedia 通过公网 URL 上传 QQ 官方 Bot 媒体文件并返回 file_info。
+func (s *server) adapterUploadMedia(w http.ResponseWriter, r *http.Request) {
+	if !s.extendedAdapter(w) {
+		return
+	}
+	var body struct {
+		PeerType string `json:"peerType"`
+		PeerID   string `json:"peerId"`
+		FileType int    `json:"fileType"`
+		URL      string `json:"url"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if (body.PeerType != "group" && body.PeerType != "private") || body.PeerID == "" || body.URL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "group/private peerType, peerId and url are required"})
+		return
+	}
+	result, err := s.adapterManager.UploadMedia(r.Context(), r.PathValue("id"), body.PeerType, body.PeerID, body.FileType, body.URL)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *server) adapterGroupKick(w http.ResponseWriter, r *http.Request) {
 	if !s.extendedAdapter(w) {
 		return

@@ -379,6 +379,7 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"list": empty, "groups": empty, "members": empty,
 			"send": noop, "recall": noop, "info": noop, "friends": empty, "onebot": noop,
 			"start": noop, "stop": noop, "restart": noop, "test": noop,
+			"sendMarkdown": noop, "sendMedia": noop, "sendCard": noop, "uploadMedia": noop,
 		})
 	}
 	if host.Permissions["command"] && host.Commands != nil {
@@ -560,6 +561,18 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			},
 			"test": func(adapterID string) (any, error) {
 				return host.Adapter.Test(callCtx(), host.ServerID, adapterID)
+			},
+			"sendMarkdown": func(adapterID, peerType, peerID, content, reference string) (any, error) {
+				return host.Adapter.SendMarkdown(callCtx(), host.ServerID, adapterID, peerType, peerID, content, reference)
+			},
+			"sendMedia": func(adapterID, peerType, peerID, fileInfo, reference string) (any, error) {
+				return host.Adapter.SendMedia(callCtx(), host.ServerID, adapterID, peerType, peerID, fileInfo, reference)
+			},
+			"sendCard": func(adapterID, peerType, peerID string, card map[string]any, reference string) (any, error) {
+				return host.Adapter.SendCard(callCtx(), host.ServerID, adapterID, peerType, peerID, card, reference)
+			},
+			"uploadMedia": func(adapterID, peerType, peerID string, fileType int, fileURL string) (any, error) {
+				return host.Adapter.UploadMedia(callCtx(), host.ServerID, adapterID, peerType, peerID, fileType, fileURL)
 			},
 		})
 	}

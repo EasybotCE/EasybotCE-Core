@@ -201,6 +201,11 @@ type AdapterAPI interface {
 	Stop(context.Context, string, string) (map[string]any, error)
 	Restart(context.Context, string, string) (map[string]any, error)
 	Test(context.Context, string, string) (map[string]any, error)
+	// QQ 官方 Bot 扩展消息：Markdown、富媒体、图文卡片与 URL 媒体上传。
+	SendMarkdown(context.Context, string, string, string, string, string, string) (string, error)
+	SendMedia(context.Context, string, string, string, string, string, string) (string, error)
+	SendCard(context.Context, string, string, string, string, map[string]any, string) (string, error)
+	UploadMedia(context.Context, string, string, string, string, int, string) (map[string]any, error)
 }
 type ConfigAPI interface {
 	Get(context.Context, string) (json.RawMessage, error)

@@ -74,6 +74,10 @@ type PluginAdapterRuntime interface {
 	Groups(context.Context, string) ([]map[string]any, error)
 	GroupMembers(context.Context, string, string) ([]model.Member, string, error)
 	Send(context.Context, string, string, string, string) (string, error)
+	SendMarkdown(context.Context, string, string, string, string, string) (string, error)
+	SendMedia(context.Context, string, string, string, string, string) (string, error)
+	SendCard(context.Context, string, string, string, map[string]any, string) (string, error)
+	UploadMedia(context.Context, string, string, string, int, string) (map[string]any, error)
 	Recall(context.Context, string, string, string, string) error
 	Info(context.Context, string, string, string) (map[string]any, error)
 	Friends(context.Context, string) ([]map[string]any, error)
@@ -776,4 +780,73 @@ func (a pluginAdapterAPI) Test(ctx context.Context, serverID, adapterID string) 
 		return map[string]any{}, nil
 	}
 	return result, nil
+}
+
+// SendMarkdown 发送 QQ 官方 Bot Markdown 消息；群/私聊/频道会话都必须关联当前服务器。
+func (a pluginAdapterAPI) SendMarkdown(ctx context.Context, serverID, adapterID, peerType, peerID, content, reference string) (string, error) {
+	if !validAdapterPeerType(peerType) {
+		return "", errors.New("会话类型必须是 group、private 或 channel")
+	}
+	if err := a.requireConversation(ctx, serverID, adapterID, peerType, peerID); err != nil {
+		return "", err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return "", err
+	}
+	return runtime.SendMarkdown(ctx, adapterID, peerType, peerID, content, reference)
+}
+
+func (a pluginAdapterAPI) SendMedia(ctx context.Context, serverID, adapterID, peerType, peerID, fileInfo, reference string) (string, error) {
+	if peerType != "group" && peerType != "private" {
+		return "", errors.New("富媒体消息仅支持 group 或 private")
+	}
+	if err := a.requireConversation(ctx, serverID, adapterID, peerType, peerID); err != nil {
+		return "", err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return "", err
+	}
+	return runtime.SendMedia(ctx, adapterID, peerType, peerID, fileInfo, reference)
+}
+
+func (a pluginAdapterAPI) SendCard(ctx context.Context, serverID, adapterID, peerType, peerID string, card map[string]any, reference string) (string, error) {
+	if peerType != "group" && peerType != "private" {
+		return "", errors.New("图文卡片消息仅支持 group 或 private")
+	}
+	if err := a.requireConversation(ctx, serverID, adapterID, peerType, peerID); err != nil {
+		return "", err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return "", err
+	}
+	return runtime.SendCard(ctx, adapterID, peerType, peerID, card, reference)
+}
+
+func (a pluginAdapterAPI) UploadMedia(ctx context.Context, serverID, adapterID, peerType, peerID string, fileType int, fileURL string) (map[string]any, error) {
+	if peerType != "group" && peerType != "private" {
+		return nil, errors.New("媒体上传仅支持 group 或 private")
+	}
+	if err := a.requireConversation(ctx, serverID, adapterID, peerType, peerID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	result, err := runtime.UploadMedia(ctx, adapterID, peerType, peerID, fileType, fileURL)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return map[string]any{}, nil
+	}
+	return result, nil
+}
+
+// validAdapterPeerType 与 API 层保持一致，供插件宿主与 HTTP 入口复用。
+func validAdapterPeerType(value string) bool {
+	return value == "group" || value == "private" || value == "channel"
 }

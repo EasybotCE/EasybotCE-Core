@@ -148,6 +148,22 @@ func (f *pluginAdapterFake) Test(_ context.Context, id string) (map[string]any, 
 	f.tested = append(f.tested, id)
 	return map[string]any{"connected": true}, nil
 }
+func (f *pluginAdapterFake) SendMarkdown(_ context.Context, id, kind, peer, content, reference string) (string, error) {
+	f.calls = append(f.calls, "sendMarkdown:"+id+":"+kind+":"+peer+":"+content+":"+reference)
+	return "md-1", nil
+}
+func (f *pluginAdapterFake) SendMedia(_ context.Context, id, kind, peer, fileInfo, reference string) (string, error) {
+	f.calls = append(f.calls, "sendMedia:"+id+":"+kind+":"+peer+":"+fileInfo+":"+reference)
+	return "media-1", nil
+}
+func (f *pluginAdapterFake) SendCard(_ context.Context, id, kind, peer string, card map[string]any, reference string) (string, error) {
+	f.calls = append(f.calls, "sendCard:"+id+":"+kind+":"+peer+":"+reference)
+	return "card-1", nil
+}
+func (f *pluginAdapterFake) UploadMedia(_ context.Context, id, kind, peer string, fileType int, fileURL string) (map[string]any, error) {
+	f.calls = append(f.calls, "uploadMedia:"+id+":"+kind+":"+peer+":"+fileURL)
+	return map[string]any{"fileInfo": "fi-1", "fileUuid": "fu-1", "ttl": 300}, nil
+}
 
 func newPluginHostFixture(t *testing.T) (*PluginHostBackend, *bridgeRuntimeFake, *pluginManagedFake, *pluginAdapterFake, map[string]string) {
 	t.Helper()
@@ -483,6 +499,34 @@ func TestPluginAdapterAPIScopesToLinkedConversations(t *testing.T) {
 	}
 	if _, err := adapterAPI.Test(ctx, serverA, adapterB); err == nil {
 		t.Fatal("adapter test for unlinked adapter accepted")
+	}
+	// QQ 官方 Bot 扩展消息同样受服务器会话关联约束。
+	if id, err := adapterAPI.SendMarkdown(ctx, serverA, adapterA, "group", "100", "# 标题", "ref1"); err != nil || id != "md-1" {
+		t.Fatalf("sendMarkdown = %q err=%v", id, err)
+	}
+	if _, err := adapterAPI.SendMarkdown(ctx, serverA, adapterA, "group", "200", "# 标题", ""); err == nil {
+		t.Fatal("sendMarkdown to unlinked conversation accepted")
+	}
+	if _, err := adapterAPI.SendMarkdown(ctx, serverA, adapterA, "bad", "100", "# 标题", ""); err == nil {
+		t.Fatal("sendMarkdown with invalid peer type accepted")
+	}
+	if id, err := adapterAPI.SendMedia(ctx, serverA, adapterA, "group", "100", "FI-1", "ref2"); err != nil || id != "media-1" {
+		t.Fatalf("sendMedia = %q err=%v", id, err)
+	}
+	if _, err := adapterAPI.SendMedia(ctx, serverA, adapterA, "channel", "100", "FI-1", ""); err == nil {
+		t.Fatal("sendMedia to channel accepted")
+	}
+	if id, err := adapterAPI.SendCard(ctx, serverA, adapterA, "group", "100", map[string]any{"type": "tuwen"}, "ref3"); err != nil || id != "card-1" {
+		t.Fatalf("sendCard = %q err=%v", id, err)
+	}
+	if _, err := adapterAPI.SendCard(ctx, serverA, adapterA, "private", "200", map[string]any{"type": "tuwen"}, ""); err == nil {
+		t.Fatal("sendCard to unlinked private conversation accepted")
+	}
+	if result, err := adapterAPI.UploadMedia(ctx, serverA, adapterA, "group", "100", 1, "https://example.com/a.png"); err != nil || result["fileInfo"] != "fi-1" {
+		t.Fatalf("uploadMedia = %#v err=%v", result, err)
+	}
+	if _, err := adapterAPI.UploadMedia(ctx, serverA, adapterA, "channel", "100", 1, "https://example.com/a.png"); err == nil {
+		t.Fatal("uploadMedia to channel accepted")
 	}
 	// 实际运行时的调用日志应当只包含已授权服务器的调用。
 	joined := strings.Join(adapters.calls, "|")
