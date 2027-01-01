@@ -2,8 +2,17 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
 
+	adaptertypes "easybot/internal/adapter/types"
+	"easybot/internal/bridge"
+	"easybot/internal/managedserver"
+	"easybot/internal/model"
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
 )
@@ -12,13 +21,62 @@ import (
 // Every call is scoped to the server the plugin runs under; the plugin cannot
 // choose a different server.
 type PluginHostBackend struct {
-	Store   RenderContextStore
-	Players PlayerListProvider
+	Store         RenderContextStore
+	Players       PlayerListProvider
+	Routes        PluginRouteStore
+	ServerRecords PluginServerStore
+	Bridges       PluginBridgeRuntime
+	Managed       PluginManagedRuntime
+	Adapters      PluginAdapterRuntime
+	Logger        *slog.Logger
+}
+
+// PluginRouteStore 读取路由记录；实现必须按 kind 返回记录而不附加全局缓存状态。
+type PluginRouteStore interface {
+	List(context.Context, string) ([]model.Record, error)
+}
+
+// PluginServerStore 提供服务器记录、适配器记录与服务器会话关联读取。
+type PluginServerStore interface {
+	Get(context.Context, string, string) (model.Record, error)
+	ServerGroupDirectory(context.Context, string) ([]model.ServerSocialGroup, error)
+	ServerSocialGroup(context.Context, string, string, string, string) (model.ServerSocialGroup, error)
+}
+
+// PluginBridgeRuntime 是桥接状态、广播与指令执行端口。
+type PluginBridgeRuntime interface {
+	Status(string) (bridge.Status, error)
+	SendToChat(string, string) error
+	RunCommand(context.Context, string, string, string) ([]byte, error)
+}
+
+// PluginManagedRuntime 是本机托管服务器进程管理端口。
+type PluginManagedRuntime interface {
+	List() ([]managedserver.Instance, error)
+	Start(context.Context, string) error
+	Stop(context.Context, string) error
+	Restart(context.Context, string) error
+	Command(string, string) error
+}
+
+// PluginAdapterRuntime 是 QQ 官方 Bot / OneBot 11 管理端口。
+type PluginAdapterRuntime interface {
+	Status(string) (adaptertypes.Status, error)
+	Groups(context.Context, string) ([]map[string]any, error)
+	GroupMembers(context.Context, string, string) ([]model.Member, string, error)
+	Send(context.Context, string, string, string, string) (string, error)
+	Recall(context.Context, string, string, string, string) error
+	Info(context.Context, string, string, string) (map[string]any, error)
+	Friends(context.Context, string) ([]map[string]any, error)
+	Action(context.Context, string, string, map[string]any) (map[string]any, error)
 }
 
 func (b PluginHostBackend) Player() plugin.PlayerAPI   { return pluginPlayerAPI{b} }
 func (b PluginHostBackend) Binding() plugin.BindingAPI { return pluginBindingAPI{b} }
 func (b PluginHostBackend) Query() plugin.QueryAPI     { return pluginQueryAPI{b} }
+func (b PluginHostBackend) Route() plugin.RouteAPI     { return pluginRouteAPI{b} }
+func (b PluginHostBackend) Server() plugin.ServerAPI   { return pluginServerAPI{b} }
+func (b PluginHostBackend) Adapter() plugin.AdapterAPI { return pluginAdapterAPI{b} }
 
 type pluginPlayerAPI struct{ backend PluginHostBackend }
 
@@ -86,4 +144,508 @@ func (a pluginQueryAPI) Query(ctx context.Context, serverID, key string) (any, e
 		return a.backend.Players.OnlinePlayers(ctx, serverID)
 	}
 	return nil, errors.New("unsupported query key")
+}
+
+// toJSONMap 把带 json 标签的 Go 结构转成脚本友好的小写键名对象。
+func toJSONMap(value any) (map[string]any, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// pluginRouteAPI 只返回当前服务器参与（作为来源或目标）的连接，并移除网关密钥。
+// 插件不能通过参数读取其他服务器的路由。
+type pluginRouteAPI struct{ backend PluginHostBackend }
+
+func (a pluginRouteAPI) List(ctx context.Context, serverID string) ([]map[string]any, error) {
+	if a.backend.Routes == nil || serverID == "" {
+		return []map[string]any{}, nil
+	}
+	records, err := a.backend.Routes.List(ctx, "routes")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(records))
+	for _, record := range records {
+		var route struct {
+			bridge.Route
+			Mode     string `json:"mode,omitempty"`
+			Bind     string `json:"bind,omitempty"`
+			Host     string `json:"host,omitempty"`
+			Address  string `json:"address,omitempty"`
+			Auth     string `json:"auth,omitempty"`
+			Forward  string `json:"forward,omitempty"`
+			Convert  bool   `json:"convert,omitempty"`
+			Protocol int    `json:"protocol,omitempty"`
+			Capture  *bool  `json:"capture,omitempty"`
+		}
+		if json.Unmarshal([]byte(record.Detail), &route) != nil {
+			continue
+		}
+		if route.ServerID != serverID && route.Target != serverID {
+			continue
+		}
+		kind := route.Kind
+		if kind == "" {
+			kind = "message"
+		}
+		events := route.Events
+		if events == nil {
+			events = []string{}
+		}
+		prefixes := route.ExcludePrefixes
+		if prefixes == nil {
+			prefixes = []string{}
+		}
+		row := map[string]any{
+			"id":              record.ID,
+			"type":            kind,
+			"enabled":         record.Enabled,
+			"serverId":        route.ServerID,
+			"targetServerId":  route.Target,
+			"adapterId":       route.AdapterID,
+			"groupId":         route.GroupID,
+			"direction":       route.Direction,
+			"events":          events,
+			"mcFormat":        route.MinecraftFmt,
+			"socialFormat":    route.SocialFmt,
+			"excludePrefixes": prefixes,
+		}
+		if kind == "player" {
+			row["mode"] = route.Mode
+			row["bind"] = route.Bind
+			row["host"] = route.Host
+			row["address"] = route.Address
+			row["auth"] = route.Auth
+			row["forward"] = route.Forward
+			row["convert"] = route.Convert
+			row["protocol"] = route.Protocol
+			if route.Capture != nil {
+				row["capture"] = *route.Capture
+			}
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// pluginServerAPI 暴露当前服务器的状态与受控生命周期操作。所有操作只使用宿主
+// 注入的 serverID；启动/停止/重启异步受理，避免长时间阻塞插件虚拟机。
+type pluginServerAPI struct{ backend PluginHostBackend }
+
+func serverDetailMode(detail string) string {
+	var d struct {
+		Mode string `json:"mode"`
+	}
+	_ = json.Unmarshal([]byte(detail), &d)
+	return d.Mode
+}
+
+func (a pluginServerAPI) record(ctx context.Context, serverID string) (model.Record, error) {
+	if a.backend.ServerRecords == nil {
+		return model.Record{}, errors.New("服务器存储不可用")
+	}
+	return a.backend.ServerRecords.Get(ctx, "servers", serverID)
+}
+
+func (a pluginServerAPI) requireManaged(ctx context.Context, serverID string, needEnabled bool) error {
+	if a.backend.Managed == nil {
+		return errors.New("本机托管运行时不可用")
+	}
+	record, err := a.record(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	if serverDetailMode(record.Detail) != "managed" {
+		return errors.New("当前服务器为远程接入模式，不支持本机进程操作")
+	}
+	if needEnabled && !record.Enabled {
+		return errors.New("服务器已停用")
+	}
+	return nil
+}
+
+func (a pluginServerAPI) background(serverID, operation string, timeout time.Duration, run func(context.Context) error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if err := run(ctx); err != nil && a.backend.Logger != nil {
+			a.backend.Logger.Warn("插件请求的服务器操作失败", "server_id", serverID, "operation", operation, "error", err)
+		}
+	}()
+}
+
+func (a pluginServerAPI) Status(ctx context.Context, serverID string) (map[string]any, error) {
+	record, err := a.record(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"serverId": serverID,
+		"name":     record.Name,
+		"enabled":  record.Enabled,
+		"managed":  serverDetailMode(record.Detail) == "managed",
+	}
+	if a.backend.Bridges != nil {
+		if status, err := a.backend.Bridges.Status(serverID); err == nil {
+			if m, e := toJSONMap(status); e == nil {
+				out["bridge"] = m
+			}
+		}
+	}
+	if a.backend.Managed != nil && out["managed"] == true {
+		if list, err := a.backend.Managed.List(); err == nil {
+			for _, instance := range list {
+				if instance.ServerID != serverID {
+					continue
+				}
+				if m, e := toJSONMap(instance); e == nil {
+					out["instance"] = m
+				}
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (a pluginServerAPI) Start(ctx context.Context, serverID string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, true); err != nil {
+		return nil, err
+	}
+	a.background(serverID, "start", 30*time.Second, func(c context.Context) error { return a.backend.Managed.Start(c, serverID) })
+	return map[string]any{"accepted": true, "async": true, "operation": "start", "serverId": serverID}, nil
+}
+
+func (a pluginServerAPI) Stop(ctx context.Context, serverID string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	a.background(serverID, "stop", 30*time.Second, func(c context.Context) error { return a.backend.Managed.Stop(c, serverID) })
+	return map[string]any{"accepted": true, "async": true, "operation": "stop", "serverId": serverID}, nil
+}
+
+func (a pluginServerAPI) Restart(ctx context.Context, serverID string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, true); err != nil {
+		return nil, err
+	}
+	a.background(serverID, "restart", 45*time.Second, func(c context.Context) error { return a.backend.Managed.Restart(c, serverID) })
+	return map[string]any{"accepted": true, "async": true, "operation": "restart", "serverId": serverID}, nil
+}
+
+// Console 在托管服务器上写入进程标准输入，在远程接入服务器上通过 Bridge
+// RUN_COMMAND 以控制台身份执行。它不经过宿主 shell。
+func (a pluginServerAPI) Console(ctx context.Context, serverID, command string) (map[string]any, error) {
+	command = strings.TrimSpace(command)
+	if command == "" || len(command) > 1000 || strings.ContainsAny(command, "\r\n") {
+		return nil, errors.New("指令必须为 1-1000 字节的单行文本")
+	}
+	record, err := a.record(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	if !record.Enabled {
+		return nil, errors.New("服务器已停用")
+	}
+	if serverDetailMode(record.Detail) == "managed" {
+		if a.backend.Managed == nil {
+			return nil, errors.New("本机托管运行时不可用")
+		}
+		if err := a.backend.Managed.Command(serverID, command); err != nil {
+			return nil, err
+		}
+		return map[string]any{"serverId": serverID, "command": command, "accepted": true, "target": "managed-process"}, nil
+	}
+	if a.backend.Bridges == nil {
+		return nil, errors.New("Bridge 运行时不可用")
+	}
+	output, err := a.backend.Bridges.RunCommand(ctx, serverID, "", command)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"serverId": serverID, "command": command, "output": readableConsoleOutput(output)}, nil
+}
+
+func (a pluginServerAPI) SendChat(ctx context.Context, serverID, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" || len(text) > 2000 {
+		return errors.New("聊天文本必须为 1-2000 字节")
+	}
+	record, err := a.record(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	if !record.Enabled {
+		return errors.New("服务器已停用")
+	}
+	if a.backend.Bridges == nil {
+		return errors.New("Bridge 运行时不可用")
+	}
+	return a.backend.Bridges.SendToChat(serverID, text)
+}
+
+func (a pluginServerAPI) RunCommand(ctx context.Context, serverID, playerName, command string) (map[string]any, error) {
+	command = strings.TrimSpace(command)
+	if command == "" || len(command) > 1000 || strings.ContainsAny(command, "\r\n") {
+		return nil, errors.New("指令必须为 1-1000 字节的单行文本")
+	}
+	playerName = strings.TrimSpace(playerName)
+	if len(playerName) > 64 || strings.ContainsAny(playerName, "\r\n") {
+		return nil, errors.New("玩家名无效")
+	}
+	record, err := a.record(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	if !record.Enabled {
+		return nil, errors.New("服务器已停用")
+	}
+	if a.backend.Bridges == nil {
+		return nil, errors.New("Bridge 运行时不可用")
+	}
+	output, err := a.backend.Bridges.RunCommand(ctx, serverID, playerName, command)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"serverId": serverID, "playerName": playerName, "command": command, "output": readableConsoleOutput(output)}, nil
+}
+
+// pluginAdapterAPI 暴露与当前服务器关联的适配器与会话能力。只有与当前服务器
+// 建立关联的适配器或会话才可被查询和操作。
+type pluginAdapterAPI struct{ backend PluginHostBackend }
+
+func (a pluginAdapterAPI) linked(ctx context.Context, serverID string) ([]model.ServerSocialGroup, error) {
+	if a.backend.ServerRecords == nil {
+		return nil, errors.New("服务器存储不可用")
+	}
+	rows, err := a.backend.ServerRecords.ServerGroupDirectory(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.ServerSocialGroup, 0, len(rows))
+	for _, row := range rows {
+		if row.Linked {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func (a pluginAdapterAPI) requireAdapterLinked(ctx context.Context, serverID, adapterID string) error {
+	if adapterID == "" {
+		return errors.New("适配器 ID 不能为空")
+	}
+	rows, err := a.linked(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.AdapterID == adapterID {
+			return nil
+		}
+	}
+	return errors.New("适配器未关联当前服务器")
+}
+
+func (a pluginAdapterAPI) requireConversation(ctx context.Context, serverID, adapterID, peerType, peerID string) error {
+	if a.backend.ServerRecords == nil {
+		return errors.New("服务器存储不可用")
+	}
+	if peerID == "" || len(peerID) > 128 {
+		return errors.New("会话 ID 无效")
+	}
+	if _, err := a.backend.ServerRecords.ServerSocialGroup(ctx, serverID, adapterID, peerType, peerID); err != nil {
+		return errors.New("会话未关联当前服务器")
+	}
+	return nil
+}
+
+func (a pluginAdapterAPI) runtime() (PluginAdapterRuntime, error) {
+	if a.backend.Adapters == nil {
+		return nil, errors.New("适配器运行时不可用")
+	}
+	return a.backend.Adapters, nil
+}
+
+func (a pluginAdapterAPI) List(ctx context.Context, serverID string) ([]map[string]any, error) {
+	rows, err := a.linked(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	out := []map[string]any{}
+	for _, row := range rows {
+		if seen[row.AdapterID] {
+			continue
+		}
+		seen[row.AdapterID] = true
+		if a.backend.ServerRecords == nil {
+			continue
+		}
+		record, err := a.backend.ServerRecords.Get(ctx, "adapters", row.AdapterID)
+		if err != nil {
+			continue
+		}
+		var detail struct {
+			AdapterType string `json:"adapterType"`
+		}
+		_ = json.Unmarshal([]byte(record.Detail), &detail)
+		item := map[string]any{"id": record.ID, "name": record.Name, "type": detail.AdapterType, "enabled": record.Enabled}
+		if a.backend.Adapters != nil {
+			if status, err := a.backend.Adapters.Status(record.ID); err == nil {
+				if m, e := toJSONMap(status); e == nil {
+					item["status"] = m
+				}
+			}
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i]["id"].(string) < out[j]["id"].(string)
+	})
+	return out, nil
+}
+
+func (a pluginAdapterAPI) Groups(ctx context.Context, serverID, adapterID string) ([]map[string]any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	items, err := runtime.Groups(ctx, adapterID)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		return []map[string]any{}, nil
+	}
+	return items, nil
+}
+
+func (a pluginAdapterAPI) Members(ctx context.Context, serverID, adapterID, groupID string) ([]map[string]any, error) {
+	if err := a.requireConversation(ctx, serverID, adapterID, "group", groupID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	members, _, err := runtime.GroupMembers(ctx, adapterID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(members))
+	for _, member := range members {
+		item, err := toJSONMap(member)
+		if err != nil {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (a pluginAdapterAPI) Send(ctx context.Context, serverID, adapterID, peerType, peerID, message string) (string, error) {
+	if peerType != "group" && peerType != "private" && peerType != "channel" {
+		return "", errors.New("会话类型必须是 group、private 或 channel")
+	}
+	if err := a.requireConversation(ctx, serverID, adapterID, peerType, peerID); err != nil {
+		return "", err
+	}
+	message = strings.TrimSpace(message)
+	if message == "" || len(message) > 4000 {
+		return "", errors.New("消息内容必须为 1-4000 字节")
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return "", err
+	}
+	return runtime.Send(ctx, adapterID, peerType, peerID, message)
+}
+
+func (a pluginAdapterAPI) Recall(ctx context.Context, serverID, adapterID, peerType, peerID, messageID string) error {
+	if peerType != "group" && peerType != "private" && peerType != "channel" {
+		return errors.New("会话类型必须是 group、private 或 channel")
+	}
+	if err := a.requireConversation(ctx, serverID, adapterID, peerType, peerID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(messageID) == "" || len(messageID) > 256 {
+		return errors.New("消息 ID 无效")
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return err
+	}
+	return runtime.Recall(ctx, adapterID, peerType, peerID, messageID)
+}
+
+func (a pluginAdapterAPI) Info(ctx context.Context, serverID, adapterID, targetType, targetID string) (map[string]any, error) {
+	if targetType != "group" && targetType != "guild" && targetType != "channel" {
+		return nil, errors.New("目标类型必须是 group、guild 或 channel")
+	}
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	if targetType == "group" {
+		if err := a.requireConversation(ctx, serverID, adapterID, "group", targetID); err != nil {
+			return nil, err
+		}
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	info, err := runtime.Info(ctx, adapterID, targetType, targetID)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return map[string]any{}, nil
+	}
+	return info, nil
+}
+
+func (a pluginAdapterAPI) Friends(ctx context.Context, serverID, adapterID string) ([]map[string]any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	items, err := runtime.Friends(ctx, adapterID)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		return []map[string]any{}, nil
+	}
+	return items, nil
+}
+
+func (a pluginAdapterAPI) OneBot(ctx context.Context, serverID, adapterID, action string, params map[string]any) (map[string]any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	packet, err := runtime.Action(ctx, adapterID, action, params)
+	if err != nil {
+		return nil, err
+	}
+	if packet == nil {
+		return map[string]any{}, nil
+	}
+	return packet, nil
 }

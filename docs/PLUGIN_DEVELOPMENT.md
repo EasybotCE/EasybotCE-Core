@@ -73,6 +73,9 @@ module.exports = { loaded: true }
 | `player` | `player.online()`, `player.trigger(platform, account)` | 只读在线玩家与绑定玩家 |
 | `binding` | `binding.isBound(platform, account)` | 只读绑定状态 |
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers` |
+| `route` | `route.list()` | 只读当前服务器参与（作为来源或目标）的消息连接和玩家连接配置；不含网关密钥 |
+| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)` | 只作用于插件所在服务器。启停/重启仅限本机托管服务器并异步受理；远程服务器通过 Bridge 发送聊天/执行指令 |
+| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单 |
 
 未授予的接口以惰性桩安装：调用不会抛错也不会产生效果，因此探测可选能力的插件不会在加载期崩溃。
 
@@ -160,6 +163,41 @@ logger.info(response.status, response.body)
 - `storage` 是插件私有数据，按「插件 + 服务器」分开存储，原子写入。
 - 存储键最多 128 字节，单值最多 64 KiB，键数量上限 256，总配额 1 MiB。
 - 卸载插件时其数据目录一并删除。
+
+## 路由、服务器生命周期与 QQ/OneBot 管理
+
+以下接口均绑定插件运行所在服务器的身份，脚本不能传入其他服务器 ID，也不返回凭据或网关密钥。未授予对应权限时安装惰性桩（返回空数组或无效果），不会在加载期抛错。
+
+```js
+// route 权限：当前服务器作为来源或目标的连接（消息/玩家），不含网关密钥。
+var routes = route.list()
+
+// server 权限：状态查询与受控操作。本机托管服务器使用进程控制台；
+// 远程接入服务器只能通过 Bridge 发送聊天或执行指令。
+var status = server.status()             // {serverId,name,enabled,managed,bridge?,instance?}
+server.start()                           // 仅托管服务器，异步受理 {accepted:true,async:true}
+server.stop()
+server.restart()
+server.console('list')                   // 托管：写入进程 stdin；远程：Bridge RUN_COMMAND（控制台身份）
+server.sendChat('来自插件的公告')         // Bridge SEND_TO_CHAT
+server.runCommand('Alice', 'say hi')     // Bridge RUN_COMMAND，指定玩家/控制台
+
+// adapter 权限：仅限与当前服务器已建立关联的适配器与会话。
+var adapters = adapter.list()            // [{id,name,type,enabled,status?}]，type 为 Onebot11/QQBot
+adapter.groups(adapterId)                // 平台群/频道目录（qqbot 仅频道列表）
+adapter.members(adapterId, groupId)      // 仅 group 会话，需该群关联当前服务器
+adapter.send(adapterId, 'group', groupId, '消息') // 返回平台消息 ID
+adapter.recall(adapterId, 'group', groupId, messageId)
+adapter.info(adapterId, 'group', groupId) // 另支持 guild、channel（QQ 官方 Bot）
+adapter.friends(adapterId)               // 仅 OneBot 11
+adapter.onebot(adapterId, 'get_status', {}) // 白名单动作，仅 OneBot 11
+```
+
+- `server.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表已经启动/停止完成；请随后用 `server.status()` 轮询。异步操作会受宿主超时约束，失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
+- `server.console` 在托管服务器上要求进程正在运行；在远程服务器上通过 Bridge 执行，等待插件回执。单条指令最多 1000 字节且不能包含换行。
+- `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）要求适配器已关联当前服务器；`members`、`send`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
+- OneBot 11 白名单动作：`get_login_info`、`get_status`、`get_version_info`、`get_group_list`、`get_group_info`、`get_group_member_list`、`get_group_member_info`、`get_friend_list`、`get_stranger_info`、`send_group_msg`、`send_private_msg`、`send_msg`、`delete_msg`、`set_group_ban`、`set_group_kick`。其他动作会被拒绝。
+- 所有接口都受插件 VM 单次执行超时（默认 2 秒）约束；耗时较长的平台请求可能超时失败，`server` 启停已改为异步受理以避免阻塞。
 
 ## 调试
 

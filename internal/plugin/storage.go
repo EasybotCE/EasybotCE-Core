@@ -157,8 +157,42 @@ type Host struct {
 	Player       PlayerAPI
 	Binding      BindingAPI
 	Query        QueryAPI
+	Route        RouteAPI
+	Server       ServerAPI
+	Adapter      AdapterAPI
 }
 type Logger interface{ Log(level, message string) }
+
+// RouteAPI 提供当前服务器相关的路由/连接配置只读视图。实现必须按服务器作用域过滤
+// 并移除凭据字段，脚本不能通过参数读取其他服务器的拓扑。
+type RouteAPI interface {
+	List(context.Context, string) ([]map[string]any, error)
+}
+
+// ServerAPI 暴露当前服务器的状态与受控生命周期操作。实现只能作用于传入的
+// serverID（由宿主注入），不能接受脚本指定的其他服务器。
+type ServerAPI interface {
+	Status(context.Context, string) (map[string]any, error)
+	Start(context.Context, string) (map[string]any, error)
+	Stop(context.Context, string) (map[string]any, error)
+	Restart(context.Context, string) (map[string]any, error)
+	Console(context.Context, string, string) (map[string]any, error)
+	SendChat(context.Context, string, string) error
+	RunCommand(context.Context, string, string, string) (map[string]any, error)
+}
+
+// AdapterAPI 暴露与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理能力。实现必须
+// 校验适配器或会话与当前服务器的关联，禁止读取或操作无关会话。
+type AdapterAPI interface {
+	List(context.Context, string) ([]map[string]any, error)
+	Groups(context.Context, string, string) ([]map[string]any, error)
+	Members(context.Context, string, string, string) ([]map[string]any, error)
+	Send(context.Context, string, string, string, string, string) (string, error)
+	Recall(context.Context, string, string, string, string, string) error
+	Info(context.Context, string, string, string, string) (map[string]any, error)
+	Friends(context.Context, string, string) ([]map[string]any, error)
+	OneBot(context.Context, string, string, string, map[string]any) (map[string]any, error)
+}
 type ConfigAPI interface {
 	Get(context.Context, string) (json.RawMessage, error)
 	Set(context.Context, string, json.RawMessage) error

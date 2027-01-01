@@ -32,6 +32,10 @@ func (s *server) registerManagedServerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/managed-servers/{serverId}/backups/{file}/restore", s.managedRestore)
 	mux.HandleFunc("POST /api/v1/managed-servers/{serverId}/upgrade", s.managedUpgrade)
 	mux.HandleFunc("PUT /api/v1/managed-servers/{serverId}/backup-settings", s.managedBackupSettings)
+	mux.HandleFunc("GET /api/v1/managed-servers/{serverId}/modules/{kind}", s.managedModules)
+	mux.HandleFunc("POST /api/v1/managed-servers/{serverId}/modules/{kind}", s.managedModuleUpload)
+	mux.HandleFunc("PUT /api/v1/managed-servers/{serverId}/modules/{kind}/{name}/enabled", s.managedModuleEnabled)
+	mux.HandleFunc("DELETE /api/v1/managed-servers/{serverId}/modules/{kind}/{name}", s.managedModuleDelete)
 	mux.HandleFunc("DELETE /api/v1/managed-servers/{serverId}", s.managedDelete)
 }
 
@@ -345,6 +349,76 @@ func (s *server) managedDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(204)
 }
+func (s *server) managedModules(w http.ResponseWriter, r *http.Request) {
+	m := s.managedManager(w)
+	if m == nil {
+		return
+	}
+	items, err := m.ListModules(r.Context(), r.PathValue("serverId"), r.PathValue("kind"))
+	if err != nil {
+		managedError(w, err)
+		return
+	}
+	writeJSON(w, 200, items)
+}
+
+// managedModuleUpload 接收 multipart/form-data 的 file 字段。仅允许 .jar/.zip
+// （及其 .disabled 形式），大小上限 128 MiB，写入托管目录内的临时文件后原子替换。
+func (s *server) managedModuleUpload(w http.ResponseWriter, r *http.Request) {
+	m := s.managedManager(w)
+	if m == nil {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, (128<<20)+(1<<20))
+	if err := r.ParseMultipartForm(128 << 20); err != nil {
+		writeJSON(w, 400, map[string]string{"message": "上传文件必须是 multipart/form-data，且不超过 128 MiB"})
+		return
+	}
+	f, h, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"message": "缺少上传文件 file"})
+		return
+	}
+	defer f.Close()
+	file, err := m.UploadModule(r.Context(), r.PathValue("serverId"), r.PathValue("kind"), h.Filename, f)
+	if err != nil {
+		managedError(w, err)
+		return
+	}
+	writeJSON(w, 201, file)
+}
+
+func (s *server) managedModuleEnabled(w http.ResponseWriter, r *http.Request) {
+	m := s.managedManager(w)
+	if m == nil {
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	file, err := m.SetModuleEnabled(r.Context(), r.PathValue("serverId"), r.PathValue("kind"), r.PathValue("name"), body.Enabled)
+	if err != nil {
+		managedError(w, err)
+		return
+	}
+	writeJSON(w, 200, file)
+}
+
+func (s *server) managedModuleDelete(w http.ResponseWriter, r *http.Request) {
+	m := s.managedManager(w)
+	if m == nil {
+		return
+	}
+	if err := m.DeleteModule(r.Context(), r.PathValue("serverId"), r.PathValue("kind"), r.PathValue("name")); err != nil {
+		managedError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
 func managedError(w http.ResponseWriter, err error) {
 	if os.IsNotExist(err) {
 		writeJSON(w, 404, map[string]string{"message": "托管服务器或备份不存在"})

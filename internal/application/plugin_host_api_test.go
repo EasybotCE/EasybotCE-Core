@@ -1,0 +1,357 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	adaptertypes "easybot/internal/adapter/types"
+	"easybot/internal/bridge"
+	"easybot/internal/managedserver"
+	"easybot/internal/model"
+	"easybot/internal/store"
+)
+
+type pluginManagedFake struct {
+	instances []managedserver.Instance
+	commands  []string
+	started   chan string
+	stopped   chan string
+	restarted chan string
+}
+
+func (f *pluginManagedFake) List() ([]managedserver.Instance, error) { return f.instances, nil }
+func (f *pluginManagedFake) Start(_ context.Context, id string) error {
+	if f.started != nil {
+		f.started <- id
+	}
+	return nil
+}
+func (f *pluginManagedFake) Stop(_ context.Context, id string) error {
+	if f.stopped != nil {
+		f.stopped <- id
+	}
+	return nil
+}
+func (f *pluginManagedFake) Restart(_ context.Context, id string) error {
+	if f.restarted != nil {
+		f.restarted <- id
+	}
+	return nil
+}
+func (f *pluginManagedFake) Command(id, command string) error {
+	f.commands = append(f.commands, id+":"+command)
+	return nil
+}
+
+type pluginAdapterFake struct {
+	calls     []string
+	members   []model.Member
+	sendID    string
+	actionOut map[string]any
+}
+
+func (f *pluginAdapterFake) Status(id string) (adaptertypes.Status, error) {
+	return adaptertypes.Status{State: adaptertypes.StateConnected, SelfID: "self-" + id}, nil
+}
+func (f *pluginAdapterFake) Groups(_ context.Context, id string) ([]map[string]any, error) {
+	f.calls = append(f.calls, "groups:"+id)
+	return []map[string]any{{"group_id": 100, "group_name": "测试群"}}, nil
+}
+func (f *pluginAdapterFake) GroupMembers(_ context.Context, id, group string) ([]model.Member, string, error) {
+	f.calls = append(f.calls, "members:"+id+":"+group)
+	return f.members, "", nil
+}
+func (f *pluginAdapterFake) Send(_ context.Context, id, kind, peer, message string) (string, error) {
+	f.calls = append(f.calls, "send:"+id+":"+kind+":"+peer+":"+message)
+	if f.sendID == "" {
+		return "message-1", nil
+	}
+	return f.sendID, nil
+}
+func (f *pluginAdapterFake) Recall(_ context.Context, id, kind, peer, messageID string) error {
+	f.calls = append(f.calls, "recall:"+id+":"+kind+":"+peer+":"+messageID)
+	return nil
+}
+func (f *pluginAdapterFake) Info(_ context.Context, id, targetType, targetID string) (map[string]any, error) {
+	f.calls = append(f.calls, "info:"+id+":"+targetType+":"+targetID)
+	return map[string]any{"id": targetID, "name": "信息"}, nil
+}
+func (f *pluginAdapterFake) Friends(_ context.Context, id string) ([]map[string]any, error) {
+	f.calls = append(f.calls, "friends:"+id)
+	return []map[string]any{{"user_id": 10001}}, nil
+}
+func (f *pluginAdapterFake) Action(_ context.Context, id, action string, params map[string]any) (map[string]any, error) {
+	f.calls = append(f.calls, "action:"+id+":"+action)
+	if f.actionOut == nil {
+		return map[string]any{"retcode": float64(0)}, nil
+	}
+	return f.actionOut, nil
+}
+
+func newPluginHostFixture(t *testing.T) (*PluginHostBackend, *bridgeRuntimeFake, *pluginManagedFake, *pluginAdapterFake, map[string]string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "plugin-host.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ids := map[string]string{}
+	save := func(kind, name, detail string) string {
+		rec, err := db.Save(ctx, model.Record{Kind: kind, Name: name, Detail: detail, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.ID
+	}
+	ids["serverA"] = save("servers", "生存服", `{"address":"mc.example.com"}`)
+	ids["serverB"] = save("servers", "创造服", `{"address":"creative.example.com"}`)
+	ids["managed"] = save("servers", "托管服", `{"mode":"managed","directory":"managed","core":"paper","minecraftVersion":"1.21.4","eulaAccepted":true,"token":"server-secret-token"}`)
+	ids["adapterA"] = save("adapters", "QQ群机器人", `{"adapterType":"Onebot11","config":{"WsURL":"ws://secret.example"}}`)
+	ids["adapterB"] = save("adapters", "频道机器人", `{"adapterType":"QQBot","config":{"AppID":"app","AppSecret":"secret-value"}}`)
+	// 共享群关联到 serverA；另一群只关联 serverB。
+	for _, group := range []string{"100", "200"} {
+		if err := db.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: ids["adapterA"], PeerType: "group", PeerID: group, Name: "群" + group}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetServerSocialGroup(ctx, ids["serverA"], model.ServerSocialGroup{AdapterID: ids["adapterA"], PeerType: "group", PeerID: "100", Linked: true, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetServerSocialGroup(ctx, ids["serverB"], model.ServerSocialGroup{AdapterID: ids["adapterA"], PeerType: "group", PeerID: "200", Linked: true, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	// 路由：serverA 的群消息连接、serverB 的连接、以及带网关密钥的玩家连接。
+	routes := []string{
+		`{"type":"message","serverId":"` + ids["serverA"] + `","adapterId":"` + ids["adapterA"] + `","groupId":"100","direction":"both","enabled":true,"events":["chat"]}`,
+		`{"type":"message","serverId":"` + ids["serverB"] + `","adapterId":"` + ids["adapterA"] + `","groupId":"200","direction":"social2mc","enabled":true}`,
+		`{"type":"player","serverId":"` + ids["serverA"] + `","mode":"proxy","bind":"127.0.0.1:25566","host":"mc.example.com","address":"127.0.0.1:25565","auth":"offline","forward":"legacy","secret":"gateway-secret-value"}`,
+	}
+	for _, detail := range routes {
+		save("routes", "route", detail)
+	}
+	bridges := &bridgeRuntimeFake{status: bridge.Status{ServerID: ids["serverA"], ServerName: "插件上报服", State: "online", PluginVersion: "2.4.0", OnlinePlayers: 3, PlayersKnown: true}, runCommandOutput: []byte(`{"content":"players: 1"}`)}
+	managed := &pluginManagedFake{
+		instances: []managedserver.Instance{{ServerID: ids["managed"], Mode: "managed", State: "stopped", Directory: "managed", Core: "paper", MinecraftVersion: "1.21.4"}},
+		started:   make(chan string, 1), stopped: make(chan string, 1), restarted: make(chan string, 1),
+	}
+	adapters := &pluginAdapterFake{members: []model.Member{{ID: "7", Name: "Alice", Role: "member", Bot: false}}}
+	backend := &PluginHostBackend{Store: db, Routes: db, ServerRecords: db, Bridges: bridges, Managed: managed, Adapters: adapters}
+	return backend, bridges, managed, adapters, ids
+}
+
+func TestPluginRouteAPIScopesToServerAndDropsSecrets(t *testing.T) {
+	ctx := context.Background()
+	backend, _, _, _, ids := newPluginHostFixture(t)
+	routes, err := backend.Route().List(ctx, ids["serverA"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 2 {
+		t.Fatalf("routes for serverA = %d: %#v", len(routes), routes)
+	}
+	raw, _ := json.Marshal(routes)
+	text := string(raw)
+	if strings.Contains(text, "gateway-secret-value") || strings.Contains(text, "server-secret-token") || strings.Contains(text, "secret-value") {
+		t.Fatalf("route output leaked secret: %s", text)
+	}
+	if strings.Contains(text, ids["serverB"]) {
+		t.Fatalf("route output leaked other server route: %s", text)
+	}
+	if !strings.Contains(text, `"type":"player"`) || !strings.Contains(text, `"mode":"proxy"`) || !strings.Contains(text, `"type":"message"`) {
+		t.Fatalf("route output missing fields: %s", text)
+	}
+	// 目标服务器也能看到以自己为目标的连接，但看不到来源服务器的其他连接。
+	_, err = backend.Routes.List(ctx, "routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := backend.Route().List(ctx, ids["serverB"])
+	if err != nil || len(other) != 1 || other[0]["serverId"] != ids["serverB"] {
+		t.Fatalf("routes for serverB = %#v err=%v", other, err)
+	}
+	if empty, err := backend.Route().List(ctx, "missing-server"); err != nil || len(empty) != 0 {
+		t.Fatalf("routes for missing server = %#v err=%v", empty, err)
+	}
+}
+
+func TestPluginServerAPILifecycleAndCommands(t *testing.T) {
+	ctx := context.Background()
+	backend, bridges, managed, _, ids := newPluginHostFixture(t)
+
+	status, err := backend.Server().Status(ctx, ids["serverA"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge, _ := status["bridge"].(map[string]any)
+	if status["name"] != "生存服" || status["managed"] != false || bridge["state"] != "online" || bridge["pluginVersion"] != "2.4.0" {
+		t.Fatalf("status = %#v", status)
+	}
+	// 远程接入服务器拒绝本机进程操作，避免把远程服务器误当托管进程。
+	for _, call := range []func() error{
+		func() error { _, err := backend.Server().Start(ctx, ids["serverA"]); return err },
+		func() error { _, err := backend.Server().Stop(ctx, ids["serverA"]); return err },
+		func() error { _, err := backend.Server().Restart(ctx, ids["serverA"]); return err },
+	} {
+		if err := call(); err == nil || !strings.Contains(err.Error(), "远程接入") {
+			t.Fatalf("remote lifecycle error = %v", err)
+		}
+	}
+	// 远程控制台通过 Bridge，返回可读输出。
+	out, err := backend.Server().Console(ctx, ids["serverA"], "list")
+	if err != nil || out["output"] != "players: 1" {
+		t.Fatalf("console = %#v err=%v", out, err)
+	}
+	if len(bridges.runCommands) != 1 || bridges.runCommands[0] != ids["serverA"]+":"+":"+"list" {
+		t.Fatalf("bridge commands = %v", bridges.runCommands)
+	}
+	if _, err := backend.Server().Console(ctx, ids["serverA"], "a\nb"); err == nil {
+		t.Fatal("multi-line console command accepted")
+	}
+	if err := backend.Server().SendChat(ctx, ids["serverA"], "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if len(bridges.sends) != 1 || bridges.sends[0] != ids["serverA"]+":hello" {
+		t.Fatalf("sends = %v", bridges.sends)
+	}
+	if err := backend.Server().SendChat(ctx, ids["serverA"], ""); err == nil {
+		t.Fatal("empty chat accepted")
+	}
+	if command, err := backend.Server().RunCommand(ctx, ids["serverA"], "Alice", "say hi"); err != nil || command["output"] != "players: 1" {
+		t.Fatalf("runCommand = %#v err=%v", command, err)
+	}
+	if len(bridges.runCommands) != 2 || bridges.runCommands[1] != ids["serverA"]+":Alice:say hi" {
+		t.Fatalf("bridge commands = %v", bridges.runCommands)
+	}
+
+	// 托管服务器：状态含 instance，启停/重启异步受理并实际调用托管管理器。
+	managedStatus, err := backend.Server().Status(ctx, ids["managed"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, _ := managedStatus["instance"].(map[string]any)
+	if managedStatus["managed"] != true || instance["state"] != "stopped" || instance["core"] != "paper" {
+		t.Fatalf("managed status = %#v", managedStatus)
+	}
+	accepted, err := backend.Server().Start(ctx, ids["managed"])
+	if err != nil || accepted["accepted"] != true || accepted["async"] != true {
+		t.Fatalf("start = %#v err=%v", accepted, err)
+	}
+	select {
+	case id := <-managed.started:
+		if id != ids["managed"] {
+			t.Fatalf("started server = %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("managed start not invoked")
+	}
+	if _, err := backend.Server().Stop(ctx, ids["managed"]); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-managed.stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("managed stop not invoked")
+	}
+	if _, err := backend.Server().Restart(ctx, ids["managed"]); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-managed.restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("managed restart not invoked")
+	}
+	console, err := backend.Server().Console(ctx, ids["managed"], "say hi")
+	if err != nil || console["accepted"] != true {
+		t.Fatalf("managed console = %#v err=%v", console, err)
+	}
+	if len(managed.commands) != 1 || managed.commands[0] != ids["managed"]+":say hi" {
+		t.Fatalf("managed commands = %v", managed.commands)
+	}
+}
+
+func TestPluginAdapterAPIScopesToLinkedConversations(t *testing.T) {
+	ctx := context.Background()
+	backend, _, _, adapters, ids := newPluginHostFixture(t)
+	adapterAPI := backend.Adapter()
+	serverA, serverB := ids["serverA"], ids["serverB"]
+	adapterA, adapterB := ids["adapterA"], ids["adapterB"]
+
+	list, err := adapterAPI.List(ctx, serverA)
+	if err != nil || len(list) != 1 || list[0]["id"] != adapterA || list[0]["type"] != "Onebot11" {
+		t.Fatalf("adapter list = %#v err=%v", list, err)
+	}
+	listB, err := adapterAPI.List(ctx, serverB)
+	if err != nil || len(listB) != 1 || listB[0]["id"] != adapterA {
+		t.Fatalf("adapter list for serverB = %#v err=%v", listB, err)
+	}
+	// 未关联当前服务器的适配器被拒绝。
+	if _, err := adapterAPI.Groups(ctx, serverA, adapterB); err == nil {
+		t.Fatal("unlinked adapter groups accepted")
+	}
+	if _, err := adapterAPI.Groups(ctx, serverA, adapterA); err != nil {
+		t.Fatalf("linked adapter groups: %v", err)
+	}
+	// 成员、发送、撤回仅允许当前服务器已关联会话。
+	if _, err := adapterAPI.Members(ctx, serverA, adapterA, "100"); err != nil {
+		t.Fatalf("members: %v", err)
+	}
+	if _, err := adapterAPI.Members(ctx, serverA, adapterA, "200"); err == nil {
+		t.Fatal("members for conversation linked to other server accepted")
+	}
+	if id, err := adapterAPI.Send(ctx, serverA, adapterA, "group", "100", "hello"); err != nil || id != "message-1" {
+		t.Fatalf("send = %q err=%v", id, err)
+	}
+	if _, err := adapterAPI.Send(ctx, serverA, adapterA, "group", "200", "hello"); err == nil {
+		t.Fatal("send to conversation linked to other server accepted")
+	}
+	if _, err := adapterAPI.Send(ctx, serverA, adapterA, "group", "100", ""); err == nil {
+		t.Fatal("empty message accepted")
+	}
+	if err := adapterAPI.Recall(ctx, serverA, adapterA, "group", "100", "m1"); err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	if err := adapterAPI.Recall(ctx, serverA, adapterA, "group", "200", "m1"); err == nil {
+		t.Fatal("recall for unlinked conversation accepted")
+	}
+	if err := adapterAPI.Recall(ctx, serverA, adapterA, "channel", "100", "m1"); err == nil {
+		t.Fatal("recall for unlinked channel accepted")
+	}
+	// 群信息要求群关联到当前服务器；guild 仅要求适配器与当前服务器关联。
+	if info, err := adapterAPI.Info(ctx, serverA, adapterA, "group", "100"); err != nil || info["id"] != "100" {
+		t.Fatalf("group info = %#v err=%v", info, err)
+	}
+	if _, err := adapterAPI.Info(ctx, serverA, adapterA, "group", "200"); err == nil {
+		t.Fatal("group info for unlinked group accepted")
+	}
+	if _, err := adapterAPI.Info(ctx, serverA, adapterA, "guild", "g1"); err != nil {
+		t.Fatalf("guild info: %v", err)
+	}
+	if _, err := adapterAPI.Info(ctx, serverA, adapterA, "unknown", "x"); err == nil {
+		t.Fatal("unknown info target accepted")
+	}
+	if _, err := adapterAPI.Friends(ctx, serverA, adapterA); err != nil {
+		t.Fatalf("friends: %v", err)
+	}
+	if _, err := adapterAPI.Friends(ctx, serverA, adapterB); err == nil {
+		t.Fatal("friends for unlinked adapter accepted")
+	}
+	if packet, err := adapterAPI.OneBot(ctx, serverA, adapterA, "get_status", map[string]any{"x": float64(1)}); err != nil || packet["retcode"] != float64(0) {
+		t.Fatalf("onebot action = %#v err=%v", packet, err)
+	}
+	if _, err := adapterAPI.OneBot(ctx, serverA, adapterB, "get_status", nil); err == nil {
+		t.Fatal("onebot action for unlinked adapter accepted")
+	}
+	// 实际运行时的调用日志应当只包含已授权服务器的调用。
+	joined := strings.Join(adapters.calls, "|")
+	if strings.Contains(joined, adapterB) || strings.Contains(joined, ":200") {
+		t.Fatalf("unexpected adapter calls: %s", joined)
+	}
+	if !strings.Contains(joined, "send:"+adapterA+":group:100:hello") || !strings.Contains(joined, "action:"+adapterA+":get_status") {
+		t.Fatalf("missing expected adapter calls: %s", joined)
+	}
+}
