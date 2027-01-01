@@ -179,6 +179,10 @@ type ServerAPI interface {
 	Console(context.Context, string, string) (map[string]any, error)
 	SendChat(context.Context, string, string) error
 	RunCommand(context.Context, string, string, string) (map[string]any, error)
+	// Backup 异步创建停服备份；Backups 返回备份列表；Restore 异步恢复指定备份。
+	Backup(context.Context, string) (map[string]any, error)
+	Backups(context.Context, string) ([]map[string]any, error)
+	Restore(context.Context, string, string) (map[string]any, error)
 }
 
 // AdapterAPI 暴露与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理能力。实现必须
@@ -192,6 +196,11 @@ type AdapterAPI interface {
 	Info(context.Context, string, string, string, string) (map[string]any, error)
 	Friends(context.Context, string, string) ([]map[string]any, error)
 	OneBot(context.Context, string, string, string, map[string]any) (map[string]any, error)
+	// Start/Stop/Restart 异步控制已关联适配器的连接；Test 同步验证连接参数。
+	Start(context.Context, string, string) (map[string]any, error)
+	Stop(context.Context, string, string) (map[string]any, error)
+	Restart(context.Context, string, string) (map[string]any, error)
+	Test(context.Context, string, string) (map[string]any, error)
 }
 type ConfigAPI interface {
 	Get(context.Context, string) (json.RawMessage, error)

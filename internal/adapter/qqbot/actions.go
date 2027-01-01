@@ -5,7 +5,45 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
+
+// nextReplySeq 为同一被引用消息分配递增的 msg_seq。QQ 官方 Bot 对同一条 msg_id
+// 的多条回复要求使用不同序号；状态只保留最近使用的键，过期或超量时清理。
+func (r *QQRuntime) nextReplySeq(kind, peer, reference string) int {
+	key := kind + "\x00" + peer + "\x00" + reference
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.replySeq == nil {
+		r.replySeq = map[string]int{}
+	}
+	if r.replySeqAt == nil {
+		r.replySeqAt = map[string]time.Time{}
+	}
+	for k, at := range r.replySeqAt {
+		if now.Sub(at) > 10*time.Minute {
+			delete(r.replySeq, k)
+			delete(r.replySeqAt, k)
+		}
+	}
+	if len(r.replySeq) >= 1024 {
+		var oldest string
+		var oldestAt time.Time
+		for k, at := range r.replySeqAt {
+			if oldest == "" || at.Before(oldestAt) {
+				oldest, oldestAt = k, at
+			}
+		}
+		if oldest != "" {
+			delete(r.replySeq, oldest)
+			delete(r.replySeqAt, oldest)
+		}
+	}
+	r.replySeq[key]++
+	r.replySeqAt[key] = now
+	return r.replySeq[key]
+}
 
 // Recall 撤回一条已发送消息。群聊、私聊和频道分别使用对应的 v2 接口；平台
 // 仅允许在限定时间内撤回自己的消息，超时或权限不足由平台返回错误。

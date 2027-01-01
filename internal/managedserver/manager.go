@@ -85,6 +85,7 @@ type Manager struct {
 	jobDirs   map[string]string
 	process   map[string]*managedProcess
 	lines     map[string][]string
+	observer  ProcessObserver
 }
 
 type managedProcess struct {
@@ -549,7 +550,11 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	p := &managedProcess{cmd: cmd, input: input, done: make(chan error, 1), state: "running"}
 	m.mu.Lock()
 	m.process[id] = p
+	observer := m.observer
 	m.mu.Unlock()
+	if observer != nil {
+		observer(ProcessEvent{ServerID: id, State: "started", PID: cmd.Process.Pid, At: time.Now().UTC()})
+	}
 	go m.readOutput(id, stdout)
 	go m.readOutput(id, stderr)
 	go func() {
@@ -560,9 +565,18 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		if e != nil {
 			p.error = e.Error()
 		}
+		observer := m.observer
 		m.mu.Unlock()
 		if e != nil && m.logger != nil {
 			m.logger.Error("托管 Minecraft 进程退出", "server_id", id, "error", e)
+		}
+		if observer != nil {
+			event := ProcessEvent{ServerID: id, State: "stopped", At: time.Now().UTC()}
+			if e != nil {
+				event.State = "failed"
+				event.Error = e.Error()
+			}
+			observer(event)
 		}
 	}()
 	return nil

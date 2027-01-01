@@ -1,15 +1,64 @@
 package api
 
 import (
+	"bytes"
+	"encoding/csv"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"easybot/internal/application"
 	"easybot/internal/store"
 )
+
+const maxLogExportRows = 10000
+
+// parseLogFilter 解析日志筛选参数。level 支持逗号分隔的多个级别（如 warn,error）；
+// 旧的单个 level 写法保持兼容。from/to 使用 RFC3339 时间戳。
+func parseLogFilter(r *http.Request) (store.LogFilter, error) {
+	q := r.URL.Query()
+	filter := store.LogFilter{
+		ServerID:  q.Get("serverId"),
+		AdapterID: q.Get("adapterId"),
+		Component: q.Get("component"),
+		RequestID: q.Get("requestId"),
+		Query:     q.Get("q"),
+	}
+	if raw := strings.TrimSpace(q.Get("level")); raw != "" {
+		seen := map[string]bool{}
+		for _, part := range strings.Split(raw, ",") {
+			level := strings.ToLower(strings.TrimSpace(part))
+			if level == "" {
+				continue
+			}
+			if level != "debug" && level != "info" && level != "warn" && level != "error" {
+				return store.LogFilter{}, errors.New("level must be debug/info/warn/error")
+			}
+			if !seen[level] {
+				seen[level] = true
+				filter.Levels = append(filter.Levels, level)
+			}
+		}
+	}
+	if raw := q.Get("from"); raw != "" {
+		value, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return store.LogFilter{}, errors.New("from must be an RFC3339 timestamp")
+		}
+		filter.From = &value
+	}
+	if raw := q.Get("to"); raw != "" {
+		value, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return store.LogFilter{}, errors.New("to must be an RFC3339 timestamp")
+		}
+		filter.To = &value
+	}
+	return filter, nil
+}
 
 func (s *server) recentLogs(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -22,23 +71,12 @@ func (s *server) recentLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "offset must be a non-negative integer"})
 		return
 	}
-	filter := store.LogFilter{ServerID: r.URL.Query().Get("serverId"), AdapterID: r.URL.Query().Get("adapterId"), Level: r.URL.Query().Get("level"), Component: r.URL.Query().Get("component"), RequestID: r.URL.Query().Get("requestId"), Query: r.URL.Query().Get("q"), Limit: limit, Offset: offset}
-	if raw := r.URL.Query().Get("from"); raw != "" {
-		value, parseErr := time.Parse(time.RFC3339, raw)
-		if parseErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"message": "from must be an RFC3339 timestamp"})
-			return
-		}
-		filter.From = &value
+	filter, err := parseLogFilter(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
+		return
 	}
-	if raw := r.URL.Query().Get("to"); raw != "" {
-		value, parseErr := time.Parse(time.RFC3339, raw)
-		if parseErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"message": "to must be an RFC3339 timestamp"})
-			return
-		}
-		filter.To = &value
-	}
+	filter.Limit, filter.Offset = limit, offset
 	page, err := s.logService.List(r.Context(), filter)
 	if err != nil {
 		if errors.Is(err, application.ErrLogLimit) || errors.Is(err, application.ErrLogOffset) {
@@ -49,6 +87,42 @@ func (s *server) recentLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// exportLogs 以 CSV 导出当前筛选结果，最多 maxLogExportRows 条。导出包含持久化
+// 日志与尚未落库的内存缓冲条目，按时间倒序排列。
+func (s *server) exportLogs(w http.ResponseWriter, r *http.Request) {
+	filter, err := parseLogFilter(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
+		return
+	}
+	items, err := s.logService.Export(r.Context(), filter, maxLogExportRows)
+	if err != nil {
+		http.Error(w, "log export failed", http.StatusInternalServerError)
+		return
+	}
+	var buf bytes.Buffer
+	buf.WriteString("\ufeff")
+	writer := csv.NewWriter(&buf)
+	_ = writer.Write([]string{"time", "level", "source", "requestId", "message"})
+	for _, item := range items {
+		_ = writer.Write([]string{item.Time.UTC().Format(time.RFC3339Nano), item.Level, item.Source, item.RequestID, item.Message})
+	}
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		http.Error(w, "log export failed", http.StatusInternalServerError)
+		return
+	}
+	filename := "easybot-logs-" + time.Now().UTC().Format("20060102-150405") + ".csv"
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	if len(items) >= maxLogExportRows {
+		w.Header().Set("X-Easybot-Truncated", "true")
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *server) logStatus(w http.ResponseWriter, r *http.Request) {

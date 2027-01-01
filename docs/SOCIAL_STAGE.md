@@ -36,16 +36,19 @@
 
 ## 扩展管理与协议适配动作
 
-除收发消息、群目录和成员管理外，适配器补充了以下常用能力。它们当前通过插件宿主 `adapter` 权限暴露（见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)），没有新增管理 HTTP 路由；仅当适配器/会话已关联到插件所在服务器时才可调用。
+除收发消息、群目录和成员管理外，适配器补充了以下常用能力。管理端可通过 `POST /api/v1/adapter/{id}/recall`、`GET .../info`、`GET .../friends`、`POST .../onebot`、`POST .../group-ban`、`POST .../group-kick` 调用（另见 [API 手册](API_CALLS.md)），插件侧则通过 `adapter` 权限调用同一组动作（见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)）；插件调用仅限与当前服务器关联的适配器/会话。
 
-- **QQ 官方 Bot**：消息撤回（群/C2C/频道，`DELETE /v2/groups|users/{openid}/messages/{message_id}`、`DELETE /channels/{channel_id}/messages/{message_id}`）、群信息（`GET /v2/groups/{group_openid}`）、频道服务器信息（`GET /guilds/{guild_id}`）、子频道列表（`GET /guilds/{guild_id}/channels`）与子频道详情（`GET /channels/{channel_id}`）。这些接口沿用现有 Gateway 长连接与 HTTP API 客户端；工具调用仍需真实账号具备对应权限（部分接口需白名单），错误沿用现有分类与脱敏。
+- **QQ 官方 Bot**：消息撤回（群/C2C/频道，`DELETE /v2/groups|users/{openid}/messages/{message_id}`、`DELETE /channels/{channel_id}/messages/{message_id}`）、群信息（`GET /v2/groups/{group_openid}`）、频道服务器信息（`GET /guilds/{guild_id}`）、子频道列表（`GET /guilds/{guild_id}/channels`）与子频道详情（`GET /channels/{channel_id}`）。引用回复对同一条 `msg_id` 的连续回复使用递增的 `msg_seq`（10 分钟窗口内保留最近 1024 个引用键）。这些接口沿用现有 Gateway 长连接与 HTTP API 客户端；工具调用仍需真实账号具备对应权限（部分接口需白名单），错误沿用现有分类与脱敏。
 - **OneBot 11**：好友列表（`get_friend_list`）、陌生人信息（`get_stranger_info`，`no_cache:true`）、群信息（`get_group_info`，`no_cache:true`）、撤回（`delete_msg`）、禁言（`set_group_ban`，0–2592000 秒）与踢人（`set_group_kick`，`reject_add_request:false`）；同时开放白名单内的原始动作查询（登录信息、状态、版本、群列表/成员、发送消息等）。数字 ID 在本地校验，非数字参数不会发送到协议端。
-- 仍未实现：QQ 官方媒体文件上传与富媒体消息、频道表情表态/权限设置、OneBot 11 好友申请/群邀请审批，以及真实账号下的平台权限验收。
+- **OneBot 11 通知与请求事件**：解析群/私聊 `notice` 与 `request` 的群号、用户号、操作者、请求类型和备注，经持久化收件箱后以 `adapter.notice.received` / `adapter.request.received` 插件事件投递给会话关联的启用服务器；不进入命令、消息转发或 AI 对话链路。未关联服务器时不投递（群通知只记录会话发现）。由于 OneBot 通知通常没有稳定事件 ID，这类插件事件仅尽力去重，重连补发可能重复。
+- 仍未实现：QQ 官方媒体文件上传与富媒体/Markdown/Ark 消息、频道成员列表与权限/表情表态、OneBot 11 好友申请/群邀请的审批动作与客户端回调、更多通知类型字段映射，以及真实账号下的平台权限验收。
 
 ## 验证边界
 
 
 本地自动化覆盖 Gateway 事件入库、入群观测、去重及跨重启存储、Gateway Resume、命令匹配/权限/身份/参数/限流，以及 Gateway → 收件箱 → 群/C2C/频道命令 → 平台 HTTP 回复集成链路。平台 401 不退出管理会话，管理会话 401 才退出。
+
+扩展管理与协议适配动作由 httptest/WebSocket 模拟服务器覆盖：QQ 与 OneBot 的撤回/群信息/好友/禁言/踢人/白名单动作、QQ 回复 `msg_seq` 递增、OneBot `notice`/`request` 字段解析与插件事件投递、以及管理 HTTP 端点（含参数校验、白名单拒绝和未登录拒绝）。真实 QQ 官方 Bot / OneBot 11 账号下的接口权限、事件字段差异与消息送达尚未实测。
 
 检查命令：`go test ./...`、`go vet ./...`、`npm test --prefix web`、`npm run build --prefix web` 和 `node build.mjs`。
 

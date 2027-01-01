@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -57,10 +58,18 @@ type PluginManagedRuntime interface {
 	Stop(context.Context, string) error
 	Restart(context.Context, string) error
 	Command(string, string) error
+	Backup(context.Context, string) (string, error)
+	BackupDetails(string) ([]managedserver.BackupInfo, error)
+	BackupPath(string, string) (string, error)
+	Restore(context.Context, string, string) error
 }
 
 // PluginAdapterRuntime 是 QQ 官方 Bot / OneBot 11 管理端口。
 type PluginAdapterRuntime interface {
+	Start(context.Context, string) error
+	Stop(context.Context, string) error
+	Restart(context.Context, string) error
+	Test(context.Context, string) (map[string]any, error)
 	Status(string) (adaptertypes.Status, error)
 	Groups(context.Context, string) ([]map[string]any, error)
 	GroupMembers(context.Context, string, string) ([]model.Member, string, error)
@@ -416,6 +425,61 @@ func (a pluginServerAPI) RunCommand(ctx context.Context, serverID, playerName, c
 	return map[string]any{"serverId": serverID, "playerName": playerName, "command": command, "output": readableConsoleOutput(output)}, nil
 }
 
+// Backup 异步创建停服备份。备份会先停止托管服务器，可能耗时较长，因此仅返回
+// 已受理；完成后可用 Backups 查看结果。
+func (a pluginServerAPI) Backup(ctx context.Context, serverID string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	a.background(serverID, "backup", 10*time.Minute, func(c context.Context) error {
+		_, err := a.backend.Managed.Backup(c, serverID)
+		return err
+	})
+	return map[string]any{"accepted": true, "async": true, "operation": "backup", "serverId": serverID}, nil
+}
+
+func (a pluginServerAPI) Backups(ctx context.Context, serverID string) ([]map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	if a.backend.Managed == nil {
+		return nil, errors.New("本机托管运行时不可用")
+	}
+	items, err := a.backend.Managed.BackupDetails(serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if m, e := toJSONMap(item); e == nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// Restore 异步恢复指定备份（仅 .zip 文件名），内部会先停止服务器并在完成后替换
+// 目录；成功后需重新 Start。
+func (a pluginServerAPI) Restore(ctx context.Context, serverID, file string) (map[string]any, error) {
+	if err := a.requireManaged(ctx, serverID, false); err != nil {
+		return nil, err
+	}
+	file = strings.TrimSpace(file)
+	if file == "" || filepath.Base(file) != file || !strings.HasSuffix(strings.ToLower(file), ".zip") {
+		return nil, errors.New("备份文件名必须是 .zip 且不含目录")
+	}
+	if a.backend.Managed == nil {
+		return nil, errors.New("本机托管运行时不可用")
+	}
+	if _, err := a.backend.Managed.BackupPath(serverID, file); err != nil {
+		return nil, err
+	}
+	a.background(serverID, "restore", 10*time.Minute, func(c context.Context) error {
+		return a.backend.Managed.Restore(c, serverID, file)
+	})
+	return map[string]any{"accepted": true, "async": true, "operation": "restore", "file": file, "serverId": serverID}, nil
+}
+
 // pluginAdapterAPI 暴露与当前服务器关联的适配器与会话能力。只有与当前服务器
 // 建立关联的适配器或会话才可被查询和操作。
 type pluginAdapterAPI struct{ backend PluginHostBackend }
@@ -648,4 +712,68 @@ func (a pluginAdapterAPI) OneBot(ctx context.Context, serverID, adapterID, actio
 		return map[string]any{}, nil
 	}
 	return packet, nil
+}
+
+func (a pluginAdapterAPI) background(serverID, adapterID, operation string, timeout time.Duration, run func(context.Context) error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if err := run(ctx); err != nil && a.backend.Logger != nil {
+			a.backend.Logger.Warn("插件请求的适配器操作失败", "server_id", serverID, "adapter_id", adapterID, "operation", operation, "error", err)
+		}
+	}()
+}
+
+func (a pluginAdapterAPI) Start(ctx context.Context, serverID, adapterID string) (map[string]any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	a.background(serverID, adapterID, "start", 20*time.Second, func(c context.Context) error { return runtime.Start(c, adapterID) })
+	return map[string]any{"accepted": true, "async": true, "operation": "start", "adapterId": adapterID}, nil
+}
+
+func (a pluginAdapterAPI) Stop(ctx context.Context, serverID, adapterID string) (map[string]any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	a.background(serverID, adapterID, "stop", 20*time.Second, func(c context.Context) error { return runtime.Stop(c, adapterID) })
+	return map[string]any{"accepted": true, "async": true, "operation": "stop", "adapterId": adapterID}, nil
+}
+
+func (a pluginAdapterAPI) Restart(ctx context.Context, serverID, adapterID string) (map[string]any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	a.background(serverID, adapterID, "restart", 30*time.Second, func(c context.Context) error { return runtime.Restart(c, adapterID) })
+	return map[string]any{"accepted": true, "async": true, "operation": "restart", "adapterId": adapterID}, nil
+}
+
+func (a pluginAdapterAPI) Test(ctx context.Context, serverID, adapterID string) (map[string]any, error) {
+	if err := a.requireAdapterLinked(ctx, serverID, adapterID); err != nil {
+		return nil, err
+	}
+	runtime, err := a.runtime()
+	if err != nil {
+		return nil, err
+	}
+	result, err := runtime.Test(ctx, adapterID)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return map[string]any{}, nil
+	}
+	return result, nil
 }

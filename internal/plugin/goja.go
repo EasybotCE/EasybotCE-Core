@@ -369,6 +369,7 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 		_ = vm.Set("server", map[string]any{
 			"status": noop, "start": noop, "stop": noop, "restart": noop,
 			"console": noop, "sendChat": noop, "runCommand": noop,
+			"backup": noop, "backups": noop, "restore": noop,
 		})
 	}
 	if !host.Permissions["adapter"] || host.Adapter == nil {
@@ -377,6 +378,7 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 		_ = vm.Set("adapter", map[string]any{
 			"list": empty, "groups": empty, "members": empty,
 			"send": noop, "recall": noop, "info": noop, "friends": empty, "onebot": noop,
+			"start": noop, "stop": noop, "restart": noop, "test": noop,
 		})
 	}
 	if host.Permissions["command"] && host.Commands != nil {
@@ -509,6 +511,15 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			"runCommand": func(playerName, command string) (any, error) {
 				return host.Server.RunCommand(callCtx(), host.ServerID, playerName, command)
 			},
+			"backup": func() (any, error) {
+				return host.Server.Backup(callCtx(), host.ServerID)
+			},
+			"backups": func() (any, error) {
+				return host.Server.Backups(callCtx(), host.ServerID)
+			},
+			"restore": func(file string) (any, error) {
+				return host.Server.Restore(callCtx(), host.ServerID, file)
+			},
 		})
 	}
 	if host.Permissions["adapter"] && host.Adapter != nil {
@@ -537,6 +548,18 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			},
 			"onebot": func(adapterID, action string, params map[string]any) (any, error) {
 				return host.Adapter.OneBot(callCtx(), host.ServerID, adapterID, action, params)
+			},
+			"start": func(adapterID string) (any, error) {
+				return host.Adapter.Start(callCtx(), host.ServerID, adapterID)
+			},
+			"stop": func(adapterID string) (any, error) {
+				return host.Adapter.Stop(callCtx(), host.ServerID, adapterID)
+			},
+			"restart": func(adapterID string) (any, error) {
+				return host.Adapter.Restart(callCtx(), host.ServerID, adapterID)
+			},
+			"test": func(adapterID string) (any, error) {
+				return host.Adapter.Test(callCtx(), host.ServerID, adapterID)
 			},
 		})
 	}

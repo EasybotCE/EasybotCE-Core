@@ -36,6 +36,9 @@ func (s *server) registerManagedServerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/managed-servers/{serverId}/modules/{kind}", s.managedModuleUpload)
 	mux.HandleFunc("PUT /api/v1/managed-servers/{serverId}/modules/{kind}/{name}/enabled", s.managedModuleEnabled)
 	mux.HandleFunc("DELETE /api/v1/managed-servers/{serverId}/modules/{kind}/{name}", s.managedModuleDelete)
+	mux.HandleFunc("GET /api/v1/managed-servers/{serverId}/files", s.managedListFiles)
+	mux.HandleFunc("GET /api/v1/managed-servers/{serverId}/files/content", s.managedReadFile)
+	mux.HandleFunc("PUT /api/v1/managed-servers/{serverId}/files/content", s.managedWriteFile)
 	mux.HandleFunc("DELETE /api/v1/managed-servers/{serverId}", s.managedDelete)
 }
 
@@ -417,6 +420,52 @@ func (s *server) managedModuleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (s *server) managedListFiles(w http.ResponseWriter, r *http.Request) {
+	m := s.managedManager(w)
+	if m == nil {
+		return
+	}
+	list, err := m.ListServerFiles(r.Context(), r.PathValue("serverId"), r.URL.Query().Get("path"))
+	if err != nil {
+		managedError(w, err)
+		return
+	}
+	writeJSON(w, 200, list)
+}
+
+func (s *server) managedReadFile(w http.ResponseWriter, r *http.Request) {
+	m := s.managedManager(w)
+	if m == nil {
+		return
+	}
+	content, err := m.ReadServerFile(r.Context(), r.PathValue("serverId"), r.URL.Query().Get("path"))
+	if err != nil {
+		managedError(w, err)
+		return
+	}
+	writeJSON(w, 200, content)
+}
+
+func (s *server) managedWriteFile(w http.ResponseWriter, r *http.Request) {
+	m := s.managedManager(w)
+	if m == nil {
+		return
+	}
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	content, err := m.WriteServerFile(r.Context(), r.PathValue("serverId"), body.Path, body.Content)
+	if err != nil {
+		managedError(w, err)
+		return
+	}
+	writeJSON(w, 200, content)
 }
 
 func managedError(w http.ResponseWriter, err error) {

@@ -145,10 +145,14 @@ type QQRuntime struct {
 	token       string
 	tokenExpiry time.Time
 	retryAt     time.Time
+	// replySeq 按“会话类型+目标+被引用消息 ID”记录回复序号，QQ 官方 Bot 要求
+	// 对同一条 msg_id 的多条回复使用递增的 msg_seq。
+	replySeq   map[string]int
+	replySeqAt map[string]time.Time
 }
 
 func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
-	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), replySeq: map[string]int{}, replySeqAt: map[string]time.Time{}}
 }
 
 // SetLogger must be called before Start begins.
@@ -554,7 +558,7 @@ func (r *QQRuntime) SendReply(ctx context.Context, kind, peer, message, referenc
 	body := map[string]any{"content": message, "msg_type": 0}
 	if reference != "" {
 		body["msg_id"] = reference
-		body["msg_seq"] = 1
+		body["msg_seq"] = r.nextReplySeq(kind, peer, reference)
 	}
 	if kind == "group" {
 		path += "/v2/groups/" + url.PathEscape(peer) + "/messages"

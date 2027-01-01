@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,6 +22,9 @@ type pluginManagedFake struct {
 	started   chan string
 	stopped   chan string
 	restarted chan string
+	backedUp  chan string
+	restored  chan string
+	backups   []managedserver.BackupInfo
 }
 
 func (f *pluginManagedFake) List() ([]managedserver.Instance, error) { return f.instances, nil }
@@ -46,12 +50,39 @@ func (f *pluginManagedFake) Command(id, command string) error {
 	f.commands = append(f.commands, id+":"+command)
 	return nil
 }
+func (f *pluginManagedFake) Backup(_ context.Context, id string) (string, error) {
+	if f.backedUp != nil {
+		f.backedUp <- id
+	}
+	return "backup.zip", nil
+}
+func (f *pluginManagedFake) BackupDetails(string) ([]managedserver.BackupInfo, error) {
+	return f.backups, nil
+}
+func (f *pluginManagedFake) BackupPath(_ string, name string) (string, error) {
+	for _, item := range f.backups {
+		if item.Name == name {
+			return "/backups/" + name, nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+func (f *pluginManagedFake) Restore(_ context.Context, id, name string) error {
+	if f.restored != nil {
+		f.restored <- id + ":" + name
+	}
+	return nil
+}
 
 type pluginAdapterFake struct {
 	calls     []string
 	members   []model.Member
 	sendID    string
 	actionOut map[string]any
+	started   chan string
+	stopped   chan string
+	restarted chan string
+	tested    []string
 }
 
 func (f *pluginAdapterFake) Status(id string) (adaptertypes.Status, error) {
@@ -90,6 +121,32 @@ func (f *pluginAdapterFake) Action(_ context.Context, id, action string, params 
 		return map[string]any{"retcode": float64(0)}, nil
 	}
 	return f.actionOut, nil
+}
+func (f *pluginAdapterFake) Start(_ context.Context, id string) error {
+	f.calls = append(f.calls, "start:"+id)
+	if f.started != nil {
+		f.started <- id
+	}
+	return nil
+}
+func (f *pluginAdapterFake) Stop(_ context.Context, id string) error {
+	f.calls = append(f.calls, "stop:"+id)
+	if f.stopped != nil {
+		f.stopped <- id
+	}
+	return nil
+}
+func (f *pluginAdapterFake) Restart(_ context.Context, id string) error {
+	f.calls = append(f.calls, "restart:"+id)
+	if f.restarted != nil {
+		f.restarted <- id
+	}
+	return nil
+}
+func (f *pluginAdapterFake) Test(_ context.Context, id string) (map[string]any, error) {
+	f.calls = append(f.calls, "test:"+id)
+	f.tested = append(f.tested, id)
+	return map[string]any{"connected": true}, nil
 }
 
 func newPluginHostFixture(t *testing.T) (*PluginHostBackend, *bridgeRuntimeFake, *pluginManagedFake, *pluginAdapterFake, map[string]string) {
@@ -138,8 +195,13 @@ func newPluginHostFixture(t *testing.T) (*PluginHostBackend, *bridgeRuntimeFake,
 	managed := &pluginManagedFake{
 		instances: []managedserver.Instance{{ServerID: ids["managed"], Mode: "managed", State: "stopped", Directory: "managed", Core: "paper", MinecraftVersion: "1.21.4"}},
 		started:   make(chan string, 1), stopped: make(chan string, 1), restarted: make(chan string, 1),
+		backedUp: make(chan string, 1), restored: make(chan string, 1),
+		backups: []managedserver.BackupInfo{{Name: "backup.zip", Size: 1024, CreatedAt: time.Now().UTC()}},
 	}
-	adapters := &pluginAdapterFake{members: []model.Member{{ID: "7", Name: "Alice", Role: "member", Bot: false}}}
+	adapters := &pluginAdapterFake{
+		members: []model.Member{{ID: "7", Name: "Alice", Role: "member", Bot: false}},
+		started: make(chan string, 1), stopped: make(chan string, 1), restarted: make(chan string, 1),
+	}
 	backend := &PluginHostBackend{Store: db, Routes: db, ServerRecords: db, Bridges: bridges, Managed: managed, Adapters: adapters}
 	return backend, bridges, managed, adapters, ids
 }
@@ -272,6 +334,45 @@ func TestPluginServerAPILifecycleAndCommands(t *testing.T) {
 	if len(managed.commands) != 1 || managed.commands[0] != ids["managed"]+":say hi" {
 		t.Fatalf("managed commands = %v", managed.commands)
 	}
+	// 备份列表、异步备份与恢复仅适用于托管服务器。
+	backups, err := backend.Server().Backups(ctx, ids["managed"])
+	if err != nil || len(backups) != 1 || backups[0]["name"] != "backup.zip" {
+		t.Fatalf("backups = %#v err=%v", backups, err)
+	}
+	if accepted, err := backend.Server().Backup(ctx, ids["managed"]); err != nil || accepted["accepted"] != true || accepted["async"] != true {
+		t.Fatalf("backup = %#v err=%v", accepted, err)
+	}
+	select {
+	case id := <-managed.backedUp:
+		if id != ids["managed"] {
+			t.Fatalf("backup server = %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("managed backup not invoked")
+	}
+	if _, err := backend.Server().Restore(ctx, ids["managed"], "missing.zip"); err == nil {
+		t.Fatal("missing backup restore accepted")
+	}
+	if _, err := backend.Server().Restore(ctx, ids["managed"], "../escape.zip"); err == nil {
+		t.Fatal("traversal backup name accepted")
+	}
+	if accepted, err := backend.Server().Restore(ctx, ids["managed"], "backup.zip"); err != nil || accepted["accepted"] != true {
+		t.Fatalf("restore = %#v err=%v", accepted, err)
+	}
+	select {
+	case got := <-managed.restored:
+		if got != ids["managed"]+":backup.zip" {
+			t.Fatalf("restore target = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("managed restore not invoked")
+	}
+	if _, err := backend.Server().Backup(ctx, ids["serverA"]); err == nil || !strings.Contains(err.Error(), "远程接入") {
+		t.Fatalf("remote backup error = %v", err)
+	}
+	if _, err := backend.Server().Backups(ctx, ids["serverA"]); err == nil || !strings.Contains(err.Error(), "远程接入") {
+		t.Fatalf("remote backups error = %v", err)
+	}
 }
 
 func TestPluginAdapterAPIScopesToLinkedConversations(t *testing.T) {
@@ -345,6 +446,43 @@ func TestPluginAdapterAPIScopesToLinkedConversations(t *testing.T) {
 	}
 	if _, err := adapterAPI.OneBot(ctx, serverA, adapterB, "get_status", nil); err == nil {
 		t.Fatal("onebot action for unlinked adapter accepted")
+	}
+	// 适配器连接生命周期：仅已关联当前服务器的适配器可操作；启停/重启异步受理。
+	if _, err := adapterAPI.Start(ctx, serverA, adapterA); err != nil {
+		t.Fatalf("adapter start: %v", err)
+	}
+	select {
+	case id := <-adapters.started:
+		if id != adapterA {
+			t.Fatalf("adapter started = %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("adapter start not invoked")
+	}
+	if _, err := adapterAPI.Stop(ctx, serverA, adapterA); err != nil {
+		t.Fatalf("adapter stop: %v", err)
+	}
+	select {
+	case <-adapters.stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("adapter stop not invoked")
+	}
+	if _, err := adapterAPI.Restart(ctx, serverA, adapterA); err != nil {
+		t.Fatalf("adapter restart: %v", err)
+	}
+	select {
+	case <-adapters.restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("adapter restart not invoked")
+	}
+	if result, err := adapterAPI.Test(ctx, serverA, adapterA); err != nil || result["connected"] != true {
+		t.Fatalf("adapter test = %#v err=%v", result, err)
+	}
+	if _, err := adapterAPI.Start(ctx, serverA, adapterB); err == nil {
+		t.Fatal("adapter start for unlinked adapter accepted")
+	}
+	if _, err := adapterAPI.Test(ctx, serverA, adapterB); err == nil {
+		t.Fatal("adapter test for unlinked adapter accepted")
 	}
 	// 实际运行时的调用日志应当只包含已授权服务器的调用。
 	joined := strings.Join(adapters.calls, "|")

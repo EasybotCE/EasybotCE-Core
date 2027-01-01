@@ -51,7 +51,10 @@ func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Ev
 	if e.Type == "notice" && e.Platform == "qqbot" && e.MessageType == "group" && e.PeerID != "" && p.policy != nil {
 		return Admission{}, p.policy.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapterID, PeerType: "group", PeerID: e.PeerID, Name: e.PeerID})
 	}
-	if e.Type != "message" || e.IsBot || (e.SelfID != "" && e.SelfID == e.SenderID) || e.SenderID == "" || e.PeerID == "" {
+	// OneBot 11 的群/私聊通知与请求事件只作为服务器作用域的插件事件来源；
+	// 它们不进入消息命令与 AI 对话等消息消费者。
+	noticeLike := (e.Type == "notice" || e.Type == "request") && e.Platform == "qq"
+	if (e.Type != "message" && !noticeLike) || e.IsBot || (e.SelfID != "" && e.SelfID == e.SenderID) || e.SenderID == "" || e.PeerID == "" {
 		return Admission{}, nil
 	}
 	if e.MessageType != "group" && e.MessageType != "channel" && e.MessageType != "private" {
