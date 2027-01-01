@@ -253,6 +253,10 @@ adapter.qq(adapterId, 'guildMembers', {guildId: 'g1', limit: 100}) // QQ 官方 
 adapter.qq(adapterId, 'groupBotState', {groupId: groupId})         // 群机器人状态/权限
 adapter.qq(adapterId, 'groupJoinRequests', {groupId: groupId, limit: 20}) // 入群申请列表
 adapter.qq(adapterId, 'approveGroupJoinRequest', {groupId: groupId, memberOpenid: memberId, op: 'approve', joinRequestId: 'jr1'})
+adapter.qq(adapterId, 'joinApprovalStrategies', {limit: 20}) // 入群自动审批策略列表
+adapter.qq(adapterId, 'createJoinApprovalStrategy', {groupOpenids: [groupId], isEnable: 'on', remark: '自动审批'})
+adapter.qq(adapterId, 'updateJoinApprovalStrategy', {strategyId: 'st1', isEnable: 'off'})
+adapter.qq(adapterId, 'updateJoinApprovalWhitelist', {strategyId: 'st1', op: 'add', whitelistUsers: ['123456789']})
 adapter.qq(adapterId, 'groupBlacklist', {groupId: groupId})       // 群黑名单（平台内邀）
 adapter.qq(adapterId, 'getGroupRestrictChatSetting', {groupId: groupId}) // 群禁言状态
 adapter.qq(adapterId, 'setGroupRestrictChatSetting', {groupId: groupId, members: [{op: 'add', memberOpenId: memberId, muteExpireAt: '2027-01-02T00:00:00+08:00'}]})
@@ -274,7 +278,7 @@ adapter.qq(adapterId, 'deleteMarkdownImage', {imageId: 'img1'})
 - `server.console` 在托管服务器上要求进程正在运行；在远程服务器上通过 Bridge 执行，等待插件回执。单条指令最多 1000 字节且不能包含换行。
 - `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）以及适配器连接控制要求适配器已关联当前服务器；`members`、`send`、`sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
 - `sendMarkdown`/`sendMedia`/`sendCard`/`uploadMedia` 仅支持 QQ 官方 Bot；`sendMedia`、`sendCard`、`uploadMedia` 仅支持群聊/单聊，`sendMarkdown` 另支持频道。`uploadMedia` 当前只支持公网 URL 上传，返回 `fileInfo` 供 `sendMedia` 使用；`sendCard` 校验 `tuwen` 卡片的标题/描述/https 链接限制。群与单聊上传的文件不可跨场景使用。
-- `adapter.qq(adapterId, action, params)` 支持 QQ 官方 Bot 高级动作：QQ 群管理 `groupBotState`、`groupAnnounces`、`groupJoinRequests`、`approveGroupJoinRequest`、`groupBlacklist`、`modifyGroupBlacklist`、`getGroupRestrictChatSetting`、`setGroupRestrictChatSetting`；Markdown 素材 `uploadMarkdownImage`、`markdownImages`、`deleteMarkdownImage`；以及频道/私信/媒体 `guildMembers`、`guildMember`、`getChannelPermissions`、`setChannelPermissions`、`addReaction`、`removeReaction`、`reactionUsers`、`createDM`、`sendDM`、`deleteDM`、`sendEmbed`、`sendArk`、`sendMediaUrl`、`uploadMediaUrl`、`uploadMediaBinary`、`uploadMediaChunked`。参数与结果字段见 [API 手册](API_CALLS.md) 的 `/adapter/{id}/qq`；参数带 `peerType`+`peerId` 时还要求该会话关联当前服务器。当前阶段仅将 QQ 群机器人与 Markdown 素材纳入验收范围，频道能力不作为本阶段验收范围。
+- `adapter.qq(adapterId, action, params)` 支持 QQ 官方 Bot 高级动作：QQ 群管理 `groupBotState`、`groupAnnounces`、`groupJoinRequests`、`approveGroupJoinRequest`、`joinApprovalStrategies`、`createJoinApprovalStrategy`、`updateJoinApprovalStrategy`、`deleteJoinApprovalStrategy`、`executeJoinApprovalStrategy`、`updateJoinApprovalWhitelist`、`groupBlacklist`、`modifyGroupBlacklist`、`getGroupRestrictChatSetting`、`setGroupRestrictChatSetting`；Markdown 素材 `uploadMarkdownImage`、`markdownImages`、`deleteMarkdownImage`；以及频道/私信/媒体 `guildMembers`、`guildMember`、`getChannelPermissions`、`setChannelPermissions`、`addReaction`、`removeReaction`、`reactionUsers`、`createDM`、`sendDM`、`deleteDM`、`sendEmbed`、`sendArk`、`sendMediaUrl`、`uploadMediaUrl`、`uploadMediaBinary`、`uploadMediaChunked`。参数与结果字段见 [API 手册](API_CALLS.md) 的 `/adapter/{id}/qq`；参数带 `peerType`+`peerId` 时还要求该会话关联当前服务器。当前阶段仅将 QQ 群机器人与 Markdown 素材纳入验收范围，频道能力不作为本阶段验收范围。
 - OneBot 11 白名单动作：`get_login_info`、`get_status`、`get_version_info`、`get_group_list`、`get_group_info`、`get_group_member_list`、`get_group_member_info`、`get_friend_list`、`get_stranger_info`、`send_group_msg`、`send_private_msg`、`send_msg`、`delete_msg`、`set_group_ban`、`set_group_kick`、`set_friend_add_request`、`set_group_add_request`。其他动作会被拒绝。
 - 所有接口都受插件 VM 单次执行超时（默认 2 秒）约束；耗时较长的平台请求可能超时失败，服务器与适配器的连接控制已改为异步受理以避免阻塞。
 - 仍未向插件开放路由拓扑写入/校验/应用、网关会话控制、远程地址或市场安装（当前无市场和受信任来源配置）；这些能力仍通过管理 HTTP API 完成。`extensions` 等插件实现状态与真实平台权限仍需按前述边界验证。

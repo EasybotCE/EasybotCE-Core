@@ -113,6 +113,24 @@ func TestAdapterQQAdvancedActionsAndMediaFile(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v2/groups/g1/restrict_chat_setting":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/groups/join_approval_strategy":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"strategies":[{"strategy_id":"st1","is_enable":"on"}],"next_cursor":""}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/groups/join_approval_strategy":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"strategy_id":"st1","is_enable":"on","expire_at":"2027-08-05T15:30:16+08:00"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/v2/groups/join_approval_strategy/st1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"is_enable":"off","expire_at":"2027-08-05T15:30:16+08:00"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/groups/join_approval_strategy/st1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/groups/join_approval_strategy/st1/execute":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/groups/join_approval_strategy/st1/whitelist_users":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"strategy_id":"st1","whitelist_user_count":1,"updated_at":"2026-08-05T15:45:28+08:00"}`))
 		case r.URL.Path == "/v2/groups/g1/upload_prepare":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"upload_id":"up1","block_size":"4","parts":[{"index":0,"presigned_url":"http://` + r.Host + `/put/0","block_size":"4"},{"index":1,"presigned_url":"http://` + r.Host + `/put/1","block_size":"4"}]}`))
@@ -250,6 +268,12 @@ func TestAdapterQQAdvancedActionsAndMediaFile(t *testing.T) {
 		{"markdownImages", map[string]any{}, "img1"},
 		{"deleteMarkdownImage", map[string]any{"imageId": "img1"}, "deleted"},
 		{"uploadMarkdownImage", map[string]any{"fileName": "a.png", "dataBase64": "ZmFrZS1wbmctYnl0ZXM="}, "qqbot-media://"},
+		{"joinApprovalStrategies", map[string]any{}, "st1"},
+		{"createJoinApprovalStrategy", map[string]any{"groupOpenids": []any{"g1"}}, "strategy_id"},
+		{"updateJoinApprovalStrategy", map[string]any{"strategyId": "st1", "isEnable": "off"}, "off"},
+		{"deleteJoinApprovalStrategy", map[string]any{"strategyId": "st1"}, "deleted"},
+		{"executeJoinApprovalStrategy", map[string]any{"strategyId": "st1"}, "accepted"},
+		{"updateJoinApprovalWhitelist", map[string]any{"strategyId": "st1", "op": "add", "whitelistUsers": []any{"123456"}}, "whitelist_user_count"},
 	} {
 		w = qqCall(map[string]any{"action": action.name, "params": action.params}, http.StatusOK)
 		if !strings.Contains(w.Body.String(), action.want) {

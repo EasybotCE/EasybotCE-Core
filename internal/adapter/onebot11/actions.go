@@ -512,6 +512,32 @@ func (m *Manager) QQAction(ctx context.Context, id, action string, params map[st
 			return nil, err
 		}
 		return map[string]any{"updated": true}, nil
+	case "joinApprovalStrategies":
+		return qq.JoinApprovalStrategies(ctx, qqActionString(params, "cursor"), qqActionInt(params, "limit"))
+	case "createJoinApprovalStrategy":
+		return qq.CreateJoinApprovalStrategy(ctx, params)
+	case "updateJoinApprovalStrategy":
+		strategyID := qqActionString(params, "strategyId")
+		options := make(map[string]any, len(params))
+		for key, value := range params {
+			if key != "strategyId" {
+				options[key] = value
+			}
+		}
+		return qq.UpdateJoinApprovalStrategy(ctx, strategyID, options)
+	case "deleteJoinApprovalStrategy":
+		if err := qq.DeleteJoinApprovalStrategy(ctx, qqActionString(params, "strategyId")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": true}, nil
+	case "executeJoinApprovalStrategy":
+		if err := qq.ExecuteJoinApprovalStrategy(ctx, qqActionString(params, "strategyId")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true}, nil
+	case "updateJoinApprovalWhitelist":
+		users := qqActionStrings(params, "whitelistUsers", "whitelist_users")
+		return qq.UpdateJoinApprovalWhitelist(ctx, qqActionString(params, "strategyId"), qqActionString(params, "op"), users)
 	case "uploadMarkdownImage":
 		data, err := base64.StdEncoding.DecodeString(qqActionString(params, "dataBase64"))
 		if err != nil || len(data) == 0 {
