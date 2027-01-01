@@ -3,7 +3,7 @@ import { Alert, App, Button, Checkbox, Input, Modal, Select, Space, Tag, Progres
 import {
   PlusOutlined, SendOutlined, CodeOutlined, PlayCircleOutlined, PauseCircleOutlined, ReloadOutlined,
   CloudDownloadOutlined, TeamOutlined, LinkOutlined, SafetyOutlined, AppstoreOutlined, PictureOutlined,
-  MessageOutlined, KeyOutlined, SettingOutlined, ArrowRightOutlined,
+  MessageOutlined, KeyOutlined, SettingOutlined, ArrowRightOutlined, UploadOutlined,
 } from '@ant-design/icons'
 import {
   api,
@@ -37,6 +37,57 @@ type CoreVersion = { id: string; core: string; minecraftVersion: string; build?:
 type ManagedJob = { id: string; serverId: string; state: string; stage: string; progress: number; message: string; error?: string }
 type ManagedInstance = { serverId: string; mode: string; bridgeState?: string; state: string; directory: string; core: string; minecraftVersion: string; pid?: number; console: string[]; eulaAccepted: boolean; error?: string }
 type ManagedBackup = { name: string; locked: boolean; size: number; createdAt: string }
+type ManagedModule = { name: string; directory: string; enabled: boolean; size: number; modifiedAt: string }
+
+// 与服务端 DefaultModuleDirectory 保持一致：Bukkit 系列/Velocity 使用 plugins，其余模组核心使用 mods。
+function moduleKind(core?: string): 'plugins' | 'mods' {
+  return ['fabric', 'forge', 'neoforge', 'quilt'].includes((core || '').toLowerCase()) ? 'mods' : 'plugins'
+}
+
+function ManagedModules({ base, core, running }: { base: string; core?: string; running: boolean }) {
+  const t = useText()
+  const { run } = useAction()
+  const [kind, setKind] = useState<'plugins' | 'mods'>(() => moduleKind(core))
+  useEffect(() => { setKind(moduleKind(core)) }, [core])
+  const list = useData<ManagedModule[]>(base + 'modules/' + kind)
+  const input = useRef<HTMLInputElement>(null)
+  return <Panel
+    title={t('插件与模组', 'Plugins and mods')}
+    extra={<Space wrap>
+      <Select aria-label={t('插件目录类型', 'Plugin directory')} value={kind} onChange={(v) => setKind(v as 'plugins' | 'mods')} options={[{ value: 'plugins', label: t('插件 (plugins)', 'Plugins (plugins)') }, { value: 'mods', label: t('模组 (mods)', 'Mods (mods)') }]} />
+      <Button icon={<UploadOutlined />} onClick={() => input.current?.click()}>{t('上传', 'Upload')}</Button>
+      <input ref={input} type="file" accept=".jar,.zip" style={{ display: 'none' }} aria-label={t('上传插件或模组文件', 'Upload plugin or mod file')} onChange={async (e) => {
+        const file = e.target.files?.[0]
+        e.target.value = ''
+        if (!file) return
+        const form = new FormData()
+        form.append('file', file)
+        await run(async () => { await api(base + 'modules/' + kind, 'POST', form); list.reload() })
+      }} />
+    </Space>}
+  >
+    <p className="muted">{t('支持 .jar / .zip；禁用通过在文件名追加 .disabled 实现，不修改文件内容。', 'Supports .jar / .zip. Disabling appends .disabled without changing file contents.')}{running ? t(' 当前服务器正在运行，变更将在重启后生效。', ' The server is running; changes apply after restart.') : ''}</p>
+    <Load query={list}>
+      {(items) => items.length ? <Table<ManagedModule>
+        size="small"
+        pagination={false}
+        rowKey="name"
+        dataSource={items}
+        columns={[
+          { title: t('文件名', 'File'), dataIndex: 'name' },
+          { title: t('状态', 'State'), width: 90, render: (_: unknown, row: ManagedModule) => <Tag color={row.enabled ? 'success' : 'default'}>{row.enabled ? t('启用', 'Enabled') : t('已禁用', 'Disabled')}</Tag> },
+          { title: t('大小', 'Size'), width: 100, render: (_: unknown, row: ManagedModule) => `${(row.size / 1024).toFixed(1)} KiB` },
+          {
+            title: t('操作', 'Actions'), width: 210, render: (_: unknown, row: ManagedModule) => <Space>
+              <Button size="small" onClick={() => void run(async () => { await api(base + 'modules/' + kind + '/' + encodeURIComponent(row.name) + '/enabled', 'PUT', { enabled: !row.enabled }); list.reload() })}>{row.enabled ? t('禁用', 'Disable') : t('启用', 'Enable')}</Button>
+              <Confirm label={t('删除文件', 'Delete file')} question={t('删除后无法恢复该插件文件。', 'This permanently deletes the plugin file.')} action={async () => { await api(base + 'modules/' + kind + '/' + encodeURIComponent(row.name), 'DELETE'); list.reload() }} />
+            </Space>,
+          },
+        ]}
+      /> : <Blank text={t('目录为空，尚无插件或模组', 'No plugins or mods in this directory')} />}
+    </Load>
+  </Panel>
+}
 
 function HostedSetup({ done }: { done: (serverId: string) => void }) {
   const { modal } = App.useApp()
@@ -126,6 +177,7 @@ function ManagedOverview({ record, servers, state }: {
         </form>
       </Panel>
       <Panel title={t('停服备份', 'Stopped-server backups')}><Space style={{ marginBottom: 12 }}><span>{t('保留数量', 'Retention')}</span><InputNumber min={1} max={100} value={retention} onChange={v => setRetention(Number(v || 10))} /><Button size="small" onClick={() => void run(() => api(base + 'backup-settings', 'PUT', { retention }))}>{t('保存策略', 'Save policy')}</Button><Button size="small" onClick={() => void run(async () => { await api(base + 'backups', 'POST', {}); backups.reload() })}>{t('立即备份', 'Back up now')}</Button></Space><Load query={backups}>{items => items.length ? <Table size="small" pagination={false} dataSource={items.map(file => ({ ...file, key: file.name }))} columns={[{ title: t('文件', 'File'), dataIndex: 'name' }, { title: t('大小', 'Size'), render: (_: unknown, row: ManagedBackup) => `${Math.round(row.size / 1024 / 1024 * 10) / 10} MiB` }, { title: t('操作', 'Actions'), render: (_: unknown, row: ManagedBackup) => <Space><a href={'/api/v1/' + base + 'backups/' + encodeURIComponent(row.name)}>{t('下载', 'Download')}</a><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/restore', 'POST', {}); state.reload(); backups.reload() })}>{t('恢复', 'Restore')}</Button><Button size="small" onClick={() => void run(async () => { await api(base + 'backups/' + encodeURIComponent(row.name) + '/lock', 'PUT', { locked: !row.locked }); backups.reload() })}>{row.locked ? t('解锁', 'Unlock') : t('锁定', 'Lock')}</Button><Confirm label={t('删除备份', 'Delete backup')} question={row.locked ? t('该备份已锁定，不能删除。', 'This backup is locked and cannot be deleted.') : t('删除后无法恢复该备份文件。', 'This permanently deletes the backup file.')} disabled={row.locked} action={async () => { await api(base + 'backups/' + encodeURIComponent(row.name), 'DELETE'); backups.reload() }} /></Space> }]} /> : <Blank text={t('暂无备份', 'No backups')} />}</Load></Panel>
+      <ManagedModules base={base} core={instance?.core} running={!!running} />
     </div>
     <aside className="managed-sidebar">
       <Panel title={t('进程操作', 'Process actions')}><div className="managed-actions">{operationButtons}</div><p className="muted">{t('Core 重启后托管服务器保持停止，需要从此处逐服启动。', 'Hosted servers stay stopped after Core restarts and must be started here.')}</p></Panel>

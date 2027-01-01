@@ -1,10 +1,49 @@
-import { useState } from 'react'
-import { Button, Input, InputNumber, Modal, Select, Switch, Table, Tag } from 'antd'
-import { SettingOutlined, SearchOutlined } from '@ant-design/icons'
+import { useState, type ReactNode } from 'react'
+import { App, Button, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag } from 'antd'
+import { DownloadOutlined, SettingOutlined, SearchOutlined } from '@ant-design/icons'
 import { api, date, Load, Panel, useAction, useData, useText, type Servers, type Server } from './common'
 type Settings = { level: string; persistent: boolean; retentionDays: number; maxRows: number }
 type Log = { id: string; level: string; source: string; message: string; requestId: string; time: string }
 const levels = ['debug', 'info', 'warn', 'error'].map((value) => ({ value, label: value.toUpperCase() }))
+const pageSize = 30
+const quickRanges: { key: string; zh: string; en: string; minutes: number }[] = [
+  { key: '15m', zh: '最近 15 分钟', en: 'Last 15 minutes', minutes: 15 },
+  { key: '1h', zh: '最近 1 小时', en: 'Last hour', minutes: 60 },
+  { key: '24h', zh: '最近 24 小时', en: 'Last 24 hours', minutes: 24 * 60 },
+  { key: '7d', zh: '最近 7 天', en: 'Last 7 days', minutes: 7 * 24 * 60 },
+]
+// datetime-local 使用本地时间且精确到分钟；toISOString 在提交时统一转换。
+function localInput(date: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+function buildQuery(filters: Record<string, string>) {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(filters))
+    if (v) q.set(k, ['from', 'to'].includes(k) ? new Date(v).toISOString() : v)
+  return q.toString()
+}
+// highlight 把关键词在消息正文中高亮为 mark，大小写不敏感，不拼接 HTML。
+function highlight(text: string, keyword: string): ReactNode {
+  const needle = keyword.trim()
+  if (!needle) return text
+  const lower = text.toLowerCase()
+  const target = needle.toLowerCase()
+  const parts: ReactNode[] = []
+  let start = 0
+  let index = lower.indexOf(target, start)
+  while (index >= 0) {
+    if (index > start) parts.push(text.slice(start, index))
+    parts.push(<mark key={index}>{text.slice(index, index + needle.length)}</mark>)
+    start = index + needle.length
+    index = lower.indexOf(target, start)
+  }
+  if (start < text.length) parts.push(text.slice(start))
+  return parts
+}
+function csvCell(value: unknown) {
+  return '"' + String(value ?? '').replace(/"/g, '""') + '"'
+}
 function Editor({ close, initial }: { close: () => void; initial: Settings }) {
   const t = useText(),
     { run, busy } = useAction(),
@@ -63,15 +102,56 @@ function Editor({ close, initial }: { close: () => void; initial: Settings }) {
 }
 export default function Logs({ servers }: { servers: Servers }) {
   const t = useText(),
+    { message } = App.useApp(),
     [open, show] = useState(false),
     [filters, set] = useState<Record<string, string>>({}),
     [query, apply] = useState(''),
-    [page, turn] = useState(1)
+    [page, turn] = useState(1),
+    [auto, setAuto] = useState(false),
+    [exporting, setExporting] = useState(false)
   const list = useData<{ items: Log[]; total: number }>(
-      'logs?limit=30&offset=' + (page - 1) * 30 + '&' + query,
+      'logs?limit=' + pageSize + '&offset=' + (page - 1) * pageSize + '&' + query,
+      auto ? 5000 : 0,
     ),
     adapters = useData<Server[]>('adapter/list')
   const settings = useData<Settings>(open ? 'logs/status' : '')
+  const appliedKeyword = new URLSearchParams(query).get('q') || ''
+  function search(next: Record<string, string>, resetPage = true) {
+    set(next)
+    apply(buildQuery(next))
+    if (resetPage) turn(1)
+    list.reload()
+  }
+  function quickRange(minutes: number) {
+    const to = new Date()
+    const from = new Date(to.getTime() - minutes * 60_000)
+    search({ ...filters, from: localInput(from), to: localInput(to) })
+  }
+  async function exportLogs() {
+    setExporting(true)
+    try {
+      const data = await api<{ items: Log[]; total: number }>('logs?limit=500&' + query)
+      const rows = [
+        ['time', 'level', 'source', 'requestId', 'message'],
+        ...(data.items || []).map((row) => [row.time, row.level, row.source, row.requestId, row.message]),
+      ]
+      const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
+      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'easybot-logs-' + Date.now() + '.csv'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      void message.success(t('已导出最多 500 条匹配日志', 'Exported up to 500 matching entries'))
+    } catch (e) {
+      void message.error(e instanceof Error ? e.message : t('导出失败', 'Export failed'))
+    } finally {
+      setExporting(false)
+    }
+  }
   function field(key: string, label: string, options?: { label: string; value: string }[], type = 'text') {
     const update = (v: string) => set({ ...filters, [key]: v || '' })
     return (
@@ -107,16 +187,44 @@ export default function Logs({ servers }: { servers: Servers }) {
           </Button>
         }
       >
+        <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
+          <Space wrap>
+            <span>{t('快捷范围', 'Quick range')}</span>
+            {quickRanges.map((range) => (
+              <Button key={range.key} size="small" onClick={() => quickRange(range.minutes)}>
+                {t(range.zh, range.en)}
+              </Button>
+            ))}
+            <Button
+              size="small"
+              onClick={() => {
+                const next = { ...filters }
+                delete next.from
+                delete next.to
+                search(next)
+              }}
+            >
+              {t('不限时间', 'Any time')}
+            </Button>
+          </Space>
+          <Space wrap>
+            <Switch
+              size="small"
+              aria-label={t('自动刷新', 'Auto refresh')}
+              checked={auto}
+              onChange={(checked) => setAuto(checked)}
+            />
+            <span>{t('自动刷新（5 秒）', 'Auto refresh (5s)')}</span>
+            <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportLogs()}>
+              {t('导出 CSV', 'Export CSV')}
+            </Button>
+          </Space>
+        </div>
         <form
           className="fields"
           onSubmit={(e) => {
             e.preventDefault()
-            const q = new URLSearchParams()
-            for (const [k, v] of Object.entries(filters))
-              if (v) q.set(k, ['from', 'to'].includes(k) ? new Date(v).toISOString() : v)
-            apply(q.toString())
-            turn(1)
-            list.reload()
+            search(filters)
           }}
         >
           {field('from', t('开始时间', 'From'), undefined, 'datetime-local')}
@@ -131,16 +239,7 @@ export default function Logs({ servers }: { servers: Servers }) {
             <Button type="primary" htmlType="submit" icon={<SearchOutlined />}>
               {t('查询', 'Search')}
             </Button>
-            <Button
-              onClick={() => {
-                set({})
-                apply('')
-                turn(1)
-                list.reload()
-              }}
-            >
-              {t('重置', 'Reset')}
-            </Button>
+            <Button onClick={() => search({})}>{t('重置', 'Reset')}</Button>
           </div>
         </form>
       </Panel>
@@ -154,7 +253,7 @@ export default function Logs({ servers }: { servers: Servers }) {
               dataSource={data.items || []}
               pagination={{
                 current: page,
-                pageSize: 30,
+                pageSize,
                 total: data.total,
                 showSizeChanger: false,
                 onChange: turn,
@@ -176,7 +275,7 @@ export default function Logs({ servers }: { servers: Servers }) {
                   title: t('消息', 'Message'),
                   render: (_, l) => (
                     <div className="break">
-                      {l.message}
+                      {highlight(l.message, appliedKeyword)}
                       <br />
                       <small>{l.requestId}</small>
                     </div>
