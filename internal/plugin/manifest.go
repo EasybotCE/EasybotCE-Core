@@ -92,7 +92,7 @@ func (m *Manifest) Validate() error {
 
 // SupportedPermissions lists the host APIs Core actually implements. A manifest
 // declaration never grants access by itself; each server binding must grant it.
-var SupportedPermissions = []string{"config", "events", "http", "log", "storage", "ui", "command", "player", "binding", "query", "route", "server", "adapter"}
+var SupportedPermissions = []string{"config", "events", "http", "log", "logs", "storage", "ui", "command", "player", "binding", "query", "route", "server", "adapter"}
 
 func SupportedPermission(permission string) bool {
 	for _, supported := range SupportedPermissions {

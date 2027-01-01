@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -82,6 +83,59 @@ func (s *stubServerAPI) Install(_ context.Context, options map[string]any) (map[
 	name, _ := options["name"].(string)
 	s.stubbedCalls = append(s.stubbedCalls, "install:"+name)
 	return map[string]any{"accepted": true, "jobId": "job-1", "serverId": "server-new"}, nil
+}
+func (s *stubServerAPI) Files(_ context.Context, serverID, path string) (map[string]any, error) {
+	s.record("files:"+path, serverID)
+	return map[string]any{"path": path, "entries": []any{map[string]any{"name": "server.properties", "path": "server.properties"}}}, nil
+}
+func (s *stubServerAPI) ReadFile(_ context.Context, serverID, path string) (map[string]any, error) {
+	s.record("readFile:"+path, serverID)
+	return map[string]any{"path": path, "content": "difficulty=normal"}, nil
+}
+func (s *stubServerAPI) WriteFile(_ context.Context, serverID, path, content string) (map[string]any, error) {
+	s.record("writeFile:"+path+":"+content, serverID)
+	return map[string]any{"path": path, "content": content}, nil
+}
+func (s *stubServerAPI) Modules(_ context.Context, serverID, kind string) ([]map[string]any, error) {
+	s.record("modules:"+kind, serverID)
+	return []map[string]any{{"name": "Demo.jar", "directory": kind, "enabled": true, "meta": map[string]any{"name": "Demo", "version": "1.0.0"}}}, nil
+}
+func (s *stubServerAPI) SetModuleEnabled(_ context.Context, serverID, kind, name string, enabled bool) (map[string]any, error) {
+	s.record("setModuleEnabled:"+kind+":"+name+":"+strconv.FormatBool(enabled), serverID)
+	return map[string]any{"name": name, "directory": kind, "enabled": enabled}, nil
+}
+func (s *stubServerAPI) DeleteModule(_ context.Context, serverID, kind, name string) error {
+	s.record("deleteModule:"+kind+":"+name, serverID)
+	return nil
+}
+func (s *stubServerAPI) Bridge(_ context.Context, serverID string, refresh bool) (map[string]any, error) {
+	s.record("bridge:"+strconv.FormatBool(refresh), serverID)
+	return map[string]any{"serverId": serverID, "refresh": refresh, "connection": map[string]any{"state": "online"}}, nil
+}
+func (s *stubServerAPI) LockBackup(_ context.Context, serverID, name string, locked bool) (map[string]any, error) {
+	s.record("lockBackup:"+name+":"+strconv.FormatBool(locked), serverID)
+	return map[string]any{"name": name, "locked": locked}, nil
+}
+func (s *stubServerAPI) DeleteBackup(_ context.Context, serverID, name string) error {
+	s.record("deleteBackup:"+name, serverID)
+	return nil
+}
+func (s *stubServerAPI) SetBackupRetention(_ context.Context, serverID string, retention int) (map[string]any, error) {
+	s.record("setBackupRetention:"+strconv.Itoa(retention), serverID)
+	return map[string]any{"backupRetention": retention}, nil
+}
+
+type stubLogsAPI struct {
+	calls    []string
+	serverID string
+	options  map[string]any
+}
+
+func (s *stubLogsAPI) Query(_ context.Context, serverID string, options map[string]any) (map[string]any, error) {
+	s.calls = append(s.calls, "query")
+	s.serverID = serverID
+	s.options = options
+	return map[string]any{"items": []map[string]any{{"level": "info", "message": "server event"}}, "total": 2, "limit": 10, "offset": 0}, nil
 }
 
 type stubAdapterAPI struct{ calls []string }
@@ -276,5 +330,111 @@ func TestGojaExtendedHostAPIsUseInjectedServerScope(t *testing.T) {
 	value, err = evalJS(t, runtime, "demo", "server-a", `adapter.send("adapter-1","group","100","hi")`)
 	if err != nil || value != "message-1" {
 		t.Fatalf("adapter.send result = %#v err=%v", value, err)
+	}
+}
+
+func TestGojaExpandedServerAndLogsAPIsRequirePermission(t *testing.T) {
+	root := t.TempDir()
+	entry := writeRuntimePlugin(t, root, `module.exports = {ready: true}`)
+	servers := &stubServerAPI{}
+	logsAPI := &stubLogsAPI{}
+	runtime := NewGojaRuntime(time.Second, nil)
+	stop, err := runtime.Start(context.Background(), Manifest{ID: "expanded-denied"}, entry, Host{
+		Root: root, ServerID: "server-a",
+		Permissions: map[string]bool{"log": true},
+		Server:      servers, Logs: logsAPI,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	value, err := evalJS(t, runtime, "expanded-denied", "server-a",
+		`[server.files("") === null, server.readFile("server.properties") === null, server.writeFile("server.properties","x") === null, server.modules("plugins") === null, server.setModuleEnabled("plugins","a.jar",false) === null, server.deleteModule("plugins","a.jar") === null, server.bridge() === null, server.lockBackup("b.zip",true) === null, server.deleteBackup("b.zip") === null, server.setBackupRetention(5) === null, logs.query({}).items.length]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := value.([]any)
+	if len(list) != 11 {
+		t.Fatalf("ungranted expanded APIs: %#v", value)
+	}
+	for i := 0; i < 10; i++ {
+		if list[i] != true {
+			t.Fatalf("ungranted expanded API %d = %#v", i, list[i])
+		}
+	}
+	if list[10] != float64(0) {
+		t.Fatalf("ungranted logs.query items = %#v", list[10])
+	}
+	if len(servers.stubbedCalls) != 0 || len(logsAPI.calls) != 0 {
+		t.Fatalf("backend invoked without permission: server=%v logs=%v", servers.stubbedCalls, logsAPI.calls)
+	}
+}
+
+func TestGojaExpandedServerAndLogsAPIsUseInjectedServerScope(t *testing.T) {
+	root := t.TempDir()
+	entry := writeRuntimePlugin(t, root, `module.exports = {ready: true}`)
+	servers := &stubServerAPI{}
+	logsAPI := &stubLogsAPI{}
+	runtime := NewGojaRuntime(2*time.Second, nil)
+	stop, err := runtime.Start(context.Background(), Manifest{ID: "expanded-scope"}, entry, Host{
+		Root: root, ServerID: "server-a",
+		Permissions: map[string]bool{"log": true, "server": true, "logs": true},
+		Server:      servers, Logs: logsAPI,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	value, err := evalJS(t, runtime, "expanded-scope", "server-a", `
+	var root = server.files();
+	var listed = server.files("plugins");
+	var read = server.readFile("server.properties");
+	var written = server.writeFile("server.properties", "difficulty=hard");
+	var mods = server.modules("plugins");
+	var toggled = server.setModuleEnabled("plugins", "Demo.jar", false);
+	var removed = server.deleteModule("plugins", "Old.jar");
+	var defaultBridge = server.bridge();
+	var freshBridge = server.bridge(true);
+	var locked = server.lockBackup("backup.zip", true);
+	var unlocked = server.lockBackup("backup.zip", false);
+	var dropped = server.deleteBackup("backup.zip");
+	var retention = server.setBackupRetention(5);
+	var page = logs.query({levels: ["warn", "WARN"], query: "port", serverId: "other-server", limit: 10});
+	[root.path, listed.path, read.content, written.content, mods[0].meta.name, toggled.enabled, removed,
+	 defaultBridge.refresh, freshBridge.refresh, locked.locked, unlocked.locked, dropped,
+	 retention.backupRetention, page.total, page.items.length]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := value.([]any)
+	want := []any{"", "plugins", "difficulty=normal", "difficulty=hard", "Demo", false, true, false, true, true, false, true, float64(5), float64(2), float64(1)}
+	if len(list) != len(want) {
+		t.Fatalf("expanded API results = %#v", value)
+	}
+	for i := range want {
+		if list[i] != want[i] {
+			t.Fatalf("expanded API result %d = %#v, want %#v", i, list[i], want[i])
+		}
+	}
+	wantServerCalls := []string{
+		"files::server-a", "files:plugins:server-a", "readFile:server.properties:server-a",
+		"writeFile:server.properties:difficulty=hard:server-a", "modules:plugins:server-a",
+		"setModuleEnabled:plugins:Demo.jar:false:server-a", "deleteModule:plugins:Old.jar:server-a",
+		"bridge:false:server-a", "bridge:true:server-a", "lockBackup:backup.zip:true:server-a",
+		"lockBackup:backup.zip:false:server-a", "deleteBackup:backup.zip:server-a", "setBackupRetention:5:server-a",
+	}
+	if len(servers.stubbedCalls) != len(wantServerCalls) {
+		t.Fatalf("server calls = %v", servers.stubbedCalls)
+	}
+	for i := range wantServerCalls {
+		if servers.stubbedCalls[i] != wantServerCalls[i] {
+			t.Fatalf("server calls = %v", servers.stubbedCalls)
+		}
+	}
+	if len(logsAPI.calls) != 1 || logsAPI.serverID != "server-a" {
+		t.Fatalf("logs calls = %v server=%q", logsAPI.calls, logsAPI.serverID)
+	}
+	if logsAPI.options["query"] != "port" || logsAPI.options["serverId"] != "other-server" {
+		t.Fatalf("logs options = %#v", logsAPI.options)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"easybot/internal/bridge"
 	"easybot/internal/managedserver"
 	"easybot/internal/model"
+	"easybot/internal/runtime"
 	"easybot/internal/store"
 )
 
@@ -30,6 +31,9 @@ type pluginManagedFake struct {
 	upgraded  chan string
 	deleted   chan string
 	installs  []string
+	fileOps   []string
+	moduleOps []string
+	backupOps []string
 }
 
 func (f *pluginManagedFake) List() ([]managedserver.Instance, error) { return f.instances, nil }
@@ -100,6 +104,56 @@ func (f *pluginManagedFake) Delete(_ context.Context, id string, deleteFiles boo
 func (f *pluginManagedFake) StartInstall(_ context.Context, req managedserver.InstallRequest) (managedserver.Job, error) {
 	f.installs = append(f.installs, req.Server.Name+":"+req.Core+":"+req.MinecraftVersion+":"+req.Version.ID+":"+req.Version.Download+":"+req.Subdirectory+":"+fmt.Sprint(req.MinMemory)+":"+fmt.Sprint(req.MaxMemory))
 	return managedserver.Job{ID: "job-1", ServerID: "server-new", State: "queued", Stage: "waiting"}, nil
+}
+func (f *pluginManagedFake) ListModules(_ context.Context, id, kind string) ([]managedserver.ModuleFile, error) {
+	f.moduleOps = append(f.moduleOps, "list:"+id+":"+kind)
+	return []managedserver.ModuleFile{{Name: "Demo.jar", Directory: kind, Enabled: true, Size: 2048, Meta: &managedserver.ModuleMetadata{ID: "demo", Name: "Demo", Version: "1.0.0"}}}, nil
+}
+func (f *pluginManagedFake) SetModuleEnabled(_ context.Context, id, kind, name string, enabled bool) (managedserver.ModuleFile, error) {
+	f.moduleOps = append(f.moduleOps, "enable:"+id+":"+kind+":"+name+":"+fmt.Sprint(enabled))
+	return managedserver.ModuleFile{Name: name, Directory: kind, Enabled: enabled}, nil
+}
+func (f *pluginManagedFake) DeleteModule(_ context.Context, id, kind, name string) error {
+	f.moduleOps = append(f.moduleOps, "delete:"+id+":"+kind+":"+name)
+	return nil
+}
+func (f *pluginManagedFake) ListServerFiles(_ context.Context, id, relPath string) (managedserver.ServerFileList, error) {
+	f.fileOps = append(f.fileOps, "list:"+id+":"+relPath)
+	entryPath := "server.properties"
+	if relPath != "" {
+		entryPath = relPath + "/server.properties"
+	}
+	return managedserver.ServerFileList{Path: relPath, Entries: []managedserver.ServerFileEntry{{Name: "server.properties", Path: entryPath, Size: 16, Modified: time.Now().UTC()}}}, nil
+}
+func (f *pluginManagedFake) ReadServerFile(_ context.Context, id, relPath string) (managedserver.ServerFileContent, error) {
+	f.fileOps = append(f.fileOps, "read:"+id+":"+relPath)
+	content := "difficulty=normal"
+	return managedserver.ServerFileContent{Path: relPath, Size: int64(len(content)), Content: content, Modified: time.Now().UTC()}, nil
+}
+func (f *pluginManagedFake) WriteServerFile(_ context.Context, id, relPath, content string) (managedserver.ServerFileContent, error) {
+	f.fileOps = append(f.fileOps, "write:"+id+":"+relPath)
+	return managedserver.ServerFileContent{Path: relPath, Size: int64(len(content)), Content: content, Modified: time.Now().UTC()}, nil
+}
+func (f *pluginManagedFake) LockBackup(id, name string, locked bool) error {
+	f.backupOps = append(f.backupOps, "lock:"+id+":"+name+":"+fmt.Sprint(locked))
+	return nil
+}
+func (f *pluginManagedFake) DeleteBackup(id, name string) error {
+	f.backupOps = append(f.backupOps, "delete:"+id+":"+name)
+	return nil
+}
+func (f *pluginManagedFake) SetBackupRetention(_ context.Context, id string, retention int) error {
+	f.backupOps = append(f.backupOps, "retention:"+id+":"+fmt.Sprint(retention))
+	return nil
+}
+
+type pluginSnapshotFake struct{}
+
+func (f *pluginSnapshotFake) Read(_ context.Context, id string, refresh bool) (BridgeSnapshot, error) {
+	return BridgeSnapshot{
+		ServerID: id, Refresh: refresh, GeneratedAt: time.Now().UTC(),
+		Connection: bridge.Status{ServerID: id, State: "online"},
+	}, nil
 }
 
 type pluginAdapterFake struct {
@@ -251,7 +305,13 @@ func newPluginHostFixture(t *testing.T) (*PluginHostBackend, *bridgeRuntimeFake,
 		members: []model.Member{{ID: "7", Name: "Alice", Role: "member", Bot: false}},
 		started: make(chan string, 1), stopped: make(chan string, 1), restarted: make(chan string, 1),
 	}
-	backend := &PluginHostBackend{Store: db, Routes: db, ServerRecords: db, Bridges: bridges, Managed: managed, Adapters: adapters}
+	runtimeLogs := runtime.NewLogs(100, nil)
+	runtimeLogs.New("bridge").Info("server A event", "server_id", ids["serverA"])
+	runtimeLogs.New("bridge").Warn("server A warning", "server_id", ids["serverA"])
+	runtimeLogs.New("bridge").Error("server B secret", "server_id", ids["serverB"])
+	runtimeLogs.New("bridge").Info("global event")
+	logService := NewLogs(db, runtimeLogs, nil)
+	backend := &PluginHostBackend{Store: db, Routes: db, ServerRecords: db, Bridges: bridges, Managed: managed, Adapters: adapters, Snapshots: &pluginSnapshotFake{}, LogQuery: logService}
 	return backend, bridges, managed, adapters, ids
 }
 
@@ -644,5 +704,170 @@ func TestPluginAdapterAPIScopesToLinkedConversations(t *testing.T) {
 	}
 	if !strings.Contains(joined, "send:"+adapterA+":group:100:hello") || !strings.Contains(joined, "action:"+adapterA+":get_status") {
 		t.Fatalf("missing expected adapter calls: %s", joined)
+	}
+}
+
+func TestPluginServerFilesModulesBackupsAndBridgeAPIs(t *testing.T) {
+	ctx := context.Background()
+	backend, _, managed, _, ids := newPluginHostFixture(t)
+	serverAPI := backend.Server()
+	managedID, remoteID := ids["managed"], ids["serverA"]
+
+	files, err := serverAPI.Files(ctx, managedID, "plugins")
+	if err != nil || files["path"] != "plugins" {
+		t.Fatalf("files = %#v err=%v", files, err)
+	}
+	entries, ok := files["entries"].([]any)
+	if !ok || len(entries) != 1 {
+		t.Fatalf("file entries = %#v", files["entries"])
+	}
+	entry, ok := entries[0].(map[string]any)
+	if !ok || entry["name"] != "server.properties" || entry["path"] != "plugins/server.properties" {
+		t.Fatalf("file entry = %#v", entries[0])
+	}
+	read, err := serverAPI.ReadFile(ctx, managedID, "server.properties")
+	if err != nil || read["content"] != "difficulty=normal" || read["path"] != "server.properties" {
+		t.Fatalf("readFile = %#v err=%v", read, err)
+	}
+	written, err := serverAPI.WriteFile(ctx, managedID, "server.properties", "difficulty=hard")
+	if err != nil || written["content"] != "difficulty=hard" || written["path"] != "server.properties" {
+		t.Fatalf("writeFile = %#v err=%v", written, err)
+	}
+
+	modules, err := serverAPI.Modules(ctx, managedID, "plugins")
+	if err != nil || len(modules) != 1 || modules[0]["name"] != "Demo.jar" || modules[0]["enabled"] != true {
+		t.Fatalf("modules = %#v err=%v", modules, err)
+	}
+	meta, _ := modules[0]["meta"].(map[string]any)
+	if meta["name"] != "Demo" || meta["version"] != "1.0.0" {
+		t.Fatalf("module meta = %#v", modules[0]["meta"])
+	}
+	disabled, err := serverAPI.SetModuleEnabled(ctx, managedID, "plugins", "Demo.jar", false)
+	if err != nil || disabled["name"] != "Demo.jar" || disabled["enabled"] != false {
+		t.Fatalf("setModuleEnabled = %#v err=%v", disabled, err)
+	}
+	if err := serverAPI.DeleteModule(ctx, managedID, "plugins", "Old.jar"); err != nil {
+		t.Fatalf("deleteModule: %v", err)
+	}
+
+	locked, err := serverAPI.LockBackup(ctx, managedID, "backup.zip", true)
+	if err != nil || locked["name"] != "backup.zip" || locked["locked"] != true {
+		t.Fatalf("lockBackup = %#v err=%v", locked, err)
+	}
+	if err := serverAPI.DeleteBackup(ctx, managedID, "backup.zip"); err != nil {
+		t.Fatalf("deleteBackup: %v", err)
+	}
+	retention, err := serverAPI.SetBackupRetention(ctx, managedID, 5)
+	if err != nil || retention["backupRetention"] != 5 {
+		t.Fatalf("setBackupRetention = %#v err=%v", retention, err)
+	}
+
+	// 文件/模块/备份操作仅适用于本机托管服务器。
+	remoteCalls := map[string]func() error{
+		"files":        func() error { _, e := serverAPI.Files(ctx, remoteID, ""); return e },
+		"readFile":     func() error { _, e := serverAPI.ReadFile(ctx, remoteID, "server.properties"); return e },
+		"writeFile":    func() error { _, e := serverAPI.WriteFile(ctx, remoteID, "server.properties", "x"); return e },
+		"modules":      func() error { _, e := serverAPI.Modules(ctx, remoteID, "plugins"); return e },
+		"toggle":       func() error { _, e := serverAPI.SetModuleEnabled(ctx, remoteID, "plugins", "a.jar", false); return e },
+		"deleteMod":    func() error { return serverAPI.DeleteModule(ctx, remoteID, "plugins", "a.jar") },
+		"lockBackup":   func() error { _, e := serverAPI.LockBackup(ctx, remoteID, "backup.zip", true); return e },
+		"deleteBkp":    func() error { return serverAPI.DeleteBackup(ctx, remoteID, "backup.zip") },
+		"setRetention": func() error { _, e := serverAPI.SetBackupRetention(ctx, remoteID, 5); return e },
+	}
+	for name, call := range remoteCalls {
+		if err := call(); err == nil || !strings.Contains(err.Error(), "远程接入") {
+			t.Fatalf("%s on remote server error = %v", name, err)
+		}
+	}
+
+	// Bridge 快照只读，远程与托管服务器均可读取，并透传 refresh。
+	for _, target := range []struct {
+		id      string
+		refresh bool
+	}{{remoteID, true}, {managedID, false}} {
+		snapshot, err := serverAPI.Bridge(ctx, target.id, target.refresh)
+		if err != nil || snapshot["serverId"] != target.id || snapshot["refresh"] != target.refresh {
+			t.Fatalf("bridge snapshot = %#v err=%v", snapshot, err)
+		}
+	}
+
+	wantFileOps := []string{"list:" + managedID + ":plugins", "read:" + managedID + ":server.properties", "write:" + managedID + ":server.properties"}
+	wantModuleOps := []string{"list:" + managedID + ":plugins", "enable:" + managedID + ":plugins:Demo.jar:false", "delete:" + managedID + ":plugins:Old.jar"}
+	wantBackupOps := []string{"lock:" + managedID + ":backup.zip:true", "delete:" + managedID + ":backup.zip", "retention:" + managedID + ":5"}
+	for name, got := range map[string][]string{"file": managed.fileOps, "module": managed.moduleOps, "backup": managed.backupOps} {
+		want := map[string][]string{"file": wantFileOps, "module": wantModuleOps, "backup": wantBackupOps}[name]
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Fatalf("%s ops = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestPluginLogsAPIScopedFiltersAndValidation(t *testing.T) {
+	ctx := context.Background()
+	backend, _, _, _, ids := newPluginHostFixture(t)
+	logsAPI := backend.Logs()
+	queryPage := func(serverID string, options map[string]any) LogPage {
+		t.Helper()
+		raw, err := logsAPI.Query(ctx, serverID, options)
+		if err != nil {
+			t.Fatalf("logs query %#v: %v", options, err)
+		}
+		data, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page LogPage
+		if err := json.Unmarshal(data, &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+
+	// serverId 参数被忽略：即使传入其他服务器，也只返回当前服务器日志。
+	page := queryPage(ids["serverA"], map[string]any{
+		"levels": []any{"info", "warn"}, "query": "event", "limit": float64(10), "serverId": ids["serverB"],
+	})
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].Level != "info" || !strings.Contains(page.Items[0].Message, "server A event") {
+		t.Fatalf("filtered logs = %#v", page)
+	}
+	all := queryPage(ids["serverA"], map[string]any{})
+	if all.Total != 2 || len(all.Items) != 2 {
+		t.Fatalf("scoped logs = %#v", all)
+	}
+	for _, item := range all.Items {
+		if !strings.Contains(item.Message, `"server_id"="`+ids["serverA"]+`"`) {
+			t.Fatalf("logs leaked outside server scope: %+v", item)
+		}
+	}
+	warn := queryPage(ids["serverA"], map[string]any{"level": "warn", "limit": "10"})
+	if warn.Total != 1 || len(warn.Items) != 1 || warn.Items[0].Level != "warn" {
+		t.Fatalf("warn logs = %#v", warn)
+	}
+	multi := queryPage(ids["serverA"], map[string]any{"levels": "info,warn"})
+	if multi.Total != 2 {
+		t.Fatalf("multi-level logs = %#v", multi)
+	}
+
+	tests := []struct {
+		name    string
+		options map[string]any
+	}{
+		{"bad level", map[string]any{"levels": []any{"verbose"}}},
+		{"bad level type", map[string]any{"level": 1}},
+		{"limit too low", map[string]any{"limit": 0}},
+		{"limit too high", map[string]any{"limit": 201}},
+		{"limit fractional", map[string]any{"limit": 1.5}},
+		{"offset negative", map[string]any{"offset": -1}},
+		{"bad from", map[string]any{"from": "not-a-time"}},
+		{"from after to", map[string]any{"from": "2027-01-02T00:00:00Z", "to": "2027-01-01T00:00:00Z"}},
+		{"bad query type", map[string]any{"query": 12}},
+	}
+	for _, test := range tests {
+		if _, err := logsAPI.Query(ctx, ids["serverA"], test.options); err == nil {
+			t.Fatalf("%s accepted: %#v", test.name, test.options)
+		}
+	}
+	if _, err := logsAPI.Query(ctx, "", map[string]any{}); err == nil {
+		t.Fatal("logs query without server scope accepted")
 	}
 }

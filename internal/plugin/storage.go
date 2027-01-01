@@ -160,6 +160,7 @@ type Host struct {
 	Route        RouteAPI
 	Server       ServerAPI
 	Adapter      AdapterAPI
+	Logs         LogsAPI
 }
 type Logger interface{ Log(level, message string) }
 
@@ -192,6 +193,26 @@ type ServerAPI interface {
 	// 运行参数创建并安装新的托管服务器，返回后台任务 ID。
 	Delete(context.Context, string, bool) (map[string]any, error)
 	Install(context.Context, map[string]any) (map[string]any, error)
+	// Files/ReadFile/WriteFile 浏览与编辑当前托管服务器的文本文件；
+	// Modules/SetModuleEnabled/DeleteModule 管理 plugins 或 mods 目录；
+	// Bridge 返回只读 Bridge 聚合快照。
+	Files(context.Context, string, string) (map[string]any, error)
+	ReadFile(context.Context, string, string) (map[string]any, error)
+	WriteFile(context.Context, string, string, string) (map[string]any, error)
+	Modules(context.Context, string, string) ([]map[string]any, error)
+	SetModuleEnabled(context.Context, string, string, string, bool) (map[string]any, error)
+	DeleteModule(context.Context, string, string, string) error
+	Bridge(context.Context, string, bool) (map[string]any, error)
+	// LockBackup/DeleteBackup/SetBackupRetention 管理当前托管服务器的备份。
+	LockBackup(context.Context, string, string, bool) (map[string]any, error)
+	DeleteBackup(context.Context, string, string) error
+	SetBackupRetention(context.Context, string, int) (map[string]any, error)
+}
+
+// LogsAPI 提供当前服务器作用域的运行日志只读查询。实现必须固定使用宿主
+// 注入的 serverID，不允许脚本传入其他服务器 ID。
+type LogsAPI interface {
+	Query(context.Context, string, map[string]any) (map[string]any, error)
 }
 
 // AdapterAPI 暴露与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理能力。实现必须
