@@ -1211,15 +1211,38 @@ func (m *Manager) RunBoundCommand(ctx context.Context, sid, player, line string)
 	if !query("PLAYER_LIST", &list) || list.Error {
 		return nil, ErrPlayerOffline
 	}
-	for _, raw := range list.List {
-		var p PlayerInfo
-		if json.Unmarshal(raw, &p) != nil {
-			_ = json.Unmarshal(raw, &p.PlayerName)
-		}
-		if p.PlayerName == player && m.canSend(s) && ctx.Err() == nil {
-			id := uuid.NewString()
-			return s.callPacket(ctx, id, map[string]any{"op": OpPacket, "callback_id": id, "exec_op": "RUN_PLAYER_COMMAND", "player_name": player, "command": line})
-		}
+	name, ok := boundRosterName(list.List, player)
+	if ok && m.canSend(s) && ctx.Err() == nil {
+		id := uuid.NewString()
+		return s.callPacket(ctx, id, map[string]any{"op": OpPacket, "callback_id": id, "exec_op": "RUN_PLAYER_COMMAND", "player_name": name, "command": line})
 	}
 	return nil, ErrPlayerOffline
+}
+
+// A name binding is stored in lowercase. Only use the live spelling if the
+// roster contains a unique match, even when one spelling is an exact match.
+func boundRosterName(list []json.RawMessage, player string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(player))
+	if key == "" {
+		return "", false
+	}
+	var match string
+	for _, raw := range list {
+		var p PlayerInfo
+		if json.Unmarshal(raw, &p) != nil {
+			var name string
+			if json.Unmarshal(raw, &name) != nil {
+				continue
+			}
+			p.PlayerName = name
+		}
+		if strings.ToLower(p.PlayerName) != key {
+			continue
+		}
+		if match != "" {
+			return "", false
+		}
+		match = p.PlayerName
+	}
+	return match, match != ""
 }

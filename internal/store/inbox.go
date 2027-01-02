@@ -14,7 +14,12 @@ import (
 // Pending payloads survive restart. Completed payloads are erased, retaining
 // only a short-lived receipt to suppress platform redelivery.
 func (s *Store) EnqueueSocial(ctx context.Context, id string, e types.Event) error {
-	e.Raw = nil // business processing needs normalized fields only
+	// Only scoped notice/request plugin events promise the upstream payload.
+	// Never retain an extra copy of a message body in the durable inbox.
+	if (e.Type != "notice" && e.Type != "request") || (e.Platform != "qq" && e.Platform != "qqbot") ||
+		len(e.Raw) > 32<<10 || !json.Valid(e.Raw) {
+		e.Raw = nil
+	}
 	eventID := e.ID
 	if eventID == "" {
 		eventID = e.MessageID
@@ -24,6 +29,11 @@ func (s *Store) EnqueueSocial(ctx context.Context, id string, e types.Event) err
 		e.ID = eventID
 	}
 	data, err := json.Marshal(e)
+	// MySQL TEXT is limited to 65535 bytes. JSON escaping may expand raw data.
+	if err == nil && len(e.Raw) > 0 && len(data) > 65535 {
+		e.Raw = nil
+		data, err = json.Marshal(e)
+	}
 	if err != nil {
 		return err
 	}

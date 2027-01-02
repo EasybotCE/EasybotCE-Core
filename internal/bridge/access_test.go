@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"easybot/internal/model"
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -94,5 +95,20 @@ func TestLiveAccessEnforcement(t *testing.T) {
 	exchange("PLAYER_LIST", "", map[string]any{"error": true})
 	if got := <-results; got.State != "failed" || got.Acknowledged != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestBoundRosterNamePreservesCaseAndRejectsAmbiguity(t *testing.T) {
+	alex := json.RawMessage("{\"player_uuid\":\"uuid-1\",\"player_name\":\"Alex\"}")
+	for _, entry := range []json.RawMessage{alex, json.RawMessage("\"Alex\"")} {
+		if name, ok := boundRosterName([]json.RawMessage{entry}, "alex"); !ok || name != "Alex" {
+			t.Fatalf("name = %q, ok = %v", name, ok)
+		}
+	}
+	if _, ok := boundRosterName([]json.RawMessage{alex, json.RawMessage("\"alex\"")}, "alex"); ok {
+		t.Fatal("selected an ambiguous player")
+	}
+	if _, ok := boundRosterName([]json.RawMessage{alex}, "alex2"); ok {
+		t.Fatal("accepted partial name")
 	}
 }

@@ -189,3 +189,24 @@ func TestDiscoveryThenServerLinkEnablesConversation(t *testing.T) {
 		t.Fatalf("linked conversation was not admitted: processed=%d err=%v", processed, err)
 	}
 }
+
+func TestMessageAndRecallDeduplicateIndependently(t *testing.T) {
+	p := NewSocialPipeline(nil)
+	ctx := context.Background()
+	msg := types.Event{Type: "message", Platform: "qq", MessageType: "group", PeerID: "g", SenderID: "u", MessageID: "42"}
+	recall := msg
+	recall.Type, recall.NoticeType, recall.ID = "notice", "group_recall", "42"
+	check := func(e types.Event, want bool) {
+		t.Helper()
+		got, err := p.Admit(ctx, "adapter", e)
+		if err != nil || got.Admitted != want {
+			t.Fatalf("admit %s: %+v, %v", e.Type, got, err)
+		}
+	}
+	check(msg, true)
+	check(recall, true)
+	check(recall, false)
+	p.Forget("adapter", recall)
+	check(msg, false)
+	check(recall, true)
+}
