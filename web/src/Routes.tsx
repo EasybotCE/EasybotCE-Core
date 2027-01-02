@@ -23,6 +23,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/style.css'
 import './routes.css'
+import { newRouteId } from './routeId'
 import { api, useData, type Servers } from './common'
 
 export type Chat = {
@@ -244,7 +245,7 @@ function Canvas({ initial, servers, chats }: { initial: MapData; servers: Server
     setDraft((d) => ({ ...d, layout: { ...d.layout, [key]: p } }))
   function add(from?: string, to?: string) {
     let r: Relay = {
-      id: crypto.randomUUID(),
+      id: newRouteId(),
       enabled: true,
       type: player ? 'player' : 'message',
       serverId: '',

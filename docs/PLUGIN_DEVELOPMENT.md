@@ -96,7 +96,7 @@ on('server.player.join', function (event) {
 当前发布的事件：`bridge.connected`、`bridge.disconnected`、`server.chat`、`server.player.join`、`server.player.leave`、`adapter.message.received`、`adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started`、`server.process.stopped`、`server.process.failed`、`command.before_execute`、`command.after_execute`。
 
 - `adapter.notice.received` / `adapter.request.received` 来自 OneBot 11 的群/私聊通知与请求事件，以及 QQ 官方 Bot 的群通知/入群申请；携带解析后的字段和可选的原始 `raw`（QQ 群事件包含 `group_openid`、成员/操作者、`join_request_id`、验证消息等）。原始 JSON 超过 32 KiB、格式无效或使序列化后的事件超过 65,535 字节时，仅投递解析字段。收件箱在消费确认后清空事件正文。通知和请求只投递给与对应会话关联且启用的服务器。它们不进入命令、消息转发或 AI 对话链路。
-- `route.applied` 在路由拓扑成功应用后发送给涉及的服务器，负载包含 `revision` 与 `connections` 数量；插件收到后可按需重新调用 `route.list()`。
+- `route.applied` 在路由拓扑成功应用后向变更前后两份拓扑涉及的每台服务器各发送一次，包括失去最后一条连接的服务器，负载包含 `revision` 与 `connections` 数量；插件收到后可按需重新调用 `route.list()`。
 - `server.process.started` / `stopped` / `failed` 来自本机托管进程，负载包含 `state`、`pid`、`error`、`at`；`failed` 表示非零退出或启动后的异常退出。
 
 - 投递要求事件带可信服务器身份；无服务器身份的事件不会投递给插件。
