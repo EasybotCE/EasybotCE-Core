@@ -40,10 +40,12 @@ type APIError = adaptertypes.APIError
 
 const (
 	// 2026-08-10 起 QQ 机器人开放平台统一接口域名；保留配置覆盖以兼容本地模拟器。
-	qqAPIBase        = "https://api.bot.qq.com"
-	qqTokenURL       = "https://api.bot.qq.com/app/getAppAccessToken"
-	qqGatewayPath    = "/gateway"
-	qqDefaultIntents = (1 << 0) | (1 << 25) | (1 << 30)
+	qqAPIBase     = "https://api.bot.qq.com"
+	qqTokenURL    = "https://api.bot.qq.com/app/getAppAccessToken"
+	qqGatewayPath = "/gateway"
+	// 1<<24 GROUP_MEMBER_EVENT（群成员/入群申请）；1<<25 GROUP_AND_C2C_EVENT；
+	// 1<<30 为原有默认事件订阅，保留以兼容既有配置。
+	qqDefaultIntents = (1 << 0) | (1 << 24) | (1 << 25) | (1 << 30)
 	// QQ 官方 Bot 只通过 Gateway WebSocket 长连接接收事件。
 	qqTransport = "gateway"
 	// 仅 50000000-59999999 服务端内部错误按官方建议做有限次指数退避重试。
@@ -424,11 +426,35 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		Mentions []struct {
 			ID string `json:"id"`
 		} `json:"mentions"`
-		ChannelID   string `json:"channel_id"`
-		GuildID     string `json:"guild_id"`
-		GroupOpenID string `json:"group_openid"`
-		Timestamp   string `json:"timestamp"`
-		Author      struct {
+		ChannelID      string          `json:"channel_id"`
+		GuildID        string          `json:"guild_id"`
+		GroupOpenID    string          `json:"group_openid"`
+		MemberOpenID   string          `json:"member_openid"`
+		UnionOpenID    string          `json:"union_openid"`
+		OpMemberOpenID string          `json:"op_member_openid"`
+		BotOpenID      string          `json:"bot_openid"`
+		Username       string          `json:"username"`
+		MemberRole     string          `json:"member_role"`
+		PreviousRole   string          `json:"previous_member_role"`
+		JoinRequestID  string          `json:"join_request_id"`
+		RiskTips       string          `json:"risk_tips"`
+		ApplyAt        string          `json:"apply_at"`
+		ApplySource    string          `json:"apply_source"`
+		InvitedBy      string          `json:"invited_by"`
+		Bot            bool            `json:"bot"`
+		Timestamp      json.RawMessage `json:"timestamp"`
+		VerifyInfo     struct {
+			Method        string `json:"method"`
+			VerifyMessage string `json:"verify_message"`
+			ReviewQAList  []struct {
+				Question string `json:"question"`
+				Answer   string `json:"answer"`
+			} `json:"review_qa_list"`
+		} `json:"verify_info"`
+		AutoApproved *struct {
+			StrategyID string `json:"strategy_id"`
+		} `json:"auto_approved"`
+		Author struct {
 			ID           string `json:"id"`
 			Username     string `json:"username"`
 			MemberOpenID string `json:"member_openid"`
@@ -441,7 +467,16 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		return &APIError{Code: "adapter_protocol_error", Message: "QQ 事件数据格式无效"}
 	}
 	now := time.Now().UTC()
-	e := Event{ID: d.ID, Type: "message", SubType: kind, Platform: "qqbot", SenderRole: "unknown", IsBot: d.Author.Bot, MessageID: d.ID, OccurredAt: now, Content: strings.TrimSpace(d.Content), Raw: append(json.RawMessage(nil), raw...)}
+	occurred := now
+	if parsed, ok := parseQQEventTimestamp(d.Timestamp); ok {
+		occurred = parsed
+	}
+	if d.ApplyAt != "" {
+		if parsed, err := time.Parse(time.RFC3339, d.ApplyAt); err == nil {
+			occurred = parsed.UTC()
+		}
+	}
+	e := Event{ID: d.ID, Type: "message", SubType: kind, Platform: "qqbot", SenderRole: "unknown", IsBot: d.Author.Bot, MessageID: d.ID, OccurredAt: occurred, Content: strings.TrimSpace(d.Content), Raw: append(json.RawMessage(nil), raw...)}
 	if len(d.Attachments) > 0 {
 		if e.Content != "" {
 			e.Segments = append(e.Segments, adaptertypes.Segment{Type: "text", Data: map[string]string{"text": e.Content}})
@@ -454,15 +489,48 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 			e.Content += " [图片]"
 		}
 	}
-	if timestamp, err := time.Parse(time.RFC3339Nano, d.Timestamp); err == nil {
-		e.OccurredAt = timestamp.UTC()
-	}
 	switch kind {
 	case "GROUP_ADD_ROBOT", "GROUP_DEL_ROBOT", "GROUP_MSG_RECEIVE", "GROUP_MSG_REJECT",
-		"GROUP_BOT_RECV_SCOPE_CHANGE", "GROUP_BOT_PROACTIVE_MSG_CHANGE", "GROUP_MEMBER_ROLE_CHANGE", "GROUP_BOT_PERMISSION_CHANGE":
-		e.Type = "notice"
+		"GROUP_BOT_RECV_SCOPE_CHANGE", "GROUP_BOT_PROACTIVE_MSG_CHANGE", "GROUP_MEMBER_ROLE_CHANGE", "GROUP_BOT_PERMISSION_CHANGE",
+		"GROUP_JOIN_REQUEST", "GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE":
 		e.MessageType = "group"
 		e.PeerID = d.GroupOpenID
+		e.SenderName = firstNonEmpty(d.Username, d.Author.Username)
+		e.SubType = kind
+		e.NoticeType = strings.ToLower(kind)
+		switch kind {
+		case "GROUP_JOIN_REQUEST":
+			e.Type = "request"
+			e.SubType = "group"
+			e.SenderID = d.MemberOpenID
+			e.IsBot = d.Bot
+			verifyText := firstNonEmpty(d.VerifyInfo.VerifyMessage, d.RiskTips)
+			e.Content = verifyText
+			e.Comment = verifyText
+			e.Flag = d.JoinRequestID
+			e.ID = firstNonEmpty(d.JoinRequestID, d.ID)
+			if e.ID == "" {
+				e.ID = kind + ":" + d.GroupOpenID + ":" + d.MemberOpenID + ":" + firstNonEmpty(d.ApplyAt, string(d.Timestamp))
+			}
+		case "GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE":
+			e.Type = "notice"
+			e.SenderID = d.MemberOpenID
+			e.TargetID = d.MemberOpenID
+		case "GROUP_MEMBER_ROLE_CHANGE":
+			e.Type = "notice"
+			e.SenderID = firstNonEmpty(d.OpMemberOpenID, d.MemberOpenID)
+			e.OperatorID = d.OpMemberOpenID
+			e.TargetID = d.MemberOpenID
+			e.SenderRole = d.MemberRole
+			if e.SenderRole == "" {
+				e.SenderRole = "unknown"
+			}
+		default:
+			e.Type = "notice"
+			e.SenderID = firstNonEmpty(d.OpMemberOpenID, d.MemberOpenID, d.Author.ID, d.OpenID)
+			e.OperatorID = d.OpMemberOpenID
+			e.TargetID = d.MemberOpenID
+		}
 	case "READY":
 		var ready struct {
 			SessionID string                        `json:"session_id"`
@@ -538,6 +606,9 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		r.logger.Debug("QQ 事件类型尚未处理", "event", kind)
 		return nil
 	}
+	if e.ID == "" {
+		e.ID = kind + ":" + e.PeerID + ":" + e.SenderID + ":" + e.OccurredAt.UTC().Format(time.RFC3339Nano)
+	}
 	r.mu.Lock()
 	e.SelfID = r.status.SelfID
 	r.status.Received++
@@ -550,6 +621,40 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		r.onEvent(e)
 	}
 	return nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// parseQQEventTimestamp 兼容官方事件的 Unix 秒时间戳与 RFC3339 字符串。
+func parseQQEventTimestamp(raw json.RawMessage) (time.Time, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return time.Time{}, false
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+			if parsed, err := time.Parse(layout, strings.TrimSpace(text)); err == nil {
+				return parsed.UTC(), true
+			}
+		}
+		return time.Time{}, false
+	}
+	var number int64
+	if json.Unmarshal(raw, &number) == nil && number > 0 {
+		// 官方群事件使用秒；兼容部分网关以毫秒返回的情况。
+		if number > 1_000_000_000_000 {
+			number /= 1000
+		}
+		return time.Unix(number, 0).UTC(), true
+	}
+	return time.Time{}, false
 }
 
 func (r *QQRuntime) Send(ctx context.Context, kind, peer, message string) (string, error) {

@@ -370,8 +370,8 @@ func (s *server) adapterUploadMedia(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// adapterQQAction 执行白名单内的 QQ 官方 Bot 高级管理动作（频道成员、权限、
-// 表情表态、频道私信、Embed/Ark、媒体 URL/分片/二进制上传等）。
+// adapterQQAction 执行白名单内的 QQ 官方 Bot 高级管理动作（QQ 群管理、入群
+// 审批、禁言/黑名单、Markdown 素材、频道成员/权限、私信、Embed/Ark 与媒体上传等）。
 func (s *server) adapterQQAction(w http.ResponseWriter, r *http.Request) {
 	if !s.extendedAdapter(w) {
 		return
@@ -435,6 +435,40 @@ func (s *server) adapterMediaFile(w http.ResponseWriter, r *http.Request) {
 	} else {
 		result, err = s.adapterManager.UploadMediaChunkedData(r.Context(), r.PathValue("id"), peerType, peerID, fileType, fileName, data)
 	}
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// adapterMarkdownImage 通过 multipart/form-data 上传 QQ 官方 Bot Markdown 素材
+// 图片（png/jpeg/gif/webp，≤10 MiB），返回 qqbot-media:// 引用供 Markdown 使用。
+func (s *server) adapterMarkdownImage(w http.ResponseWriter, r *http.Request) {
+	if !s.extendedAdapter(w) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, (10<<20)+(1<<20))
+	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Markdown image must be multipart/form-data within 10 MiB"})
+		return
+	}
+	f, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "file field is required"})
+		return
+	}
+	defer f.Close()
+	fileName := strings.TrimSpace(r.FormValue("fileName"))
+	if fileName == "" {
+		fileName = header.Filename
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (10<<20)+1))
+	if err != nil || len(data) == 0 || len(data) > 10<<20 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Markdown image must be between 1 byte and 10 MiB"})
+		return
+	}
+	result, err := s.adapterManager.UploadMarkdownImageData(r.Context(), r.PathValue("id"), fileName, data)
 	if err != nil {
 		writeAdapterError(w, err)
 		return

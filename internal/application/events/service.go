@@ -109,7 +109,8 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	if h.handleBindingCommand(id, event) {
 		return nil
 	}
-	// OneBot 11 的通知/请求事件只投递为插件事件，不进入命令、转发或 AI 对话。
+	// OneBot 11 与 QQ 官方 Bot 群的通知/请求事件只投递为插件事件，不进入命令、
+	// 转发或 AI 对话。
 	if event.Type == "notice" || event.Type == "request" {
 		if h.extensions != nil && admission.ServerEnabled {
 			if scoped, ok := h.records.(interface {

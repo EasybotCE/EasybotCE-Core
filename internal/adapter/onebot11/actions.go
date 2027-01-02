@@ -377,6 +377,17 @@ func (m *Manager) UploadMediaChunkedData(ctx context.Context, id, kind, peer str
 	return qq.UploadMediaChunked(ctx, kind, peer, fileType, fileName, data)
 }
 
+// UploadMarkdownImageData 上传 Markdown 素材图片并返回 qqbot-media:// 引用。
+func (m *Manager) UploadMarkdownImageData(ctx context.Context, id, fileName string, data []byte) (map[string]any, error) {
+	qq, err := m.qqRuntime(ctx, id, "Markdown 素材上传")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := actionContext(ctx)
+	defer cancel()
+	return qq.UploadMarkdownImage(ctx, fileName, data)
+}
+
 func qqActionString(params map[string]any, key string) string {
 	value, _ := params[key].(string)
 	return strings.TrimSpace(value)
@@ -416,6 +427,47 @@ func qqActionMap(params map[string]any, key string) (map[string]any, error) {
 	return value, nil
 }
 
+func qqActionStrings(params map[string]any, keys ...string) []string {
+	for _, key := range keys {
+		switch value := params[key].(type) {
+		case []string:
+			return value
+		case []any:
+			out := make([]string, 0, len(value))
+			for _, item := range value {
+				if text, ok := item.(string); ok {
+					out = append(out, text)
+				}
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+func qqActionMaps(params map[string]any, key string) ([]map[string]any, error) {
+	value, ok := params[key]
+	if !ok || value == nil {
+		return nil, &APIError{Code: "adapter_invalid_target", Message: key + " 必须是非空对象数组"}
+	}
+	switch typed := value.(type) {
+	case []map[string]any:
+		return typed, nil
+	case []any:
+		out := make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			row, ok := item.(map[string]any)
+			if !ok {
+				return nil, &APIError{Code: "adapter_invalid_target", Message: key + " 必须是非空对象数组"}
+			}
+			out = append(out, row)
+		}
+		return out, nil
+	default:
+		return nil, &APIError{Code: "adapter_invalid_target", Message: key + " 必须是非空对象数组"}
+	}
+}
+
 // QQAction 是 QQ 官方 Bot 高级管理动作的统一分发入口，供管理 HTTP API 与插件
 // 宿主使用；仅对 QQBot 适配器开放，动作白名单可在实现中集中维护。
 func (m *Manager) QQAction(ctx context.Context, id, action string, params map[string]any) (any, error) {
@@ -429,6 +481,76 @@ func (m *Manager) QQAction(ctx context.Context, id, action string, params map[st
 	ctx, cancel := actionContext(ctx)
 	defer cancel()
 	switch action {
+	case "groupBotState":
+		return qq.GroupBotState(ctx, qqActionString(params, "groupId"))
+	case "groupAnnounces":
+		return qq.GroupAnnounces(ctx, qqActionString(params, "groupId"), qqActionString(params, "cursor"), qqActionInt(params, "limit"))
+	case "groupJoinRequests":
+		return qq.GroupJoinRequests(ctx, qqActionString(params, "groupId"), qqActionString(params, "cursor"), qqActionInt(params, "limit"))
+	case "approveGroupJoinRequest":
+		op := qqActionString(params, "op")
+		member := qqActionString(params, "memberOpenid")
+		if member == "" {
+			member = qqActionString(params, "memberOpenId")
+		}
+		if err := qq.ApproveGroupJoinRequest(ctx, qqActionString(params, "groupId"), member, op, qqActionString(params, "joinRequestId"), qqActionString(params, "rejectReason"), qqActionBool(params, "addToMemberBlacklist")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"op": strings.ToLower(op), "approved": strings.EqualFold(op, "approve")}, nil
+	case "groupBlacklist":
+		return qq.GroupBlacklist(ctx, qqActionString(params, "groupId"), qqActionString(params, "cursor"), qqActionInt(params, "limit"))
+	case "modifyGroupBlacklist":
+		return qq.ModifyGroupBlacklist(ctx, qqActionString(params, "groupId"), qqActionString(params, "op"), qqActionStrings(params, "memberOpenids", "member_openids"))
+	case "getGroupRestrictChatSetting":
+		return qq.GroupRestrictChatSetting(ctx, qqActionString(params, "groupId"))
+	case "setGroupRestrictChatSetting":
+		members, err := qqActionMaps(params, "members")
+		if err != nil {
+			return nil, err
+		}
+		if err := qq.SetGroupRestrictChatSetting(ctx, qqActionString(params, "groupId"), members); err != nil {
+			return nil, err
+		}
+		return map[string]any{"updated": true}, nil
+	case "joinApprovalStrategies":
+		return qq.JoinApprovalStrategies(ctx, qqActionString(params, "cursor"), qqActionInt(params, "limit"))
+	case "createJoinApprovalStrategy":
+		return qq.CreateJoinApprovalStrategy(ctx, params)
+	case "updateJoinApprovalStrategy":
+		strategyID := qqActionString(params, "strategyId")
+		options := make(map[string]any, len(params))
+		for key, value := range params {
+			if key != "strategyId" {
+				options[key] = value
+			}
+		}
+		return qq.UpdateJoinApprovalStrategy(ctx, strategyID, options)
+	case "deleteJoinApprovalStrategy":
+		if err := qq.DeleteJoinApprovalStrategy(ctx, qqActionString(params, "strategyId")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": true}, nil
+	case "executeJoinApprovalStrategy":
+		if err := qq.ExecuteJoinApprovalStrategy(ctx, qqActionString(params, "strategyId")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true}, nil
+	case "updateJoinApprovalWhitelist":
+		users := qqActionStrings(params, "whitelistUsers", "whitelist_users")
+		return qq.UpdateJoinApprovalWhitelist(ctx, qqActionString(params, "strategyId"), qqActionString(params, "op"), users)
+	case "uploadMarkdownImage":
+		data, err := base64.StdEncoding.DecodeString(qqActionString(params, "dataBase64"))
+		if err != nil || len(data) == 0 {
+			return nil, &APIError{Code: "adapter_invalid_target", Message: "dataBase64 必须是有效的 Base64 图片内容"}
+		}
+		return qq.UploadMarkdownImage(ctx, qqActionString(params, "fileName"), data)
+	case "markdownImages":
+		return qq.MarkdownImages(ctx, qqActionString(params, "cursor"))
+	case "deleteMarkdownImage":
+		if err := qq.DeleteMarkdownImage(ctx, qqActionString(params, "imageId")); err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": true}, nil
 	case "guildMembers":
 		return qq.GuildMembers(ctx, qqActionString(params, "guildId"), qqActionInt(params, "limit"))
 	case "guildMember":

@@ -48,12 +48,16 @@ func NewSocialPipeline(policy SocialPolicy) *SocialPipeline {
 // conversations is recorded but never blocks the message: server association
 // is reported through ServerLinked/ServerEnabled for server-scoped features.
 func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Event) (Admission, error) {
-	if e.Type == "notice" && e.Platform == "qqbot" && e.MessageType == "group" && e.PeerID != "" && p.policy != nil {
-		return Admission{}, p.policy.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapterID, PeerType: "group", PeerID: e.PeerID, Name: e.PeerID})
+	// QQ 官方 Bot 的群通知/入群申请仍需记录群发现；随后按服务器关联决定是否
+	// 投递为插件事件，不再在这里直接丢弃。
+	if (e.Type == "notice" || e.Type == "request") && e.Platform == "qqbot" && e.MessageType == "group" && e.PeerID != "" && p.policy != nil {
+		if err := p.observe(ctx, adapterID, e); err != nil {
+			return Admission{}, err
+		}
 	}
-	// OneBot 11 的群/私聊通知与请求事件只作为服务器作用域的插件事件来源；
-	// 它们不进入消息命令与 AI 对话等消息消费者。
-	noticeLike := (e.Type == "notice" || e.Type == "request") && e.Platform == "qq"
+	// OneBot 11 与 QQ 官方 Bot 的群/私聊通知与请求事件只作为服务器作用域的
+	// 插件事件来源；它们不进入消息命令与 AI 对话等消息消费者。
+	noticeLike := (e.Type == "notice" || e.Type == "request") && (e.Platform == "qq" || e.Platform == "qqbot")
 	if (e.Type != "message" && !noticeLike) || e.IsBot || (e.SelfID != "" && e.SelfID == e.SenderID) || e.SenderID == "" || e.PeerID == "" {
 		return Admission{}, nil
 	}

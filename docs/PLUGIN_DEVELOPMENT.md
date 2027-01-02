@@ -76,7 +76,7 @@ module.exports = { loaded: true }
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers` |
 | `route` | `route.list()` | 只读当前服务器参与（作为来源或目标）的消息连接和玩家连接配置；不含网关密钥 |
 | `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)`、`config()`、`updateConfig(options)`、`upgrade(core, minecraftVersion, versionId)`、`delete(options)`、`install(options)`、`files(path?)`、`readFile(path)`、`writeFile(path, content)`、`modules(kind)`、`setModuleEnabled(kind, name, enabled)`、`deleteModule(kind, name)`、`bridge(refresh?)`、`lockBackup(name, locked)`、`deleteBackup(name)`、`setBackupRetention(days)` | 只作用于插件所在服务器（`install` 创建新托管服务器）；本机启停/备份/恢复/升级/删除异步受理，`config/updateConfig` 读写托管运行配置，安装返回 `jobId/serverId`；托管文件、模块与备份管理仅限本机托管服务器，`bridge` 返回只读 Bridge 聚合快照 |
-| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`sendMarkdown(adapterId, peerType, peerId, content, reference)`、`sendMedia(adapterId, peerType, peerId, fileInfo, reference)`、`sendCard(adapterId, peerType, peerId, card, reference)`、`uploadMedia(adapterId, peerType, peerId, fileType, url)`、`qq(adapterId, action, params)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；`qq` 为 QQ 官方 Bot 高级管理动作（频道成员/权限/表情表态/私信/Embed/Ark/媒体上传）；启停/重启异步受理，`test` 同步返回测试结果 |
+| `adapter` | `adapter.list()`、`groups(adapterId)`、`members(adapterId, groupId)`、`send(adapterId, peerType, peerId, text)`、`sendMarkdown(adapterId, peerType, peerId, content, reference)`、`sendMedia(adapterId, peerType, peerId, fileInfo, reference)`、`sendCard(adapterId, peerType, peerId, card, reference)`、`uploadMedia(adapterId, peerType, peerId, fileType, url)`、`qq(adapterId, action, params)`、`recall(adapterId, peerType, peerId, messageId)`、`info(adapterId, targetType, targetId)`、`friends(adapterId)`、`onebot(adapterId, action, params)`、`start(adapterId)`、`stop(adapterId)`、`restart(adapterId)`、`test(adapterId)` | 仅限与当前服务器已关联（linked）的适配器与会话；OneBot 动作有白名单；`qq` 为 QQ 官方 Bot 高级管理动作（QQ 群管理、Markdown 素材、频道成员/权限/表情表态/私信/Embed/Ark/媒体上传）；启停/重启异步受理，`test` 同步返回测试结果 |
 
 未授予的接口以惰性桩安装：调用不会抛错也不会产生效果，因此探测可选能力的插件不会在加载期崩溃。
 
@@ -95,7 +95,7 @@ on('server.player.join', function (event) {
 
 当前发布的事件：`bridge.connected`、`bridge.disconnected`、`server.chat`、`server.player.join`、`server.player.leave`、`adapter.message.received`、`adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started`、`server.process.stopped`、`server.process.failed`、`command.before_execute`、`command.after_execute`。
 
-- `adapter.notice.received` / `adapter.request.received` 来自 OneBot 11 的群/私聊通知与请求事件，携带解析后的原始事件字段；只投递给与对应会话关联且启用的服务器。它们不进入命令、消息转发或 AI 对话链路。
+- `adapter.notice.received` / `adapter.request.received` 来自 OneBot 11 的群/私聊通知与请求事件，以及 QQ 官方 Bot 的群通知/入群申请；携带解析后的字段与原始 `raw`（QQ 群事件包含 `group_openid`、成员/操作者、`join_request_id`、验证消息等）；只投递给与对应会话关联且启用的服务器。它们不进入命令、消息转发或 AI 对话链路。
 - `route.applied` 在路由拓扑成功应用后发送给涉及的服务器，负载包含 `revision` 与 `connections` 数量；插件收到后可按需重新调用 `route.list()`。
 - `server.process.started` / `stopped` / `failed` 来自本机托管进程，负载包含 `state`、`pid`、`error`、`at`；`failed` 表示非零退出或启动后的异常退出。
 
@@ -250,6 +250,19 @@ adapter.sendMedia(adapterId, 'group', groupId, fileInfo, reference?)      // QQ 
 adapter.sendCard(adapterId, 'group', groupId, {type:'tuwen', content:{...}}, reference?) // msg_type=8
 adapter.uploadMedia(adapterId, 'group', groupId, 1, 'https://example.com/a.png') // URL 上传返回 {fileInfo,fileUuid,ttl}
 adapter.qq(adapterId, 'guildMembers', {guildId: 'g1', limit: 100}) // QQ 官方 Bot 高级动作，见下
+adapter.qq(adapterId, 'groupBotState', {groupId: groupId})         // 群机器人状态/权限
+adapter.qq(adapterId, 'groupJoinRequests', {groupId: groupId, limit: 20}) // 入群申请列表
+adapter.qq(adapterId, 'approveGroupJoinRequest', {groupId: groupId, memberOpenid: memberId, op: 'approve', joinRequestId: 'jr1'})
+adapter.qq(adapterId, 'joinApprovalStrategies', {limit: 20}) // 入群自动审批策略列表
+adapter.qq(adapterId, 'createJoinApprovalStrategy', {groupOpenids: [groupId], isEnable: 'on', remark: '自动审批'})
+adapter.qq(adapterId, 'updateJoinApprovalStrategy', {strategyId: 'st1', isEnable: 'off'})
+adapter.qq(adapterId, 'updateJoinApprovalWhitelist', {strategyId: 'st1', op: 'add', whitelistUsers: ['123456789']})
+adapter.qq(adapterId, 'groupBlacklist', {groupId: groupId})       // 群黑名单（平台内邀）
+adapter.qq(adapterId, 'getGroupRestrictChatSetting', {groupId: groupId}) // 群禁言状态
+adapter.qq(adapterId, 'setGroupRestrictChatSetting', {groupId: groupId, members: [{op: 'add', memberOpenId: memberId, muteExpireAt: '2027-01-02T00:00:00+08:00'}]})
+adapter.qq(adapterId, 'uploadMarkdownImage', {fileName: 'a.png', dataBase64: '...'}) // 返回 {imageId,url,ttl,previewUrl}，url 可写入 Markdown
+adapter.qq(adapterId, 'markdownImages', {cursor: ''})
+adapter.qq(adapterId, 'deleteMarkdownImage', {imageId: 'img1'})
 ```
 
 - `server.start/stop/restart/backup/restore/upgrade/delete` 与 `adapter.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表操作完成；请随后用 `server.status()` / `adapter.list()` 轮询，或订阅 `server.process.*` 事件。异步操作失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
@@ -265,7 +278,7 @@ adapter.qq(adapterId, 'guildMembers', {guildId: 'g1', limit: 100}) // QQ 官方 
 - `server.console` 在托管服务器上要求进程正在运行；在远程服务器上通过 Bridge 执行，等待插件回执。单条指令最多 1000 字节且不能包含换行。
 - `adapter.list` 只列出至少有一条会话关联到当前服务器的适配器；`groups`、`friends`、`info`（guild/channel）以及适配器连接控制要求适配器已关联当前服务器；`members`、`send`、`sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia`、`recall` 以及 `info`（group）还要求目标群/会话本身关联当前服务器。
 - `sendMarkdown`/`sendMedia`/`sendCard`/`uploadMedia` 仅支持 QQ 官方 Bot；`sendMedia`、`sendCard`、`uploadMedia` 仅支持群聊/单聊，`sendMarkdown` 另支持频道。`uploadMedia` 当前只支持公网 URL 上传，返回 `fileInfo` 供 `sendMedia` 使用；`sendCard` 校验 `tuwen` 卡片的标题/描述/https 链接限制。群与单聊上传的文件不可跨场景使用。
-- `adapter.qq(adapterId, action, params)` 支持 QQ 官方 Bot 高级动作：`guildMembers`、`guildMember`、`getChannelPermissions`、`setChannelPermissions`、`addReaction`、`removeReaction`、`reactionUsers`、`createDM`、`sendDM`、`deleteDM`、`sendEmbed`、`sendArk`、`sendMediaUrl`、`uploadMediaUrl`、`uploadMediaBinary`、`uploadMediaChunked`。参数与结果字段见 [API 手册](API_CALLS.md) 的 `/adapter/{id}/qq`；参数带 `peerType`+`peerId` 时还要求该会话关联当前服务器。
+- `adapter.qq(adapterId, action, params)` 支持 QQ 官方 Bot 高级动作：QQ 群管理 `groupBotState`、`groupAnnounces`、`groupJoinRequests`、`approveGroupJoinRequest`、`joinApprovalStrategies`、`createJoinApprovalStrategy`、`updateJoinApprovalStrategy`、`deleteJoinApprovalStrategy`、`executeJoinApprovalStrategy`、`updateJoinApprovalWhitelist`、`groupBlacklist`、`modifyGroupBlacklist`、`getGroupRestrictChatSetting`、`setGroupRestrictChatSetting`；Markdown 素材 `uploadMarkdownImage`、`markdownImages`、`deleteMarkdownImage`；以及频道/私信/媒体 `guildMembers`、`guildMember`、`getChannelPermissions`、`setChannelPermissions`、`addReaction`、`removeReaction`、`reactionUsers`、`createDM`、`sendDM`、`deleteDM`、`sendEmbed`、`sendArk`、`sendMediaUrl`、`uploadMediaUrl`、`uploadMediaBinary`、`uploadMediaChunked`。参数与结果字段见 [API 手册](API_CALLS.md) 的 `/adapter/{id}/qq`；参数带 `peerType`+`peerId` 时还要求该会话关联当前服务器。当前阶段仅将 QQ 群机器人与 Markdown 素材纳入验收范围，频道能力不作为本阶段验收范围。
 - OneBot 11 白名单动作：`get_login_info`、`get_status`、`get_version_info`、`get_group_list`、`get_group_info`、`get_group_member_list`、`get_group_member_info`、`get_friend_list`、`get_stranger_info`、`send_group_msg`、`send_private_msg`、`send_msg`、`delete_msg`、`set_group_ban`、`set_group_kick`、`set_friend_add_request`、`set_group_add_request`。其他动作会被拒绝。
 - 所有接口都受插件 VM 单次执行超时（默认 2 秒）约束；耗时较长的平台请求可能超时失败，服务器与适配器的连接控制已改为异步受理以避免阻塞。
 - 仍未向插件开放路由拓扑写入/校验/应用、网关会话控制、远程地址或市场安装（当前无市场和受信任来源配置）；这些能力仍通过管理 HTTP API 完成。`extensions` 等插件实现状态与真实平台权限仍需按前述边界验证。
