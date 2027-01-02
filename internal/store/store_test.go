@@ -617,3 +617,39 @@ func TestBindingMigrationPreservesSchemaObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteServerRequiresRemovingRoutesFirst(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "routes.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	a, err := db.Save(ctx, Record{Kind: "servers", Name: "A", Detail: "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := db.Save(ctx, Record{Kind: "servers", Name: "B", Detail: "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []Record{{ID: uuid.NewString(), Name: "message", Detail: "{\"serverId\":\"" + a.ID + "\",\"targetServerId\":\"" + b.ID + "\"}"}}
+	if err := db.ApplyRoutes(ctx, 0, struct{}{}, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		var dep *model.RecordDependencyError
+		if err := db.Delete(ctx, "servers", id); !errors.As(err, &dep) || dep.Kind != "routes" {
+			t.Fatalf("deleted route endpoint: %v", err)
+		}
+	}
+	if err := db.ApplyRoutes(ctx, 1, struct{}{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(ctx, "servers", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyRoutes(ctx, 2, struct{}{}, rows, nil); err == nil {
+		t.Fatal("accepted deleted endpoint")
+	}
+}

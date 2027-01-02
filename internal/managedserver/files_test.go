@@ -198,3 +198,5 @@ func (r *moduleTestRepo) UpdateServerDetail(ctx context.Context, id string, upda
 	_, err = r.Save(ctx, rec)
 	return err
 }
+
+func (r *moduleTestRepo) CheckServerRoutes(context.Context, string) error { return nil }

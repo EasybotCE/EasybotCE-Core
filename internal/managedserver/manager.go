@@ -29,6 +29,7 @@ type Repository interface {
 	Get(context.Context, string, string) (model.Record, error)
 	List(context.Context, string) ([]model.Record, error)
 	Save(context.Context, model.Record) (model.Record, error)
+	CheckServerRoutes(context.Context, string) error
 	UpdateServerDetail(context.Context, string, func(string) (string, error)) error
 	Delete(context.Context, string, string) error
 }
@@ -966,6 +967,9 @@ func (m *Manager) Delete(ctx context.Context, id string, removeFiles bool) error
 	if m.installing(id) {
 		return errors.New("请先取消安装并等待任务结束")
 	}
+	if err := m.repo.CheckServerRoutes(ctx, id); err != nil {
+		return err
+	}
 	if err := m.Stop(ctx, id); err != nil {
 		return err
 	}
@@ -977,19 +981,26 @@ func (m *Manager) Delete(ctx context.Context, id string, removeFiles bool) error
 	if d.Mode != "managed" {
 		return errors.New("远程服务器请使用现有删除操作")
 	}
+	var dir string
 	if removeFiles {
-		dir, e := m.exclusiveDir(ctx, id, d.Directory)
-		if e != nil {
-			return e
+		dir, err = m.exclusiveDir(ctx, id, d.Directory)
+		if err != nil {
+			return err
 		}
 		if filepath.Clean(dir) == filepath.Clean(m.root) {
 			return errors.New("拒绝删除托管服务器根目录")
 		}
-		if e = os.RemoveAll(dir); e != nil {
-			return e
+	}
+	// Only remove files after the transactional dependency check has committed.
+	if err := m.repo.Delete(ctx, "servers", id); err != nil {
+		return err
+	}
+	if removeFiles {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("服务器记录已删除，目录清理失败: %w", err)
 		}
 	}
-	return m.repo.Delete(ctx, "servers", id)
+	return nil
 }
 
 type detail struct {

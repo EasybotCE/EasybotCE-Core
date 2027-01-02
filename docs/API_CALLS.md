@@ -74,7 +74,7 @@ curl -b cookies.txt "$BASE/api/v1/servers/<server-record-id>/token"
 curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
 ```
 
-返回 `200 {"serverId":"...","token":"<新令牌>"}`。轮换成功后当前 Bridge 会话立即断开，插件必须改用新令牌重新连接。删除服务器记录使用 `DELETE /api/v1/records/servers/{id}`，同时关闭现有连接。
+返回 `200 {"serverId":"...","token":"<新令牌>"}`。轮换成功后当前 Bridge 会话立即断开，插件必须改用新令牌重新连接。删除服务器前需先移除引用它的路由，包括已停用的连接。删除远程服务器记录使用 `DELETE /api/v1/records/servers/{id}`，同时关闭现有连接。托管服务器必须通过 `DELETE /api/v1/managed-servers/{serverId}` 删除，请求体包含 `{"confirm":true,"deleteFiles":false}`。管理器先停服，只有显式传入 `deleteFiles: true` 才会移除文件。
 
 AI 模型配置拆分为供应商与模型两类记录，复用通用 records API。
 

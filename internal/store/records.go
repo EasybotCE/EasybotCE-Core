@@ -358,6 +358,15 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 			return err
 		}
 		defer tx.Rollback()
+		if kind == "servers" {
+			// Serialize with ApplyRoutes without changing the topology revision.
+			if _, err := tx.ExecContext(ctx, "UPDATE route_config SET revision=revision WHERE id=1"); err != nil {
+				return err
+			}
+			if err := checkServerRoutes(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		result, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
 		if err != nil {
 			return err

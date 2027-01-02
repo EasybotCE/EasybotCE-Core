@@ -47,3 +47,16 @@ func TestServerMutationDisconnectsOnlyAfterPersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedDeleteRequiresDedicatedEndpoint(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	repo.items["s"] = Record{ID: "s", Kind: "servers", Name: "world", Detail: "{\"mode\":\"managed\",\"directory\":\"world\"}"}
+	service := NewRecords(repo)
+	ctx := context.Background()
+	if _, err := service.Update(ctx, Record{ID: "s", Kind: "servers", Name: "world", Detail: "{}"}); err == nil {
+		t.Fatal("managed mode removed through generic update")
+	}
+	if err := service.Delete(ctx, "servers", "s"); err == nil || repo.deletes != 0 {
+		t.Fatalf("managed server deleted outside manager: %v", err)
+	}
+}

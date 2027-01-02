@@ -169,7 +169,15 @@ func (s *server) registerTopology(m *http.ServeMux) {
 	if g := s.managers.Gateway; g != nil {
 		ctx := context.Background()
 		if t, e := s.loadTopology(ctx); e == nil {
-			if e = g.Apply(t.players(), t.Policy, true, nil); e != nil {
+			var valid []gateway.Route
+			for _, route := range t.players() {
+				if _, err := s.store.Get(ctx, "servers", route.Server); err != nil {
+					s.logger.Warn("跳过无法确认所属服务器的网关路由", "route", route.ID, "error", err)
+					continue
+				}
+				valid = append(valid, route)
+			}
+			if e = g.Apply(valid, t.Policy, true, nil); e != nil {
 				s.logger.Error("网关恢复失败", "error", e)
 			}
 		} else {

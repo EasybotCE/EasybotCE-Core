@@ -350,6 +350,9 @@ func (s *server) managedDelete(w http.ResponseWriter, r *http.Request) {
 		managedError(w, err)
 		return
 	}
+	if s.bridgeManager != nil {
+		s.bridgeManager.DisconnectServer(r.PathValue("serverId"))
+	}
 	w.WriteHeader(204)
 }
 func (s *server) managedModules(w http.ResponseWriter, r *http.Request) {

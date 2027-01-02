@@ -266,7 +266,7 @@ function ManagedOverview({ record, servers, state }: {
     </div>
     <aside className="managed-sidebar">
       <Panel title={t('进程操作', 'Process actions')}><div className="managed-actions">{operationButtons}</div><p className="muted">{t('Core 重启后托管服务器保持停止，需要从此处逐服启动。', 'Hosted servers stay stopped after Core restarts and must be started here.')}</p></Panel>
-      <Panel title={t('危险操作', 'Danger zone')}><Space wrap><Confirm label={t('保留文件并删除记录', 'Delete record and keep files')} question={t('服务器进程会先停止，服务器文件会保留。', 'The process will stop first and server files will be kept.')} action={async () => { await api('managed-servers/' + id(record.id), 'DELETE', { confirm: true, deleteFiles: false }); servers.reload(); go('servers') }} /><Confirm label={t('永久删除服务器', 'Delete server files permanently')} question={t('服务器进程会先停止，目录和配置将永久删除。', 'The process will stop first and its directory will be permanently removed.')} action={async () => { await api('managed-servers/' + id(record.id), 'DELETE', { confirm: true, deleteFiles: true }); servers.reload(); go('servers') }} /></Space></Panel>
+      <Panel title={t('危险操作', 'Danger zone')}><ManagedDelete record={record} reload={servers.reload} /></Panel>
     </aside>
     <Load query={state}>{items => items.length ? null : <Blank text={t('本机托管状态尚未加载', 'Managed process state is unavailable')} />}</Load>
   </div>
@@ -374,6 +374,19 @@ type Snapshot = {
 function config(record?: Server): { address?: string; directory?: string; requireBinding?: boolean; kickMessage?: string; mode?: string; backupRetention?: number } {
   return JSON.parse(record?.detail || '{}') || {}
 }
+function ManagedDelete({ record, reload }: { record: Server; reload: () => void }) {
+  const t = useText()
+  const remove = async (deleteFiles: boolean) => {
+    await api('managed-servers/' + id(record.id), 'DELETE', { confirm: true, deleteFiles })
+    reload()
+    go('servers')
+  }
+  return <Space wrap>
+    <Confirm label={t('保留文件并删除记录', 'Delete record and keep files')} question={t('服务器进程会先停止，服务器文件会保留。', 'The process will stop first and server files will be kept.')} action={() => remove(false)} />
+    <Confirm label={t('永久删除服务器', 'Delete server files permanently')} question={t('服务器进程会先停止，目录和配置将永久删除。', 'The process will stop first and its directory will be permanently removed.')} action={() => remove(true)} />
+  </Space>
+}
+
 function Settings({ record, reload }: { record?: Server; reload: () => void }) {
   const t = useText(),
     { busy, run } = useAction()
@@ -421,7 +434,8 @@ function Settings({ record, reload }: { record?: Server; reload: () => void }) {
         >
           {t('保存', 'Save')}
         </Button>
-        {record && (
+        {record && config(record).mode === 'managed' && <ManagedDelete record={record} reload={reload} />}
+        {record && config(record).mode !== 'managed' && (
           <Confirm
             label={t('删除服务器', 'Delete server')}
             question={t(

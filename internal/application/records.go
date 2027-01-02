@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 
@@ -227,6 +228,10 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 		if err != nil {
 			return Record{}, err
 		}
+		before, after := serverLocation(existing.Detail), serverLocation(item.Detail)
+		if (before.Mode == "managed" || after.Mode == "managed") && before != after {
+			return Record{}, &ValidationError{Message: "通用设置不能更改托管模式或目录"}
+		}
 		token := serverToken(item.Detail)
 		if token == "" {
 			token = serverToken(existing.Detail)
@@ -257,6 +262,11 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 	return publicRecord(item)
 }
 
+func serverLocation(raw string) (location struct{ Mode, Directory string }) {
+	_ = json.Unmarshal([]byte(raw), &location)
+	return location
+}
+
 func (s *Records) Delete(ctx context.Context, kind, id string) error {
 	if !recordKindAvailable(kind) {
 		return unavailableRecordKind()
@@ -264,6 +274,15 @@ func (s *Records) Delete(ctx context.Context, kind, id string) error {
 	if aiConfigKind(kind) || kind == "adapters" {
 		aiConfigMu.Lock()
 		defer aiConfigMu.Unlock()
+	}
+	if kind == "servers" {
+		current, err := s.repository.Get(ctx, kind, id)
+		if err != nil {
+			return err
+		}
+		if serverLocation(current.Detail).Mode == "managed" {
+			return &ValidationError{Message: "请使用托管服务器删除接口并选择是否保留文件"}
+		}
 	}
 	if err := s.rejectAIReference(ctx, kind, id); err != nil {
 		return err

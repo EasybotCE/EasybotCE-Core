@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"easybot/internal/gateway"
+	"easybot/internal/model"
 	"encoding/json"
 	"errors"
 	"time"
@@ -35,6 +37,31 @@ func (s *Store) ApplyRoutes(ctx context.Context, rev int64, config any, rows []R
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
 		return errors.New("路由版本冲突")
+	}
+	// Deletion takes the same route_config lock. Recheck after the HTTP validation
+	// so that a concurrent deletion cannot commit a dangling listener.
+	checked := map[string]bool{}
+	for _, record := range rows {
+		var ends routeEndpoints
+		if err := json.Unmarshal([]byte(record.Detail), &ends); err != nil {
+			return err
+		}
+		if ends.ServerID == "" {
+			return errors.New("路由缺少服务器")
+		}
+		for _, id := range []string{ends.ServerID, ends.TargetServerID} {
+			if id == "" || checked[id] {
+				continue
+			}
+			var found int
+			if err := tx.QueryRowContext(ctx, s.query("SELECT 1 FROM records WHERE kind='servers' AND id=?"), id).Scan(&found); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return errors.New("路由引用的服务器已删除，请刷新后重试")
+				}
+				return err
+			}
+			checked[id] = true
+		}
 	}
 	now := time.Now().UTC()
 	for _, l := range links {
@@ -86,4 +113,38 @@ func (s *Store) GatewayHistory(ctx context.Context) ([]json.RawMessage, error) {
 		out = append(out, json.RawMessage(raw))
 	}
 	return out, rows.Err()
+}
+
+type routeEndpoints struct {
+	ServerID       string
+	TargetServerID string
+}
+
+func (s *Store) CheckServerRoutes(ctx context.Context, id string) error {
+	return checkServerRoutes(ctx, s.db, id)
+}
+
+func checkServerRoutes(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id string) error {
+	rows, err := db.QueryContext(ctx, "SELECT id,name,detail FROM records WHERE kind='routes'")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ref := model.RecordDependencyError{Kind: "routes"}
+		var raw string
+		if err := rows.Scan(&ref.ID, &ref.Name, &raw); err != nil {
+			return err
+		}
+		var ends routeEndpoints
+		if err := json.Unmarshal([]byte(raw), &ends); err != nil {
+			return err
+		}
+		if ends.ServerID == id || ends.TargetServerID == id {
+			return &ref
+		}
+	}
+	return rows.Err()
 }
