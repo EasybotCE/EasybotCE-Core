@@ -110,6 +110,9 @@ func (m *Manager) UpgradeToVersion(ctx context.Context, id, core, minecraftVersi
 	if strings.TrimSpace(versionID) == "" {
 		return errors.New("缺少升级版本 ID")
 	}
+	if err := checkJarUpgrade(d, false); err != nil {
+		return err
+	}
 	versions, err := m.catalog.Versions(ctx, core, minecraftVersion)
 	if err != nil {
 		return err

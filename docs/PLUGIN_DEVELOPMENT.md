@@ -267,7 +267,7 @@ adapter.qq(adapterId, 'deleteMarkdownImage', {imageId: 'img1'})
 
 - `server.start/stop/restart/backup/restore/upgrade/delete` 与 `adapter.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表操作完成；请随后用 `server.status()` / `adapter.list()` 轮询，或订阅 `server.process.*` 事件。异步操作失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
 - `server.config` / `server.updateConfig` 读写托管服务器内存范围（512–262144 MiB）与 JVM 参数（最多 64 项、单项 ≤200 字节、不含换行/NUL），保存后提示需重启生效；不返回 Bridge token 或绝对路径。
-- `server.upgrade` 按 `(core, minecraftVersion, versionId)` 在上游版本目录中解析构建并执行升级（版本解析与升级在后台完成，失败写入 Core 日志）；`server.install` 需要提供完整 `version` 对象（含 `id`/`core`/`minecraftVersion`/`downloadUrl`），下载地址仍受核心上游域名限制，调用同步返回 `jobId` 与 `serverId`。
+- `server.upgrade` 按 `(core, minecraftVersion, versionId)` 在上游版本目录中解析构建并执行升级，仅支持可直接替换 server.jar 的核心。Quilt、Forge、NeoForge 和脚本型实例会在停服前拒绝升级。版本解析与升级在后台完成，失败写入 Core 日志。`server.install` 需要提供完整 `version` 对象（含 `id`/`core`/`minecraftVersion`/`downloadUrl`），下载地址仍受核心上游域名限制，调用同步返回 `jobId` 与 `serverId`。
 - `server.delete` 仅适用于本机托管服务器；`deleteFiles: true` 会删除服务器目录，属于高风险操作，仅授予 `server` 权限的插件可调用。
 - `server.backups` 与 `server.restore` 仅限本机托管服务器；恢复前会校验备份文件存在且为单个 `.zip` 文件名。备份与恢复会先停止服务器，可能耗时较长。
 - `server.files`、`readFile`、`writeFile`、`modules`、`setModuleEnabled`、`deleteModule`、`lockBackup`、`deleteBackup`、`setBackupRetention` 仅适用于本机托管服务器，远程接入会立即拒绝。文件路径拒绝 `..`、绝对路径、盘符、空字节与符号链接；只能编辑白名单文本扩展名（`.yml/.yaml/.json/.toml/.properties/.txt/.conf/.cfg/.ini/.md/.log/.sh/.bat/.cmd/.env/.xml`），读取与写入上限 512 KiB，内容必须为 UTF-8。模块操作仅接受 `plugins`/`mods` 与 `.jar`/`.zip`（含 `.disabled`），通过改名启停，不修改文件内容；模块上传仍只通过管理 HTTP API/工作台。

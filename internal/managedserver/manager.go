@@ -75,20 +75,21 @@ type BackupInfo struct {
 }
 
 type Manager struct {
-	root      string
-	repo      Repository
-	jobStore  JobStore
-	catalog   *Catalog
-	logger    *slog.Logger
-	dirMu     sync.Mutex // serializes directory reservations, retries and removal
-	mu        sync.Mutex
-	jobs      map[string]*Job
-	jobCancel map[string]context.CancelFunc
-	jobInputs map[string]InstallRequest
-	jobDirs   map[string]string
-	process   map[string]*managedProcess
-	lines     map[string][]string
-	observer  ProcessObserver
+	root       string
+	repo       Repository
+	jobStore   JobStore
+	catalog    *Catalog
+	logger     *slog.Logger
+	operations sync.Map   // server ID -> completion channel of the current lifecycle operation
+	dirMu      sync.Mutex // serializes directory reservations, retries and removal
+	mu         sync.Mutex
+	jobs       map[string]*Job
+	jobCancel  map[string]context.CancelFunc
+	jobInputs  map[string]InstallRequest
+	jobDirs    map[string]string
+	process    map[string]*managedProcess
+	lines      map[string][]string
+	observer   ProcessObserver
 }
 
 type managedProcess struct {
@@ -184,6 +185,11 @@ func (m *Manager) RetryJob(id string) (Job, error) {
 		return Job{}, errors.New("任务当前不能重试")
 	}
 	m.mu.Unlock()
+	release, err := m.reserve(job.ServerID)
+	if err != nil {
+		return Job{}, err
+	}
+	defer release()
 	dir, err := m.exclusiveDir(context.Background(), job.ServerID, req.Subdirectory)
 	if err != nil {
 		return Job{}, err
@@ -311,7 +317,7 @@ func (m *Manager) install(ctx context.Context, id, dir string, req InstallReques
 			}
 		case "forge", "neoforge":
 			update("configure", "正在使用 "+req.Core+" Installer 安装服务端", 91)
-			cmd := exec.CommandContext(ctx, javaPath, "-jar", artifactPath, "--installServer")
+			cmd := forgeInstallCommand(ctx, javaPath, artifactPath, dir)
 			output, runErr := cmd.CombinedOutput()
 			if runErr != nil {
 				err = fmt.Errorf("%s Installer 执行失败: %w: %s", req.Core, runErr, strings.TrimSpace(string(output)))
@@ -490,7 +496,32 @@ func (m *Manager) List() ([]Instance, error) {
 	return out, nil
 }
 
+// Reserve before looking up the instance. Compound operations call the private
+// helpers so the reservation spans stop, file replacement and restart.
+func (m *Manager) reserve(id string) (func(), error) {
+	done := make(chan struct{})
+	if _, busy := m.operations.LoadOrStore(id, done); busy {
+		return nil, errors.New("服务器正在执行其他操作，请稍后重试")
+	}
+	return func() {
+		m.operations.Delete(id)
+		close(done)
+	}, nil
+}
+
 func (m *Manager) Start(ctx context.Context, id string) error {
+	release, err := m.reserve(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return m.start(ctx, id)
+}
+
+func (m *Manager) start(ctx context.Context, id string) error {
+	if m.installing(id) {
+		return errors.New("服务器安装尚未结束")
+	}
 	record, err := m.repo.Get(ctx, "servers", id)
 	if err != nil {
 		return err
@@ -547,6 +578,11 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	}
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), command, args...)
 	cmd.Dir = dir
+	if d.LaunchScript != "" {
+		if err := prepareScriptLaunch(cmd, java, d); err != nil {
+			return fmt.Errorf("写入启动参数失败: %w", err)
+		}
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -597,6 +633,14 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	return nil
 }
 
+// Forge and NeoForge installers resolve their default server target and
+// auxiliary files relative to the process working directory.
+func forgeInstallCommand(ctx context.Context, javaPath, artifactPath, dir string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, javaPath, "-jar", artifactPath, "--installServer")
+	cmd.Dir = dir
+	return cmd
+}
+
 func findLaunchScript(dir string) string {
 	if runtime.GOOS == "windows" {
 		for _, name := range []string{"run.bat", "run.sh"} {
@@ -618,14 +662,48 @@ func safeLaunchScript(name string) bool {
 	return name == "run.bat" || name == "run.sh"
 }
 
+func prepareScriptLaunch(cmd *exec.Cmd, java string, d detail) error {
+	bin := filepath.Dir(java)
+	// Resolve the script's bare "java" to the selected runtime, without
+	// modifying the environment of Core or any other server.
+	cmd.Env = append(cmd.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if strings.EqualFold(filepath.Base(bin), "bin") {
+		cmd.Env = append(cmd.Env, "JAVA_HOME="+filepath.Dir(bin))
+	}
+	return writeLaunchArguments(cmd.Dir, InstallRequest{
+		MinMemory: d.MinMemory, MaxMemory: d.MaxMemory, JVMArgs: d.JVMArgs,
+	})
+}
+
 func writeLaunchArguments(dir string, req InstallRequest) error {
 	lines := []string{
 		"# Managed by EasybotCE",
 		"-Xms" + fmt.Sprint(req.MinMemory) + "M",
 		"-Xmx" + fmt.Sprint(req.MaxMemory) + "M",
 	}
-	lines = append(lines, req.JVMArgs...)
-	return os.WriteFile(filepath.Join(dir, "user_jvm_args.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0600)
+	for _, arg := range req.JVMArgs {
+		if strings.ContainsAny(arg, "\r\n\x00") {
+			return errors.New("JVM 参数不能包含换行或 NUL")
+		}
+		if strings.ContainsAny(arg, " \t#\"'\\") {
+			arg = "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(arg) + "\""
+		}
+		lines = append(lines, arg)
+	}
+	f, err := os.CreateTemp(dir, ".jvm-args-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(strings.Join(lines, "\n") + "\n")
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, "user_jvm_args.txt"))
 }
 
 func (m *Manager) readOutput(id string, r io.Reader) {
@@ -684,6 +762,25 @@ func (m *Manager) Command(id, command string) error {
 }
 
 func (m *Manager) Stop(ctx context.Context, id string) error {
+	// Let a concurrent start finish registering its process. Concurrent stops
+	// share the same exit and can still be cancelled while waiting.
+	for {
+		release, err := m.reserve(id)
+		if err == nil {
+			defer release()
+			return m.stop(ctx, id)
+		}
+		if pending, ok := m.operations.Load(id); ok {
+			select {
+			case <-pending.(chan struct{}):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
+func (m *Manager) stop(ctx context.Context, id string) error {
 	m.mu.Lock()
 	p := m.process[id]
 	running := p != nil && p.state == "running"
@@ -717,10 +814,15 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 }
 
 func (m *Manager) Restart(ctx context.Context, id string) error {
-	if err := m.Stop(ctx, id); err != nil {
+	release, err := m.reserve(id)
+	if err != nil {
 		return err
 	}
-	return m.Start(ctx, id)
+	defer release()
+	if err := m.stop(ctx, id); err != nil {
+		return err
+	}
+	return m.start(ctx, id)
 }
 
 // Shutdown stops every locally managed process before Core exits. Managed
@@ -742,7 +844,16 @@ func (m *Manager) Shutdown(ctx context.Context) {
 }
 
 func (m *Manager) Backup(ctx context.Context, id string) (string, error) {
-	if err := m.Stop(ctx, id); err != nil {
+	release, err := m.reserve(id)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return m.backup(ctx, id)
+}
+
+func (m *Manager) backup(ctx context.Context, id string) (string, error) {
+	if err := m.stop(ctx, id); err != nil {
 		return "", err
 	}
 	record, err := m.repo.Get(ctx, "servers", id)
@@ -908,15 +1019,26 @@ func (m *Manager) SetBackupRetention(ctx context.Context, id string, retention i
 	return m.updateFields(ctx, id, map[string]any{"backupRetention": retention})
 }
 
-func (m *Manager) Upgrade(ctx context.Context, id string, version Version) error {
-	if version.Download == "" {
-		return errors.New("升级版本缺少下载地址")
+func checkJarUpgrade(d detail, installer bool) error {
+	// HTTP clients can omit the installer flag. Also check the installed core.
+	switch strings.ToLower(strings.TrimSpace(d.Core)) {
+	case "quilt", "forge", "neoforge":
+		installer = true
 	}
-	if err := m.Stop(ctx, id); err != nil {
+	if installer || d.LaunchScript != "" {
+		return errors.New("安装器或脚本型核心不支持直接替换 server.jar，请使用对应安装器升级")
+	}
+	return nil
+}
+
+func (m *Manager) Upgrade(ctx context.Context, id string, version Version) error {
+	release, err := m.reserve(id)
+	if err != nil {
 		return err
 	}
-	if _, err := m.Backup(ctx, id); err != nil {
-		return fmt.Errorf("升级前备份失败: %w", err)
+	defer release()
+	if version.Download == "" {
+		return errors.New("升级版本缺少下载地址")
 	}
 	record, err := m.repo.Get(ctx, "servers", id)
 	if err != nil {
@@ -929,6 +1051,13 @@ func (m *Manager) Upgrade(ctx context.Context, id string, version Version) error
 	dir, err := m.resolve(detail.Directory)
 	if err != nil {
 		return err
+	}
+	if err := checkJarUpgrade(detail, version.Installer); err != nil {
+		return err
+	}
+	// Backup already stops the process. Do it only after validating the target.
+	if _, err := m.backup(ctx, id); err != nil {
+		return fmt.Errorf("升级前备份失败: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".core-upgrade-*.part")
 	if err != nil {
@@ -962,6 +1091,11 @@ func (m *Manager) Upgrade(ctx context.Context, id string, version Version) error
 }
 
 func (m *Manager) Delete(ctx context.Context, id string, removeFiles bool) error {
+	release, err := m.reserve(id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	m.dirMu.Lock()
 	defer m.dirMu.Unlock()
 	if m.installing(id) {
@@ -970,7 +1104,7 @@ func (m *Manager) Delete(ctx context.Context, id string, removeFiles bool) error
 	if err := m.repo.CheckServerRoutes(ctx, id); err != nil {
 		return err
 	}
-	if err := m.Stop(ctx, id); err != nil {
+	if err := m.stop(ctx, id); err != nil {
 		return err
 	}
 	record, err := m.repo.Get(ctx, "servers", id)
@@ -1205,10 +1339,7 @@ func (m *Manager) deployBridge(ctx context.Context, dir string, req InstallReque
 	if artifact == "" {
 		return false, nil
 	}
-	pluginDir := "plugins"
-	if req.Core == "fabric" || req.Core == "forge" || req.Core == "neoforge" || req.Core == "quilt" {
-		pluginDir = "mods"
-	}
+	pluginDir := DefaultModuleDirectory(req.Core)
 	if err := os.MkdirAll(filepath.Join(dir, pluginDir), 0700); err != nil {
 		return false, err
 	}
@@ -1239,16 +1370,21 @@ func (m *Manager) deployBridge(ctx context.Context, dir string, req InstallReque
 	return true, nil
 }
 
-func resolveBridgeArtifact(ctx context.Context, core, minecraft string) (string, error) {
+func bridgeCore(core string) string {
 	core = strings.ToLower(strings.TrimSpace(core))
+	if core == "quilt" {
+		return "fabric"
+	}
+	return core
+}
+
+func resolveBridgeArtifact(ctx context.Context, core, minecraft string) (string, error) {
+	core = bridgeCore(core)
 	if core == "paper" || core == "purpur" || core == "leaf" {
 		return "https://files.inectar.cn/d/easybot_bukkit/EasyBot-2.4.0.jar", nil
 	}
 	if core == "velocity" {
 		return "https://files.inectar.cn/d/easybot_velocity/EasyBot-VelocityNext-1.3.0.jar", nil
-	}
-	if core == "quilt" {
-		core = "fabric"
 	}
 	if core == "bungeecord" {
 		return "", nil
@@ -1289,6 +1425,7 @@ func resolveBridgeArtifact(ctx context.Context, core, minecraft string) (string,
 }
 
 func writeBridgeConfig(dir, core, token string) error {
+	core = bridgeCore(core)
 	url := os.Getenv("EASYBOT_BRIDGE_URL")
 	if url == "" {
 		url = "ws://127.0.0.1:26991/bridge"
@@ -1317,7 +1454,7 @@ func writeBridgeConfig(dir, core, token string) error {
 		}
 		return os.WriteFile(path, append(config, '\n'), 0600)
 	}
-	return nil
+	return fmt.Errorf("不支持的 Bridge 配置类型: %s", core)
 }
 
 func newServerToken() (string, error) {
@@ -1329,7 +1466,12 @@ func newServerToken() (string, error) {
 }
 
 func (m *Manager) Restore(ctx context.Context, id, name string) error {
-	if err := m.Stop(ctx, id); err != nil {
+	release, err := m.reserve(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := m.stop(ctx, id); err != nil {
 		return err
 	}
 	backup, err := m.BackupPath(id, name)

@@ -82,3 +82,34 @@ func TestStopBroadcastsCompletionToAllWaiters(t *testing.T) {
 		}
 	}
 }
+
+func TestStartReservationIsPerServerAndReleasedOnFailure(t *testing.T) {
+	m, _, _ := newModuleTestManager(t, "paper")
+	ctx := context.Background()
+	release, err := m.reserve("srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, "srv"); err == nil {
+		t.Fatal("start entered an occupied lifecycle")
+	}
+	other, err := m.reserve("other")
+	if err != nil {
+		t.Fatal("unrelated instance blocked", err)
+	}
+	other()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := m.Stop(cancelled, "srv"); err != context.Canceled {
+		t.Fatalf("stop: %v", err)
+	}
+	release()
+	if err := m.Start(ctx, "srv"); err == nil {
+		t.Fatal("missing jar accepted")
+	}
+	again, err := m.reserve("srv")
+	if err != nil {
+		t.Fatal("failed start leaked reservation", err)
+	}
+	again()
+}

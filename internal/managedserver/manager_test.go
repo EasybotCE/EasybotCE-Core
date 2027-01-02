@@ -3,8 +3,10 @@ package managedserver
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -238,5 +240,56 @@ func TestBackupPublishesOnlyCompletedFiles(t *testing.T) {
 		if len(z.File) != 1 || z.File[0].Name != "level.dat" {
 			t.Fatal("incomplete archive")
 		}
+	}
+}
+
+func TestForgeInstallerWorkingDirectory(t *testing.T) {
+	root := t.TempDir()
+	for _, core := range []string{"forge", "neoforge"} {
+		dir := filepath.Join(root, "instance with spaces", core)
+		artifact := filepath.Join(dir, core+"-installer.jar")
+		cmd := forgeInstallCommand(context.Background(), filepath.Join(root, "java"), artifact, dir)
+		if cmd.Dir != dir || len(cmd.Args) != 4 || cmd.Args[2] != artifact || cmd.Args[3] != "--installServer" {
+			t.Fatalf("%s installation dir=%q args=%q", core, cmd.Dir, cmd.Args)
+		}
+	}
+}
+
+func TestQuiltWritesFabricBridgeConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("EASYBOT_BRIDGE_URL", "ws://localhost:26991/bridge")
+	if err := writeBridgeConfig(dir, "quilt", "instance-token"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "config", "easybot", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]string
+	if err := json.Unmarshal(data, &config); err != nil || config["token"] != "instance-token" || config["ws"] != "ws://localhost:26991/bridge" {
+		t.Fatalf("bridge config = %s, err = %v", data, err)
+	}
+	if err := writeBridgeConfig(dir, "unknown", "x"); err == nil {
+		t.Fatal("missing writer reported success")
+	}
+}
+
+func TestScriptLaunchRefreshesJavaAndArguments(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeLaunchArguments(dir, InstallRequest{MinMemory: 512, MaxMemory: 1024}); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "jdk", "bin")
+	cmd := &exec.Cmd{Dir: dir}
+	d := detail{MinMemory: 2048, MaxMemory: 4096, JVMArgs: []string{"-Dlabel=hello world"}}
+	if err := prepareScriptLaunch(cmd, filepath.Join(bin, "java"), d); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "user_jvm_args.txt"))
+	if err != nil || !strings.Contains(string(data), "-Xms2048M\n-Xmx4096M\n\"-Dlabel=hello world\"") || strings.Contains(string(data), "1024M") {
+		t.Fatalf("arguments = %q: %v", data, err)
+	}
+	if !strings.Contains(strings.Join(cmd.Env, "\n"), "PATH="+bin+string(os.PathListSeparator)) {
+		t.Fatal("selected java missing from script PATH")
 	}
 }

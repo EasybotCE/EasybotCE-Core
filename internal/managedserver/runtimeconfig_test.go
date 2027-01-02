@@ -78,3 +78,19 @@ func TestManagedUpdatesPreserveBindingPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallerUpgradeRejectedBeforeBackup(t *testing.T) {
+	ctx := context.Background()
+	for _, core := range []string{"quilt", "forge", "neoforge", "paper"} {
+		m, repo, _ := newModuleTestManager(t, core)
+		before := repo.records["srv"].Detail
+		v := Version{Core: core, Minecraft: "1.21.5", Download: "https://example.invalid/file.jar", Installer: core == "paper"}
+		if err := m.Upgrade(ctx, "srv", v); err == nil || !strings.Contains(err.Error(), "安装器") {
+			t.Fatalf("upgrade %s: %v", core, err)
+		}
+		items, err := m.BackupList("srv")
+		if err != nil || len(items) != 0 || repo.records["srv"].Detail != before {
+			t.Fatalf("unexpected side effects for %s: %+v, %v", core, items, err)
+		}
+	}
+}
