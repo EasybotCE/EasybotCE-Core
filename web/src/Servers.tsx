@@ -108,6 +108,15 @@ function HostedSetup({ done }: { done: (serverId: string) => void }) {
   const gameVersions = useData<GameVersion[]>(`managed-servers/minecraft-versions?core=${encodeURIComponent(core)}`)
   const versions = useData<CoreVersion[]>(core && mc ? `managed-servers/versions?core=${encodeURIComponent(core)}&minecraftVersion=${encodeURIComponent(mc)}` : '')
   const job = useData<ManagedJob>(jobId ? `managed-jobs/${encodeURIComponent(jobId)}` : '', 1000)
+  const terminal = job.data?.state === 'failed' || job.data?.state === 'cancelled'
+  const missing = job.errorStatus === 404
+  const dismiss = () => {
+    try {
+      if (localStorage.getItem('easybot_managed_install_job') === jobId)
+        localStorage.removeItem('easybot_managed_install_job')
+    } catch { /* Storage may be unavailable. */ }
+    setJobId('')
+  }
   const doneRef = useRef(done)
   useEffect(() => { doneRef.current = done }, [done])
   useEffect(() => { if (jobId) { try { localStorage.setItem('easybot_managed_install_job', jobId) } catch { void 0 } } }, [jobId])
@@ -148,11 +157,23 @@ function HostedSetup({ done }: { done: (serverId: string) => void }) {
     </div>
     <Checkbox checked={eula} onChange={e => setEula(e.target.checked)}>{t('我已阅读并接受 Minecraft EULA', 'I have read and accept the Minecraft EULA')}</Checkbox>
     <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noreferrer">{t('查看 EULA', 'Review the EULA')}</a>
+    {job.error && <Alert type="warning" title={missing ? t('找不到安装任务，可以新建任务。', 'Installation job not found. You can start a new job.') : job.error} />}
+    {terminal && <Alert type="info" title={t('新建任务会保留原实例和文件，请选择其他空目录。', 'Starting a new job keeps the previous instance and files. Choose another empty directory.')} />}
     {job.data && <div><Tag color={job.data.state === 'failed' ? 'error' : job.data.state === 'completed' ? 'success' : 'processing'}>{job.data.stage}</Tag><p>{job.data.message}</p><Progress percent={job.data.progress} status={job.data.state === 'failed' ? 'exception' : undefined} />{job.data.error && <Alert type="error" title={job.data.error} />}</div>}
     <Space wrap>
       <Button type="primary" loading={busy} disabled={!name.trim() || !version || !eula || min > max || !directory.trim() || !!jobId} icon={<CloudDownloadOutlined />} onClick={async () => { setBusy(true); try { const result = await api<ManagedJob>('managed-servers/install', 'POST', { server: { kind: 'servers', name: name.trim(), enabled: true, detail: '{}' }, core, minecraftVersion: mc, version, subdirectory: directory.trim(), javaVendor: vendor, minMemoryMb: min, maxMemoryMb: max, jvmArgs: jvmArgs.trim() ? jvmArgs.trim().split(/\s+/) : [], eulaAccepted: eula }); setJobId(result.id) } catch (e) { modal.error({ title: t('安装任务创建失败', 'Could not start installation'), content: e instanceof Error ? e.message : String(e) }) } finally { setBusy(false) } }}>{t('开始下载并安装', 'Download and install')}</Button>
-      {jobId && job.data?.state !== 'completed' && <Button danger onClick={async () => { await api('managed-jobs/' + encodeURIComponent(jobId), 'DELETE'); job.reload() }}>{t('取消任务', 'Cancel task')}</Button>}
-      {jobId && (job.data?.state === 'failed' || job.data?.state === 'cancelled') && <Button onClick={async () => { await api<ManagedJob>('managed-jobs/' + encodeURIComponent(jobId) + '/retry', 'POST', {}); job.reload() }}>{t('重试安装', 'Retry installation')}</Button>}
+      {jobId && (job.data?.state === 'queued' || job.data?.state === 'running') && <Button danger disabled={busy} onClick={async () => { await api('managed-jobs/' + encodeURIComponent(jobId), 'DELETE'); job.reload() }}>{t('取消任务', 'Cancel task')}</Button>}
+      {jobId && terminal && <Button disabled={busy} onClick={async () => {
+        setBusy(true)
+        try {
+          const retried = await api<ManagedJob>('managed-jobs/' + encodeURIComponent(jobId) + '/retry', 'POST', {})
+          job.setData(retried)
+          job.reload()
+        } catch (e) {
+          modal.error({ title: t('重试失败', 'Retry failed'), content: e instanceof Error ? e.message : String(e) })
+        } finally { setBusy(false) }
+      }}>{t('重试安装', 'Retry installation')}</Button>}
+      {jobId && (terminal || missing) && <Button disabled={busy} onClick={dismiss}>{t('结束查看并新建', 'Start a new installation')}</Button>}
     </Space>
   </div>
 }
