@@ -467,7 +467,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
 | `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`（可逗号分隔多个级别，如 `warn,error`）、`component`、`requestId`、`q`、`from`、`to` 分页筛选。非法级别或时间返回 400 |
 | `GET /api/v1/logs/export` | 按与 `/logs` 相同的筛选参数返回 CSV 附件（UTF-8 BOM，表头 `time,level,source,requestId,message`），最多 10000 条，超出时响应头 `X-Easybot-Truncated: true`；合并持久化与内存缓冲记录 |
-| `GET /api/v1/logs/stream` | 实时日志 SSE（`text/event-stream`），按与 `/logs` 相同的筛选参数推送内存缓冲中新增的 `LogEntry` JSON；每 15 秒发送注释保活，客户端断开后结束。日志页“实时流”开关与筛选预设（浏览器 localStorage）基于本接口与 `/logs` 实现 |
+| `GET /api/v1/logs/stream` | 实时日志 SSE（`text/event-stream`），按与 `/logs` 相同的筛选参数推送内存缓冲中新增的 `LogEntry` JSON。事件 ID 为日志 ID，重连时通过 `Last-Event-ID` 续传。游标已移出内存时最多重放最近 500 条中的匹配项。每 15 秒发送注释保活，客户端断开后结束。日志页“实时流”开关与筛选预设（浏览器 localStorage）基于本接口与 `/logs` 实现 |
 | `/api/v1/managed-servers/*`、`/api/v1/managed-jobs/*` | 本机托管服务器的安装任务、核心目录、进程启停、控制台、备份、升级与插件/模组文件，详见 [本机托管服务器](MANAGED_SERVERS.md)；模块文件接口见本地工作台接口 |
 | `/api/v1/templates/*` | 图片模板导入、详情、删除、重载、预览、草稿与版本，详见第 11 节 |
 | `/api/v1/render-jobs/{renderId}`、`/image` | 渲染任务诊断与受控 PNG 读取 |

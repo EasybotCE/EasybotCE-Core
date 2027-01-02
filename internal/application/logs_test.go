@@ -260,3 +260,17 @@ func TestLogSettingsConcurrentUpdatesStayConsistent(t *testing.T) {
 		t.Fatalf("inconsistent runtime and persistence: %+v %+v", repo.settings, writer)
 	}
 }
+
+func TestExportIncludesNewestPendingRowAtLimit(t *testing.T) {
+	memory := runtime.NewLogs(20, nil)
+	memory.New("bridge").Info("already stored")
+	memory.New("bridge").Info("pending")
+	recent := memory.Recent(2)
+	older := model.LogEntry{ID: "older", Time: recent[1].Time.Add(-time.Hour)}
+	repo := &logRepositoryStub{items: []model.LogEntry{recent[1], older}, total: 2}
+	service := NewLogs(repo, memory, nil)
+	out, err := service.Export(context.Background(), model.LogFilter{}, 2)
+	if err != nil || len(out) != 2 || out[0].ID != recent[0].ID || out[1].ID != recent[1].ID {
+		t.Fatalf("export = %+v, err = %v", out, err)
+	}
+}

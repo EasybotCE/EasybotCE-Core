@@ -168,6 +168,19 @@ func matchesLogFilter(entry model.LogEntry, filter store.LogFilter) bool {
 	return true
 }
 
+// Recent returns newest first. If a client was offline for longer than
+// the ring buffer retains, replay only the window still available.
+func newerLogEntries(entries []model.LogEntry, lastID string) []model.LogEntry {
+	if lastID != "" {
+		for i, entry := range entries {
+			if entry.ID == lastID {
+				return entries[:i]
+			}
+		}
+	}
+	return entries
+}
+
 // streamLogs 以 SSE 推送实时运行日志（内存缓冲中新增且匹配筛选条件的条目）。
 // 事件为单条 LogEntry JSON；注释行作为保活。客户端断开或长时间无数据时结束。
 func (s *server) streamLogs(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +200,7 @@ func (s *server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
-	seen := map[string]bool{}
+	lastID := r.Header.Get("Last-Event-ID")
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
@@ -200,23 +213,22 @@ func (s *server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(": ping\n\n"))
 			flusher.Flush()
 		case <-ticker.C:
-			entries := s.logs.Recent(500)
+			entries := newerLogEntries(s.logs.Recent(500), lastID)
+			if len(entries) > 0 {
+				lastID = entries[0].ID
+			}
 			sent := false
 			// Recent 按最新在前返回；倒序发送使客户端按时间顺序追加。
 			for i := len(entries) - 1; i >= 0; i-- {
 				entry := entries[i]
-				if seen[entry.ID] || !matchesLogFilter(entry, filter) {
+				if !matchesLogFilter(entry, filter) {
 					continue
-				}
-				seen[entry.ID] = true
-				if len(seen) > 4000 {
-					seen = map[string]bool{entry.ID: true}
 				}
 				data, marshalErr := json.Marshal(entry)
 				if marshalErr != nil {
 					continue
 				}
-				if _, writeErr := w.Write([]byte("data: " + string(data) + "\n\n")); writeErr != nil {
+				if _, writeErr := w.Write([]byte("id: " + entry.ID + "\ndata: " + string(data) + "\n\n")); writeErr != nil {
 					return
 				}
 				sent = true

@@ -99,20 +99,7 @@ func (s *Logs) List(ctx context.Context, filter model.LogFilter) (LogPage, error
 			seen[item.ID] = true
 			memoryOnly = append(memoryOnly, item.ID)
 		}
-		sort.Slice(items, func(i, j int) bool {
-			if !items[i].Time.Equal(items[j].Time) {
-				return items[i].Time.After(items[j].Time)
-			}
-			left, leftMemory := memoryOrder[items[i].ID]
-			right, rightMemory := memoryOrder[items[j].ID]
-			if leftMemory && rightMemory {
-				return left < right
-			}
-			if leftMemory != rightMemory {
-				return leftMemory
-			}
-			return items[i].ID > items[j].ID
-		})
+		sortMergedLogs(items, memoryOrder)
 		if len(items) > filter.Limit {
 			items = items[:filter.Limit]
 		}
@@ -123,6 +110,23 @@ func (s *Logs) List(ctx context.Context, filter model.LogFilter) (LogPage, error
 		total += len(memoryOnly) - persistedMemory
 	}
 	return LogPage{Items: items, Total: total, Limit: filter.Limit, Offset: filter.Offset}, nil
+}
+
+func sortMergedLogs(items []model.LogEntry, memoryOrder map[string]int) {
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].Time.Equal(items[j].Time) {
+			return items[i].Time.After(items[j].Time)
+		}
+		left, leftMemory := memoryOrder[items[i].ID]
+		right, rightMemory := memoryOrder[items[j].ID]
+		if leftMemory && rightMemory {
+			return left < right
+		}
+		if leftMemory != rightMemory {
+			return leftMemory
+		}
+		return items[i].ID > items[j].ID
+	})
 }
 
 // Export 返回最多 max 条匹配日志，合并持久化记录与尚未写入数据库的内存缓冲记录。
@@ -159,22 +163,18 @@ func (s *Logs) Export(ctx context.Context, filter model.LogFilter, max int) ([]m
 			break
 		}
 	}
-	for _, item := range s.logs.Recent(500) {
-		if len(out) >= max {
-			break
-		}
+	// The database may already have filled max. Merge up to one more
+	// buffer window before truncating so pending entries can displace older rows.
+	memoryOrder := make(map[string]int)
+	for index, item := range s.logs.Recent(500) {
+		memoryOrder[item.ID] = index
 		if seen[item.ID] || !matchesLog(item, filter) {
 			continue
 		}
 		seen[item.ID] = true
 		out = append(out, item)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].Time.Equal(out[j].Time) {
-			return out[i].Time.After(out[j].Time)
-		}
-		return out[i].ID > out[j].ID
-	})
+	sortMergedLogs(out, memoryOrder)
 	if len(out) > max {
 		out = out[:max]
 	}
