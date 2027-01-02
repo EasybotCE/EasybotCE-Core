@@ -490,3 +490,33 @@ func (s *Store) ServerName(ctx context.Context, serverID string) (string, error)
 	}
 	return record.Name, nil
 }
+
+// UpdateServerDetail serializes read-modify-write with binding policy changes.
+func (s *Store) UpdateServerDetail(ctx context.Context, id string, update func(string) (string, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	query := "SELECT detail FROM records WHERE kind='servers' AND id=?"
+	if s.dialect != "sqlite" {
+		query += " FOR UPDATE"
+	}
+	var raw string
+	if err := tx.QueryRowContext(ctx, s.query(query), id).Scan(&raw); err != nil {
+		return err
+	}
+	next, err := update(raw)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.query("UPDATE records SET detail=?,updated_at=? WHERE kind='servers' AND id=?"), next, time.Now().UTC(), id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.configRevision.Add(1)
+	s.serverRevision.Add(1)
+	return nil
+}

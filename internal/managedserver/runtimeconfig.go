@@ -77,8 +77,9 @@ func (m *Manager) UpdateRuntimeConfig(ctx context.Context, id string, minMemoryM
 		return RuntimeConfig{}, errors.New("远程接入服务器没有本机运行配置")
 	}
 	d.MinMemory, d.MaxMemory, d.JVMArgs = minMemoryMB, maxMemoryMB, cleanArgs
-	record.Detail = marshalDetail(d)
-	if _, err := m.repo.Save(ctx, record); err != nil {
+	if err := m.updateFields(ctx, id, map[string]any{
+		"minMemoryMb": minMemoryMB, "maxMemoryMb": maxMemoryMB, "jvmArgs": cleanArgs,
+	}); err != nil {
 		return RuntimeConfig{}, err
 	}
 	return runtimeConfigFromDetail(d), nil

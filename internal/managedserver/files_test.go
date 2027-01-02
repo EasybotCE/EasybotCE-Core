@@ -21,7 +21,15 @@ func (r *moduleTestRepo) Get(_ context.Context, kind, id string) (model.Record, 
 	}
 	return model.Record{}, os.ErrNotExist
 }
-func (r *moduleTestRepo) List(context.Context, string) ([]model.Record, error) { return nil, nil }
+func (r *moduleTestRepo) List(_ context.Context, kind string) ([]model.Record, error) {
+	var out []model.Record
+	for _, rec := range r.records {
+		if rec.Kind == kind {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
 func (r *moduleTestRepo) Save(_ context.Context, rec model.Record) (model.Record, error) {
 	r.records[rec.ID] = rec
 	return rec, nil
@@ -176,4 +184,17 @@ func TestModuleRejectsSymlinks(t *testing.T) {
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("symlink target removed: %v", err)
 	}
+}
+
+func (r *moduleTestRepo) UpdateServerDetail(ctx context.Context, id string, update func(string) (string, error)) error {
+	rec, err := r.Get(ctx, "servers", id)
+	if err != nil {
+		return err
+	}
+	rec.Detail, err = update(rec.Detail)
+	if err != nil {
+		return err
+	}
+	_, err = r.Save(ctx, rec)
+	return err
 }

@@ -148,3 +148,95 @@ func TestInstallerLaunchConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedDirectoryOwnership(t *testing.T) {
+	m, repo, root := newModuleTestManager(t, "paper")
+	ctx := context.Background()
+	for _, name := range []string{"server", "SERVER/lobby", "backups/srv", "Java", "java./x"} {
+		if _, err := m.exclusiveDir(ctx, "", name); err == nil {
+			t.Fatalf("unexpectedly available: %q", name)
+		}
+	}
+	if _, err := m.exclusiveDir(ctx, "", "server2/lobby"); err != nil {
+		t.Fatal(err)
+	}
+	repo.records["child"] = model.Record{ID: "child", Kind: "servers", Detail: "{\"mode\":\"managed\",\"directory\":\"server/lobby\"}"}
+	if err := m.Delete(ctx, "srv", true); err == nil {
+		t.Fatal("deleted a directory owned by another instance")
+	}
+	if _, err := os.Stat(filepath.Join(root, "server")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreKeepsSiblingAndRollsBackFailedSwap(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "world")
+	neighbor := dir + ".restore-old"
+	stage := filepath.Join(root, "staged")
+	for _, name := range []string{dir, neighbor, stage} {
+		if err := os.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(name, "level.dat"), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(path, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(path, "level.dat"))
+		if err != nil || string(got) != want {
+			t.Fatalf("unexpected world %q at %s: %v", got, path, err)
+		}
+	}
+	if err := replaceServerDirectory(dir, filepath.Join(root, "missing")); err == nil {
+		t.Fatal("accepted missing replacement")
+	}
+	check(dir, dir)
+	check(neighbor, neighbor)
+	if err := replaceServerDirectory(dir, stage); err != nil {
+		t.Fatal(err)
+	}
+	check(dir, stage)
+	check(neighbor, neighbor)
+}
+
+func TestBackupPublishesOnlyCompletedFiles(t *testing.T) {
+	m, _, root := newModuleTestManager(t, "paper")
+	ctx := context.Background()
+	world := filepath.Join(root, "server")
+	if err := os.WriteFile(filepath.Join(world, "level.dat"), []byte("world"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.Backup(ctx, "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.LockBackup("srv", filepath.Base(first), true); err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Backup(ctx, "srv")
+	if err != nil || first == second {
+		t.Fatalf("backup collision: %q %q %v", first, second, err)
+	}
+	if err := os.Rename(world, world+".missing"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Backup(ctx, "srv"); err == nil {
+		t.Fatal("accepted missing source")
+	}
+	items, err := m.BackupList("srv")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("published failed backup: %v %v", items, err)
+	}
+	for _, name := range items {
+		z, err := zip.OpenReader(filepath.Join(root, "backups", "srv", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		z.Close()
+		if len(z.File) != 1 || z.File[0].Name != "level.dat" {
+			t.Fatal("incomplete archive")
+		}
+	}
+}
