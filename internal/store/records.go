@@ -358,6 +358,15 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 			return err
 		}
 		defer tx.Rollback()
+		if kind == "servers" {
+			// Serialize with ApplyRoutes without changing the topology revision.
+			if _, err := tx.ExecContext(ctx, "UPDATE route_config SET revision=revision WHERE id=1"); err != nil {
+				return err
+			}
+			if err := checkServerRoutes(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		result, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
 		if err != nil {
 			return err
@@ -489,4 +498,34 @@ func (s *Store) ServerName(ctx context.Context, serverID string) (string, error)
 		return "", err
 	}
 	return record.Name, nil
+}
+
+// UpdateServerDetail serializes read-modify-write with binding policy changes.
+func (s *Store) UpdateServerDetail(ctx context.Context, id string, update func(string) (string, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	query := "SELECT detail FROM records WHERE kind='servers' AND id=?"
+	if s.dialect != "sqlite" {
+		query += " FOR UPDATE"
+	}
+	var raw string
+	if err := tx.QueryRowContext(ctx, s.query(query), id).Scan(&raw); err != nil {
+		return err
+	}
+	next, err := update(raw)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.query("UPDATE records SET detail=?,updated_at=? WHERE kind='servers' AND id=?"), next, time.Now().UTC(), id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.configRevision.Add(1)
+	s.serverRevision.Add(1)
+	return nil
 }

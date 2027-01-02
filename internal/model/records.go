@@ -9,7 +9,7 @@ import (
 // ErrDuplicateAIChat 表示同一群聊/频道已存在 AI 对话配置，由存储层唯一约束返回。
 var ErrDuplicateAIChat = errors.New("duplicate AI chat conversation")
 
-// RecordDependencyError prevents deleting a command still used by a group.
+// RecordDependencyError identifies a record still used by another configuration.
 type RecordDependencyError struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
@@ -17,6 +17,9 @@ type RecordDependencyError struct {
 }
 
 func (e *RecordDependencyError) Error() string {
+	if e.Kind == "routes" {
+		return "请先移除引用此服务器的路由 " + e.ID
+	}
 	return "请先从群组或频道的允许命令列表中移除此命令"
 }
 

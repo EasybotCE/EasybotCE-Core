@@ -126,4 +126,10 @@ test('logs save filter presets and render live SSE rows', async () => {
     })
   })
   expect(await screen.findByText('live message')).toBeTruthy()
+  await act(async () => {
+    stream.onmessage?.({
+      data: JSON.stringify({ id: 'live-1', level: 'error', source: 'api', message: 'live message', requestId: 'r-live', time: '2026-12-31T10:00:00Z' }),
+    })
+  })
+  expect(screen.getAllByText('live message')).toHaveLength(1)
 }, 15000)

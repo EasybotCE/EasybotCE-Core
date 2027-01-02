@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,9 @@ func TestLogsStreamSSE(t *testing.T) {
 	if !strings.Contains(body, "stream event") || !strings.Contains(body, `"level":"warn"`) {
 		t.Fatalf("SSE body missing warn event: %q", body)
 	}
+	if strings.Count(body, "id: ") != 1 || strings.Count(body, "data: ") != 1 {
+		t.Fatalf("expected one resumable event, got %q", body)
+	}
 	if strings.Contains(body, "filtered info event") {
 		t.Fatalf("SSE body leaked filtered event: %q", body)
 	}
@@ -151,5 +155,32 @@ func TestLogsExportCSV(t *testing.T) {
 	w = logRequest(t, handler, "/api/v1/logs/export?level=nope")
 	if w.Code != http.StatusBadRequest || strings.HasPrefix(w.Header().Get("Content-Type"), "text/csv") {
 		t.Fatalf("invalid export = %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+}
+
+func TestLogCursorHandlesReconnectAndLongSessions(t *testing.T) {
+	entries := make([]runtime.LogEntry, 0, 500)
+	last := ""
+	for i := 1; i <= 4500; i++ {
+		entries = append(entries, runtime.LogEntry{})
+		copy(entries[1:], entries)
+		entries[0] = runtime.LogEntry{ID: strconv.Itoa(i)}
+		if len(entries) > 500 {
+			entries = entries[:500]
+		}
+		fresh := newerLogEntries(entries, last)
+		if len(fresh) != 1 || fresh[0].ID != entries[0].ID {
+			t.Fatalf("replay at %d: %d", i, len(fresh))
+		}
+		last = entries[0].ID
+	}
+	if got := newerLogEntries(entries, "4498"); len(got) != 2 || got[1].ID != "4499" {
+		t.Fatalf("resume: %v", got)
+	}
+	if got := newerLogEntries(entries, last); len(got) != 0 {
+		t.Fatal("idle poll repeated a frame")
+	}
+	if got := newerLogEntries(entries, "expired"); len(got) != 500 {
+		t.Fatal("expired cursor did not replay the available window")
 	}
 }

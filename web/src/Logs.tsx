@@ -139,7 +139,10 @@ export default function Logs({ servers }: { servers: Servers }) {
     source.onmessage = (event) => {
       try {
         const item = JSON.parse(event.data) as Log
-        setLiveItems((previous) => [item, ...previous].slice(0, 200))
+        if (!item.id) return
+        setLiveItems((previous) =>
+          previous.some((row) => row.id === item.id) ? previous : [item, ...previous].slice(0, 200),
+        )
       } catch {
         /* ignore malformed frame */
       }

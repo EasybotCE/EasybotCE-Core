@@ -77,8 +77,9 @@ func (m *Manager) UpdateRuntimeConfig(ctx context.Context, id string, minMemoryM
 		return RuntimeConfig{}, errors.New("远程接入服务器没有本机运行配置")
 	}
 	d.MinMemory, d.MaxMemory, d.JVMArgs = minMemoryMB, maxMemoryMB, cleanArgs
-	record.Detail = marshalDetail(d)
-	if _, err := m.repo.Save(ctx, record); err != nil {
+	if err := m.updateFields(ctx, id, map[string]any{
+		"minMemoryMb": minMemoryMB, "maxMemoryMb": maxMemoryMB, "jvmArgs": cleanArgs,
+	}); err != nil {
 		return RuntimeConfig{}, err
 	}
 	return runtimeConfigFromDetail(d), nil
@@ -108,6 +109,9 @@ func (m *Manager) UpgradeToVersion(ctx context.Context, id, core, minecraftVersi
 	}
 	if strings.TrimSpace(versionID) == "" {
 		return errors.New("缺少升级版本 ID")
+	}
+	if err := checkJarUpgrade(d, false); err != nil {
+		return err
 	}
 	versions, err := m.catalog.Versions(ctx, core, minecraftVersion)
 	if err != nil {

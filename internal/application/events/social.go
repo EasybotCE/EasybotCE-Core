@@ -85,15 +85,11 @@ func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Ev
 			}
 		}
 	}
-	id := e.ID
-	if id == "" {
-		id = e.MessageID
-	}
-	if id == "" {
+	key := socialEventKey(adapterID, e)
+	if key == "" {
 		admission.Admitted = true
 		return admission, nil
-	} // no content-based deduplication
-	key := adapterID + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + id
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
@@ -141,16 +137,25 @@ func (h *Service) SetSocialPipeline(p *SocialPipeline, consumer func(types.Event
 // A failed consumer may retry a persisted event. Successful business effects
 // must provide their own durable idempotency key (commands do).
 func (p *SocialPipeline) Forget(adapterID string, e types.Event) {
-	id := e.ID
-	if id == "" {
-		id = e.MessageID
-	}
-	if id == "" {
+	key := socialEventKey(adapterID, e)
+	if key == "" {
 		return
 	}
-	key := adapterID + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + id
 	p.mu.Lock()
 	delete(p.seen, key)
 	p.mu.Unlock()
 }
 func (h *Service) SetSocialProcessor(process func(types.Event) error) { h.socialProcessor = process }
+
+// A recall notice and its original message share message_id in OneBot.
+// Match the identity fields used by the durable inbox.
+func socialEventKey(adapterID string, e types.Event) string {
+	id := e.ID
+	if id == "" {
+		id = e.MessageID
+	}
+	if id == "" {
+		return ""
+	}
+	return adapterID + "\x00" + e.Type + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + id
+}

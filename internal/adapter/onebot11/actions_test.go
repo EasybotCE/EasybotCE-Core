@@ -3,11 +3,13 @@ package onebot11
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"easybot/internal/model"
+	"easybot/internal/store"
 	"github.com/gorilla/websocket"
 )
 
@@ -245,10 +247,34 @@ func TestOneBotNoticeAndRequestEventParsing(t *testing.T) {
 		{Event{Type: "meta_event", Platform: "qq"}, false},
 		{Event{Type: "notice", Platform: "qqbot", MessageType: "group"}, true},
 		{Event{Type: "request", Platform: "qqbot", MessageType: "group", PeerID: "1", SenderID: "2"}, false},
+		{Event{Type: "request", Platform: "qqbot", NoticeType: "group_join_request", MessageType: "group", PeerID: "1", SenderID: "2"}, true},
+		{Event{Type: "request", Platform: "qqbot", NoticeType: "group_join_request", MessageType: "group", PeerID: "1"}, false},
+		{Event{Type: "request", Platform: "qqbot", NoticeType: "group_join_request", MessageType: "private", PeerID: "1", SenderID: "2"}, false},
 	}
 	for _, test := range cases {
 		if got := acceptedSocialEvent(test.event); got != test.want {
 			t.Fatalf("acceptedSocialEvent(%+v) = %v, want %v", test.event, got, test.want)
 		}
+	}
+}
+
+func TestQQJoinRequestReachesPersistentInbox(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "inbox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := NewManager(ctx, db, func(string, Event) {})
+	e := Event{ID: "j1", Type: "request", Platform: "qqbot", NoticeType: "group_join_request", SubType: "group", MessageType: "group", PeerID: "g1", SenderID: "u1", Flag: "j1"}
+	for i := 0; i < 2; i++ {
+		if err := m.enqueue("adapter", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := db.PendingSocial(ctx, "adapter")
+	if err != nil || len(items) != 1 || items[0].Event.Flag != "j1" || items[0].Event.Type != "request" {
+		t.Fatalf("requests = %+v, err = %v", items, err)
 	}
 }

@@ -95,8 +95,8 @@ on('server.player.join', function (event) {
 
 当前发布的事件：`bridge.connected`、`bridge.disconnected`、`server.chat`、`server.player.join`、`server.player.leave`、`adapter.message.received`、`adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started`、`server.process.stopped`、`server.process.failed`、`command.before_execute`、`command.after_execute`。
 
-- `adapter.notice.received` / `adapter.request.received` 来自 OneBot 11 的群/私聊通知与请求事件，以及 QQ 官方 Bot 的群通知/入群申请；携带解析后的字段与原始 `raw`（QQ 群事件包含 `group_openid`、成员/操作者、`join_request_id`、验证消息等）；只投递给与对应会话关联且启用的服务器。它们不进入命令、消息转发或 AI 对话链路。
-- `route.applied` 在路由拓扑成功应用后发送给涉及的服务器，负载包含 `revision` 与 `connections` 数量；插件收到后可按需重新调用 `route.list()`。
+- `adapter.notice.received` / `adapter.request.received` 来自 OneBot 11 的群/私聊通知与请求事件，以及 QQ 官方 Bot 的群通知/入群申请；携带解析后的字段和可选的原始 `raw`（QQ 群事件包含 `group_openid`、成员/操作者、`join_request_id`、验证消息等）。原始 JSON 超过 32 KiB、格式无效或使序列化后的事件超过 65,535 字节时，仅投递解析字段。收件箱在消费确认后清空事件正文。通知和请求只投递给与对应会话关联且启用的服务器。它们不进入命令、消息转发或 AI 对话链路。
+- `route.applied` 在路由拓扑成功应用后向变更前后两份拓扑涉及的每台服务器各发送一次，包括失去最后一条连接的服务器，负载包含 `revision` 与 `connections` 数量；插件收到后可按需重新调用 `route.list()`。
 - `server.process.started` / `stopped` / `failed` 来自本机托管进程，负载包含 `state`、`pid`、`error`、`at`；`failed` 表示非零退出或启动后的异常退出。
 
 - 投递要求事件带可信服务器身份；无服务器身份的事件不会投递给插件。
@@ -267,7 +267,7 @@ adapter.qq(adapterId, 'deleteMarkdownImage', {imageId: 'img1'})
 
 - `server.start/stop/restart/backup/restore/upgrade/delete` 与 `adapter.start/stop/restart` 返回 `accepted: true` 表示请求已提交到后台，不代表操作完成；请随后用 `server.status()` / `adapter.list()` 轮询，或订阅 `server.process.*` 事件。异步操作失败写入 Core 日志。远程接入服务器或未启用服务器会被立即拒绝。
 - `server.config` / `server.updateConfig` 读写托管服务器内存范围（512–262144 MiB）与 JVM 参数（最多 64 项、单项 ≤200 字节、不含换行/NUL），保存后提示需重启生效；不返回 Bridge token 或绝对路径。
-- `server.upgrade` 按 `(core, minecraftVersion, versionId)` 在上游版本目录中解析构建并执行升级（版本解析与升级在后台完成，失败写入 Core 日志）；`server.install` 需要提供完整 `version` 对象（含 `id`/`core`/`minecraftVersion`/`downloadUrl`），下载地址仍受核心上游域名限制，调用同步返回 `jobId` 与 `serverId`。
+- `server.upgrade` 按 `(core, minecraftVersion, versionId)` 在上游版本目录中解析构建并执行升级，仅支持可直接替换 server.jar 的核心。Quilt、Forge、NeoForge 和脚本型实例会在停服前拒绝升级。版本解析与升级在后台完成，失败写入 Core 日志。`server.install` 需要提供完整 `version` 对象（含 `id`/`core`/`minecraftVersion`/`downloadUrl`），下载地址仍受核心上游域名限制，调用同步返回 `jobId` 与 `serverId`。
 - `server.delete` 仅适用于本机托管服务器；`deleteFiles: true` 会删除服务器目录，属于高风险操作，仅授予 `server` 权限的插件可调用。
 - `server.backups` 与 `server.restore` 仅限本机托管服务器；恢复前会校验备份文件存在且为单个 `.zip` 文件名。备份与恢复会先停止服务器，可能耗时较长。
 - `server.files`、`readFile`、`writeFile`、`modules`、`setModuleEnabled`、`deleteModule`、`lockBackup`、`deleteBackup`、`setBackupRetention` 仅适用于本机托管服务器，远程接入会立即拒绝。文件路径拒绝 `..`、绝对路径、盘符、空字节与符号链接；只能编辑白名单文本扩展名（`.yml/.yaml/.json/.toml/.properties/.txt/.conf/.cfg/.ini/.md/.log/.sh/.bat/.cmd/.env/.xml`），读取与写入上限 512 KiB，内容必须为 UTF-8。模块操作仅接受 `plugins`/`mods` 与 `.jar`/`.zip`（含 `.disabled`），通过改名启停，不修改文件内容；模块上传仍只通过管理 HTTP API/工作台。

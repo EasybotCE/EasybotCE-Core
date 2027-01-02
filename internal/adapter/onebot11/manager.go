@@ -86,13 +86,14 @@ func (m *Manager) emit(id string, event Event) {
 }
 
 // acceptedSocialEvent 决定哪些平台事件进入持久化收件箱与业务处理：消息事件，
-// QQ 官方群通知（用于发现群会话），以及 OneBot 11 的群/私聊通知与请求事件。
+// QQ 官方群通知与入群申请，以及 OneBot 11 的群/私聊通知与请求事件。
 func acceptedSocialEvent(event Event) bool {
 	if event.Type == "message" {
 		return true
 	}
-	if event.Type == "notice" && event.Platform == "qqbot" && event.MessageType == "group" {
-		return true
+	if event.Platform == "qqbot" && event.MessageType == "group" {
+		return event.Type == "notice" || (event.Type == "request" &&
+			event.NoticeType == "group_join_request" && event.PeerID != "" && event.SenderID != "")
 	}
 	return (event.Type == "notice" || event.Type == "request") && event.Platform == "qq" &&
 		(event.MessageType == "group" || event.MessageType == "private") && event.PeerID != "" && event.SenderID != ""

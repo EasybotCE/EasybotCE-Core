@@ -29,6 +29,8 @@ type Repository interface {
 	Get(context.Context, string, string) (model.Record, error)
 	List(context.Context, string) ([]model.Record, error)
 	Save(context.Context, model.Record) (model.Record, error)
+	CheckServerRoutes(context.Context, string) error
+	UpdateServerDetail(context.Context, string, func(string) (string, error)) error
 	Delete(context.Context, string, string) error
 }
 
@@ -73,27 +75,30 @@ type BackupInfo struct {
 }
 
 type Manager struct {
-	root      string
-	repo      Repository
-	jobStore  JobStore
-	catalog   *Catalog
-	logger    *slog.Logger
-	mu        sync.Mutex
-	jobs      map[string]*Job
-	jobCancel map[string]context.CancelFunc
-	jobInputs map[string]InstallRequest
-	jobDirs   map[string]string
-	process   map[string]*managedProcess
-	lines     map[string][]string
-	observer  ProcessObserver
+	root       string
+	repo       Repository
+	jobStore   JobStore
+	catalog    *Catalog
+	logger     *slog.Logger
+	operations sync.Map   // server ID -> completion channel of the current lifecycle operation
+	dirMu      sync.Mutex // serializes directory reservations, retries and removal
+	mu         sync.Mutex
+	jobs       map[string]*Job
+	jobCancel  map[string]context.CancelFunc
+	jobInputs  map[string]InstallRequest
+	jobDirs    map[string]string
+	process    map[string]*managedProcess
+	lines      map[string][]string
+	observer   ProcessObserver
 }
 
 type managedProcess struct {
-	cmd   *exec.Cmd
-	input io.WriteCloser
-	done  chan error
-	state string
-	error string
+	cmd      *exec.Cmd
+	input    io.WriteCloser
+	done     chan struct{}
+	stopOnce sync.Once
+	state    string
+	error    string
 }
 
 func New(root string, repo Repository, logger *slog.Logger) (*Manager, error) {
@@ -132,6 +137,12 @@ func (m *Manager) StartInstall(parent context.Context, req InstallRequest) (Job,
 	if req.MinMemory < 512 || req.MaxMemory < req.MinMemory || req.MaxMemory > 262144 {
 		return Job{}, errors.New("内存范围无效")
 	}
+	m.dirMu.Lock()
+	defer m.dirMu.Unlock()
+	dir, err := m.exclusiveDir(parent, "", req.Subdirectory)
+	if err != nil {
+		return Job{}, err
+	}
 	req.Server.ID = ""
 	req.Server.Detail = marshalManagedDetail(req)
 	req.Server.Enabled = true
@@ -139,7 +150,6 @@ func (m *Manager) StartInstall(parent context.Context, req InstallRequest) (Job,
 	if err != nil {
 		return Job{}, err
 	}
-	dir := filepath.Join(m.root, filepath.FromSlash(req.Subdirectory))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		_ = m.repo.Delete(context.Background(), "servers", saved.ID)
 		return Job{}, err
@@ -165,17 +175,27 @@ func (m *Manager) StartInstall(parent context.Context, req InstallRequest) (Job,
 }
 
 func (m *Manager) RetryJob(id string) (Job, error) {
+	m.dirMu.Lock()
+	defer m.dirMu.Unlock()
 	m.mu.Lock()
 	job := m.jobs[id]
 	req, ok := m.jobInputs[id]
-	dir := m.jobDirs[id]
 	if job == nil || !ok || job.State != "failed" && job.State != "cancelled" {
 		m.mu.Unlock()
 		return Job{}, errors.New("任务当前不能重试")
 	}
-	if cancel := m.jobCancel[id]; cancel != nil {
-		cancel()
+	m.mu.Unlock()
+	release, err := m.reserve(job.ServerID)
+	if err != nil {
+		return Job{}, err
 	}
+	defer release()
+	dir, err := m.exclusiveDir(context.Background(), job.ServerID, req.Subdirectory)
+	if err != nil {
+		return Job{}, err
+	}
+	m.mu.Lock()
+	m.jobDirs[id] = dir
 	ctx, cancel := context.WithCancel(context.Background())
 	m.jobCancel[id] = cancel
 	job.State = "queued"
@@ -297,7 +317,7 @@ func (m *Manager) install(ctx context.Context, id, dir string, req InstallReques
 			}
 		case "forge", "neoforge":
 			update("configure", "正在使用 "+req.Core+" Installer 安装服务端", 91)
-			cmd := exec.CommandContext(ctx, javaPath, "-jar", artifactPath, "--installServer")
+			cmd := forgeInstallCommand(ctx, javaPath, artifactPath, dir)
 			output, runErr := cmd.CombinedOutput()
 			if runErr != nil {
 				err = fmt.Errorf("%s Installer 执行失败: %w: %s", req.Core, runErr, strings.TrimSpace(string(output)))
@@ -331,8 +351,9 @@ func (m *Manager) install(ctx context.Context, id, dir string, req InstallReques
 	} else {
 		detail.BridgeState = "not_available"
 	}
-	req.Server.Detail = marshalDetail(detail)
-	if _, err = m.repo.Save(context.Background(), req.Server); err != nil {
+	if err = m.updateFields(ctx, req.Server.ID, map[string]any{
+		"javaPath": javaPath, "launchScript": launchScript, "bridgeState": detail.BridgeState,
+	}); err != nil {
 		m.finishJob(id, err)
 		return
 	}
@@ -475,7 +496,32 @@ func (m *Manager) List() ([]Instance, error) {
 	return out, nil
 }
 
+// Reserve before looking up the instance. Compound operations call the private
+// helpers so the reservation spans stop, file replacement and restart.
+func (m *Manager) reserve(id string) (func(), error) {
+	done := make(chan struct{})
+	if _, busy := m.operations.LoadOrStore(id, done); busy {
+		return nil, errors.New("服务器正在执行其他操作，请稍后重试")
+	}
+	return func() {
+		m.operations.Delete(id)
+		close(done)
+	}, nil
+}
+
 func (m *Manager) Start(ctx context.Context, id string) error {
+	release, err := m.reserve(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return m.start(ctx, id)
+}
+
+func (m *Manager) start(ctx context.Context, id string) error {
+	if m.installing(id) {
+		return errors.New("服务器安装尚未结束")
+	}
 	record, err := m.repo.Get(ctx, "servers", id)
 	if err != nil {
 		return err
@@ -532,6 +578,11 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	}
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), command, args...)
 	cmd.Dir = dir
+	if d.LaunchScript != "" {
+		if err := prepareScriptLaunch(cmd, java, d); err != nil {
+			return fmt.Errorf("写入启动参数失败: %w", err)
+		}
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -547,7 +598,7 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	p := &managedProcess{cmd: cmd, input: input, done: make(chan error, 1), state: "running"}
+	p := &managedProcess{cmd: cmd, input: input, done: make(chan struct{}), state: "running"}
 	m.mu.Lock()
 	m.process[id] = p
 	observer := m.observer
@@ -559,12 +610,12 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	go m.readOutput(id, stderr)
 	go func() {
 		e := cmd.Wait()
-		p.done <- e
 		m.mu.Lock()
 		p.state = "stopped"
 		if e != nil {
 			p.error = e.Error()
 		}
+		close(p.done)
 		observer := m.observer
 		m.mu.Unlock()
 		if e != nil && m.logger != nil {
@@ -580,6 +631,14 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		}
 	}()
 	return nil
+}
+
+// Forge and NeoForge installers resolve their default server target and
+// auxiliary files relative to the process working directory.
+func forgeInstallCommand(ctx context.Context, javaPath, artifactPath, dir string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, javaPath, "-jar", artifactPath, "--installServer")
+	cmd.Dir = dir
+	return cmd
 }
 
 func findLaunchScript(dir string) string {
@@ -603,14 +662,48 @@ func safeLaunchScript(name string) bool {
 	return name == "run.bat" || name == "run.sh"
 }
 
+func prepareScriptLaunch(cmd *exec.Cmd, java string, d detail) error {
+	bin := filepath.Dir(java)
+	// Resolve the script's bare "java" to the selected runtime, without
+	// modifying the environment of Core or any other server.
+	cmd.Env = append(cmd.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if strings.EqualFold(filepath.Base(bin), "bin") {
+		cmd.Env = append(cmd.Env, "JAVA_HOME="+filepath.Dir(bin))
+	}
+	return writeLaunchArguments(cmd.Dir, InstallRequest{
+		MinMemory: d.MinMemory, MaxMemory: d.MaxMemory, JVMArgs: d.JVMArgs,
+	})
+}
+
 func writeLaunchArguments(dir string, req InstallRequest) error {
 	lines := []string{
 		"# Managed by EasybotCE",
 		"-Xms" + fmt.Sprint(req.MinMemory) + "M",
 		"-Xmx" + fmt.Sprint(req.MaxMemory) + "M",
 	}
-	lines = append(lines, req.JVMArgs...)
-	return os.WriteFile(filepath.Join(dir, "user_jvm_args.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0600)
+	for _, arg := range req.JVMArgs {
+		if strings.ContainsAny(arg, "\r\n\x00") {
+			return errors.New("JVM 参数不能包含换行或 NUL")
+		}
+		if strings.ContainsAny(arg, " \t#\"'\\") {
+			arg = "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(arg) + "\""
+		}
+		lines = append(lines, arg)
+	}
+	f, err := os.CreateTemp(dir, ".jvm-args-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(strings.Join(lines, "\n") + "\n")
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, "user_jvm_args.txt"))
 }
 
 func (m *Manager) readOutput(id string, r io.Reader) {
@@ -656,8 +749,9 @@ func (m *Manager) Command(id, command string) error {
 	}
 	m.mu.Lock()
 	p := m.process[id]
+	running := p != nil && p.state == "running"
 	m.mu.Unlock()
-	if p == nil || p.state != "running" {
+	if !running {
 		return errors.New("本机托管服务器未运行")
 	}
 	_, err := io.WriteString(p.input, command+"\n")
@@ -668,33 +762,67 @@ func (m *Manager) Command(id, command string) error {
 }
 
 func (m *Manager) Stop(ctx context.Context, id string) error {
+	// Let a concurrent start finish registering its process. Concurrent stops
+	// share the same exit and can still be cancelled while waiting.
+	for {
+		release, err := m.reserve(id)
+		if err == nil {
+			defer release()
+			return m.stop(ctx, id)
+		}
+		if pending, ok := m.operations.Load(id); ok {
+			select {
+			case <-pending.(chan struct{}):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
+func (m *Manager) stop(ctx context.Context, id string) error {
 	m.mu.Lock()
 	p := m.process[id]
+	running := p != nil && p.state == "running"
 	m.mu.Unlock()
-	if p == nil || p.state != "running" {
+	if !running {
 		return nil
 	}
-	_, _ = io.WriteString(p.input, "stop\n")
+	// A full stdin pipe must not prevent the timeout from being observed.
+	p.stopOnce.Do(func() {
+		go func() { _, _ = io.WriteString(p.input, "stop\n") }()
+	})
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
+	var reason error
 	select {
 	case <-p.done:
 		return nil
 	case <-ctx.Done():
-		_ = p.cmd.Process.Kill()
-		<-p.done
-		return ctx.Err()
+		reason = ctx.Err()
 	case <-timer.C:
-		_ = p.cmd.Process.Kill()
-		<-p.done
-		return nil
 	}
-}
-func (m *Manager) Restart(ctx context.Context, id string) error {
-	if err := m.Stop(ctx, id); err != nil {
+	if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
-	return m.Start(ctx, id)
+	select {
+	case <-p.done:
+		return reason
+	case <-time.After(5 * time.Second):
+		return errors.New("进程尚未确认退出，已中止操作")
+	}
+}
+
+func (m *Manager) Restart(ctx context.Context, id string) error {
+	release, err := m.reserve(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := m.stop(ctx, id); err != nil {
+		return err
+	}
+	return m.start(ctx, id)
 }
 
 // Shutdown stops every locally managed process before Core exits. Managed
@@ -716,7 +844,16 @@ func (m *Manager) Shutdown(ctx context.Context) {
 }
 
 func (m *Manager) Backup(ctx context.Context, id string) (string, error) {
-	if err := m.Stop(ctx, id); err != nil {
+	release, err := m.reserve(id)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return m.backup(ctx, id)
+}
+
+func (m *Manager) backup(ctx context.Context, id string) (string, error) {
+	if err := m.stop(ctx, id); err != nil {
 		return "", err
 	}
 	record, err := m.repo.Get(ctx, "servers", id)
@@ -724,6 +861,9 @@ func (m *Manager) Backup(ctx context.Context, id string) (string, error) {
 		return "", err
 	}
 	d := parseManaged(record.Detail)
+	if d.Mode != "managed" || m.installing(id) {
+		return "", errors.New("只能备份已完成安装的托管服务器")
+	}
 	dir, err := m.resolve(d.Directory)
 	if err != nil {
 		return "", err
@@ -732,14 +872,17 @@ func (m *Manager) Backup(ctx context.Context, id string) (string, error) {
 	if err = os.MkdirAll(backupDir, 0700); err != nil {
 		return "", err
 	}
-	name := time.Now().UTC().Format("20060102T150405Z") + ".zip"
-	f, err := os.Create(filepath.Join(backupDir, name))
+	f, err := os.CreateTemp(backupDir, ".backup-*.tmp")
 	if err != nil {
 		return "", err
 	}
+	defer os.Remove(f.Name())
 	zw := zip.NewWriter(f)
 	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, e error) error {
 		if e != nil {
+			return e
+		}
+		if e := ctx.Err(); e != nil {
 			return e
 		}
 		if entry.IsDir() {
@@ -749,7 +892,14 @@ func (m *Manager) Backup(ctx context.Context, id string) (string, error) {
 		if e != nil {
 			return e
 		}
-		h, e := zip.FileInfoHeader(mustInfo(entry, path))
+		info, e := entry.Info()
+		if e != nil {
+			return e
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("无法备份非普通文件 %s", rel)
+		}
+		h, e := zip.FileInfoHeader(info)
 		if e != nil {
 			return e
 		}
@@ -777,14 +927,26 @@ func (m *Manager) Backup(ctx context.Context, id string) (string, error) {
 	if fileErr != nil {
 		return "", fileErr
 	}
-	retention := parseManaged(record.Detail).BackupRetention
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// Keep lexical order for retention, even for multiple archives in one second.
+	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + randomID() + ".zip"
+	target := filepath.Join(backupDir, name)
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("备份文件名冲突或路径不可用")
+	}
+	if err := os.Rename(f.Name(), target); err != nil {
+		return "", err
+	}
+	retention := d.BackupRetention
 	if retention <= 0 {
 		retention = 10
 	}
 	items, _ := m.BackupDetails(id)
-	kept := 0
+	kept := 1
 	for _, item := range items {
-		if item.Locked {
+		if item.Locked || item.Name == name {
 			continue
 		}
 		kept++
@@ -854,21 +1016,29 @@ func (m *Manager) SetBackupRetention(ctx context.Context, id string, retention i
 	if detail.Mode != "managed" {
 		return errors.New("远程服务器没有本地备份策略")
 	}
-	detail.BackupRetention = retention
-	record.Detail = marshalDetail(detail)
-	_, err = m.repo.Save(ctx, record)
-	return err
+	return m.updateFields(ctx, id, map[string]any{"backupRetention": retention})
+}
+
+func checkJarUpgrade(d detail, installer bool) error {
+	// HTTP clients can omit the installer flag. Also check the installed core.
+	switch strings.ToLower(strings.TrimSpace(d.Core)) {
+	case "quilt", "forge", "neoforge":
+		installer = true
+	}
+	if installer || d.LaunchScript != "" {
+		return errors.New("安装器或脚本型核心不支持直接替换 server.jar，请使用对应安装器升级")
+	}
+	return nil
 }
 
 func (m *Manager) Upgrade(ctx context.Context, id string, version Version) error {
-	if version.Download == "" {
-		return errors.New("升级版本缺少下载地址")
-	}
-	if err := m.Stop(ctx, id); err != nil {
+	release, err := m.reserve(id)
+	if err != nil {
 		return err
 	}
-	if _, err := m.Backup(ctx, id); err != nil {
-		return fmt.Errorf("升级前备份失败: %w", err)
+	defer release()
+	if version.Download == "" {
+		return errors.New("升级版本缺少下载地址")
 	}
 	record, err := m.repo.Get(ctx, "servers", id)
 	if err != nil {
@@ -881,6 +1051,13 @@ func (m *Manager) Upgrade(ctx context.Context, id string, version Version) error
 	dir, err := m.resolve(detail.Directory)
 	if err != nil {
 		return err
+	}
+	if err := checkJarUpgrade(detail, version.Installer); err != nil {
+		return err
+	}
+	// Backup already stops the process. Do it only after validating the target.
+	if _, err := m.backup(ctx, id); err != nil {
+		return fmt.Errorf("升级前备份失败: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".core-upgrade-*.part")
 	if err != nil {
@@ -910,14 +1087,24 @@ func (m *Manager) Upgrade(ctx context.Context, id string, version Version) error
 		return err
 	}
 	_ = os.Remove(old)
-	detail.MinecraftVersion = version.Minecraft
-	record.Detail = marshalDetail(detail)
-	_, err = m.repo.Save(ctx, record)
-	return err
+	return m.updateFields(ctx, id, map[string]any{"minecraftVersion": version.Minecraft})
 }
 
 func (m *Manager) Delete(ctx context.Context, id string, removeFiles bool) error {
-	if err := m.Stop(ctx, id); err != nil {
+	release, err := m.reserve(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	m.dirMu.Lock()
+	defer m.dirMu.Unlock()
+	if m.installing(id) {
+		return errors.New("请先取消安装并等待任务结束")
+	}
+	if err := m.repo.CheckServerRoutes(ctx, id); err != nil {
+		return err
+	}
+	if err := m.stop(ctx, id); err != nil {
 		return err
 	}
 	record, err := m.repo.Get(ctx, "servers", id)
@@ -928,19 +1115,26 @@ func (m *Manager) Delete(ctx context.Context, id string, removeFiles bool) error
 	if d.Mode != "managed" {
 		return errors.New("远程服务器请使用现有删除操作")
 	}
+	var dir string
 	if removeFiles {
-		dir, e := m.resolve(d.Directory)
-		if e != nil {
-			return e
+		dir, err = m.exclusiveDir(ctx, id, d.Directory)
+		if err != nil {
+			return err
 		}
 		if filepath.Clean(dir) == filepath.Clean(m.root) {
 			return errors.New("拒绝删除托管服务器根目录")
 		}
-		if e = os.RemoveAll(dir); e != nil {
-			return e
+	}
+	// Only remove files after the transactional dependency check has committed.
+	if err := m.repo.Delete(ctx, "servers", id); err != nil {
+		return err
+	}
+	if removeFiles {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("服务器记录已删除，目录清理失败: %w", err)
 		}
 	}
-	return m.repo.Delete(ctx, "servers", id)
+	return nil
 }
 
 type detail struct {
@@ -968,7 +1162,28 @@ func marshalManagedDetail(req InstallRequest) string {
 	return string(b)
 }
 
-func marshalDetail(d detail) string { b, _ := json.Marshal(d); return string(b) }
+// Merge only fields owned by this operation into the latest locked record.
+func (m *Manager) updateFields(ctx context.Context, id string, changes map[string]any) error {
+	return m.repo.UpdateServerDetail(ctx, id, func(raw string) (string, error) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+			return "", err
+		}
+		if parseManaged(raw).Mode != "managed" {
+			return "", errors.New("不是托管服务器")
+		}
+		for key, value := range changes {
+			data, err := json.Marshal(value)
+			if err != nil {
+				return "", err
+			}
+			fields[key] = data
+		}
+		merged, err := json.Marshal(fields)
+		return string(merged), err
+	})
+}
+
 func (m *Manager) resolve(rel string) (string, error) {
 	if !safeSubdir(rel) {
 		return "", errors.New("托管目录不安全")
@@ -977,28 +1192,85 @@ func (m *Manager) resolve(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(root, filepath.FromSlash(rel))
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
+	path := root
+	for _, part := range strings.Split(rel, "/") {
+		path = filepath.Join(path, part)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("托管路径必须是普通目录")
+		}
 	}
-	if !strings.HasPrefix(strings.ToLower(abs+string(os.PathSeparator)), strings.ToLower(root+string(os.PathSeparator))) {
-		return "", errors.New("托管目录越界")
-	}
-	return abs, nil
+	return path, nil
 }
+
 func safeSubdir(s string) bool {
-	s = strings.TrimSpace(s)
-	if s == "" || filepath.IsAbs(s) || strings.Contains(s, "\\") || strings.Contains(s, ":") {
+	if s == "" || !filepath.IsLocal(s) || strings.ContainsAny(s, "\\:") {
 		return false
 	}
-	for _, part := range strings.Split(s, "/") {
-		if part == "" || part == "." || part == ".." {
+	parts := strings.Split(s, "/")
+	if strings.EqualFold(parts[0], "backups") || strings.EqualFold(parts[0], "java") {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.TrimSpace(part) != part || strings.HasSuffix(part, ".") {
 			return false
 		}
 	}
 	return true
 }
+
+func (m *Manager) installing(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key := range m.jobCancel {
+		if j := m.jobs[key]; j != nil && j.ServerID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Caller holds dirMu. The server record reserves the path before the job starts.
+func (m *Manager) exclusiveDir(ctx context.Context, id, rel string) (string, error) {
+	dir, err := m.resolve(rel)
+	if err != nil {
+		return "", err
+	}
+	if id != "" && m.installing(id) {
+		return "", errors.New("服务器安装尚未结束")
+	}
+	records, err := m.repo.List(ctx, "servers")
+	if err != nil {
+		return "", err
+	}
+	found := id == ""
+	key := strings.ToLower(rel) + "/"
+	for _, rec := range records {
+		d := parseManaged(rec.Detail)
+		if d.Mode != "managed" {
+			continue
+		}
+		if rec.ID == id && id != "" {
+			found = d.Directory == rel
+			continue
+		}
+		other := strings.ToLower(d.Directory) + "/"
+		if strings.HasPrefix(key, other) || strings.HasPrefix(other, key) {
+			return "", errors.New("托管目录不能与其他实例相同或相互嵌套")
+		}
+	}
+	if !found {
+		return "", errors.New("原托管实例已删除或目录已变化")
+	}
+	return dir, nil
+}
+
 func randomID() string {
 	var b [12]byte
 	if _, e := rand.Read(b[:]); e != nil {
@@ -1011,13 +1283,6 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 	return fmt.Sprintf("%.1f MiB", float64(n)/1048576)
-}
-func mustInfo(entry os.DirEntry, path string) os.FileInfo {
-	info, _ := entry.Info()
-	if info == nil {
-		info, _ = os.Stat(path)
-	}
-	return info
 }
 func (m *Manager) BackupList(id string) ([]string, error) {
 	dir := filepath.Join(m.root, "backups", id)
@@ -1074,10 +1339,7 @@ func (m *Manager) deployBridge(ctx context.Context, dir string, req InstallReque
 	if artifact == "" {
 		return false, nil
 	}
-	pluginDir := "plugins"
-	if req.Core == "fabric" || req.Core == "forge" || req.Core == "neoforge" || req.Core == "quilt" {
-		pluginDir = "mods"
-	}
+	pluginDir := DefaultModuleDirectory(req.Core)
 	if err := os.MkdirAll(filepath.Join(dir, pluginDir), 0700); err != nil {
 		return false, err
 	}
@@ -1108,16 +1370,21 @@ func (m *Manager) deployBridge(ctx context.Context, dir string, req InstallReque
 	return true, nil
 }
 
-func resolveBridgeArtifact(ctx context.Context, core, minecraft string) (string, error) {
+func bridgeCore(core string) string {
 	core = strings.ToLower(strings.TrimSpace(core))
+	if core == "quilt" {
+		return "fabric"
+	}
+	return core
+}
+
+func resolveBridgeArtifact(ctx context.Context, core, minecraft string) (string, error) {
+	core = bridgeCore(core)
 	if core == "paper" || core == "purpur" || core == "leaf" {
 		return "https://files.inectar.cn/d/easybot_bukkit/EasyBot-2.4.0.jar", nil
 	}
 	if core == "velocity" {
 		return "https://files.inectar.cn/d/easybot_velocity/EasyBot-VelocityNext-1.3.0.jar", nil
-	}
-	if core == "quilt" {
-		core = "fabric"
 	}
 	if core == "bungeecord" {
 		return "", nil
@@ -1158,6 +1425,7 @@ func resolveBridgeArtifact(ctx context.Context, core, minecraft string) (string,
 }
 
 func writeBridgeConfig(dir, core, token string) error {
+	core = bridgeCore(core)
 	url := os.Getenv("EASYBOT_BRIDGE_URL")
 	if url == "" {
 		url = "ws://127.0.0.1:26991/bridge"
@@ -1186,7 +1454,7 @@ func writeBridgeConfig(dir, core, token string) error {
 		}
 		return os.WriteFile(path, append(config, '\n'), 0600)
 	}
-	return nil
+	return fmt.Errorf("不支持的 Bridge 配置类型: %s", core)
 }
 
 func newServerToken() (string, error) {
@@ -1198,7 +1466,12 @@ func newServerToken() (string, error) {
 }
 
 func (m *Manager) Restore(ctx context.Context, id, name string) error {
-	if err := m.Stop(ctx, id); err != nil {
+	release, err := m.reserve(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := m.stop(ctx, id); err != nil {
 		return err
 	}
 	backup, err := m.BackupPath(id, name)
@@ -1210,7 +1483,9 @@ func (m *Manager) Restore(ctx context.Context, id, name string) error {
 		return err
 	}
 	d := parseManaged(record.Detail)
-	dir, err := m.resolve(d.Directory)
+	m.dirMu.Lock()
+	defer m.dirMu.Unlock()
+	dir, err := m.exclusiveDir(ctx, id, d.Directory)
 	if err != nil {
 		return err
 	}
@@ -1257,13 +1532,24 @@ func (m *Manager) Restore(ctx context.Context, id, name string) error {
 			return closeErr
 		}
 	}
-	old := dir + ".restore-old"
-	_ = os.RemoveAll(old)
+	return replaceServerDirectory(dir, stage)
+}
+
+func replaceServerDirectory(dir, stage string) error {
+	rollback, err := os.MkdirTemp(filepath.Dir(dir), ".rollback-")
+	if err != nil {
+		return err
+	}
+	// Remove an empty container only. A failed rollback must retain the old data.
+	defer os.Remove(rollback)
+	old := filepath.Join(rollback, "original")
 	if err = os.Rename(dir, old); err != nil {
 		return err
 	}
 	if err = os.Rename(stage, dir); err != nil {
-		_ = os.Rename(old, dir)
+		if undo := os.Rename(old, dir); undo != nil {
+			return fmt.Errorf("恢复失败 (%v)，原始数据保留在 %s，回滚错误: %w", err, old, undo)
+		}
 		return err
 	}
 	return os.RemoveAll(old)

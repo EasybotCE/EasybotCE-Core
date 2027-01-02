@@ -56,3 +56,41 @@ func TestRuntimeConfigReadAndUpdate(t *testing.T) {
 		t.Fatal("remote upgrade accepted")
 	}
 }
+
+func TestManagedUpdatesPreserveBindingPolicy(t *testing.T) {
+	ctx := context.Background()
+	m, repo, _ := newModuleTestManager(t, "paper")
+	rec := repo.records["srv"]
+	rec.Detail = "{\"mode\":\"managed\",\"requireBinding\":true,\"address\":\"mc.local\",\"kickMessage\":\"bind\",\"custom\":9007199254740993}"
+	repo.records["srv"] = rec
+	if err := m.SetBackupRetention(ctx, "srv", 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateRuntimeConfig(ctx, "srv", 1024, 2048, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.updateFields(ctx, "srv", map[string]any{"minecraftVersion": "1.21.5"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"\"requireBinding\":true", "\"kickMessage\":\"bind\"", "\"address\":\"mc.local\"", "\"custom\":9007199254740993", "\"backupRetention\":7", "\"maxMemoryMb\":2048"} {
+		if !strings.Contains(repo.records["srv"].Detail, field) {
+			t.Fatalf("lost %s in %s", field, repo.records["srv"].Detail)
+		}
+	}
+}
+
+func TestInstallerUpgradeRejectedBeforeBackup(t *testing.T) {
+	ctx := context.Background()
+	for _, core := range []string{"quilt", "forge", "neoforge", "paper"} {
+		m, repo, _ := newModuleTestManager(t, core)
+		before := repo.records["srv"].Detail
+		v := Version{Core: core, Minecraft: "1.21.5", Download: "https://example.invalid/file.jar", Installer: core == "paper"}
+		if err := m.Upgrade(ctx, "srv", v); err == nil || !strings.Contains(err.Error(), "安装器") {
+			t.Fatalf("upgrade %s: %v", core, err)
+		}
+		items, err := m.BackupList("srv")
+		if err != nil || len(items) != 0 || repo.records["srv"].Detail != before {
+			t.Fatalf("unexpected side effects for %s: %+v, %v", core, items, err)
+		}
+	}
+}

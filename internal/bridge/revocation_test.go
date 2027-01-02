@@ -22,7 +22,7 @@ func adapterOf(t *testing.T, manager *Manager) string {
 func TestRevokedServerCannotReceive(t *testing.T) {
 	for _, action := range []string{"disable", "delete", "token"} {
 		t.Run(action, func(t *testing.T) {
-			db, manager, _, _, id, _ := newTestStack(t)
+			db, manager, _, _, id, ruleID := newTestStack(t)
 			conn := dialPlugin(t, manager, testToken)
 			ctx := context.Background()
 			rec, err := db.Get(ctx, "servers", id)
@@ -34,7 +34,9 @@ func TestRevokedServerCannotReceive(t *testing.T) {
 				rec.Enabled = false
 				_, err = db.Save(ctx, rec)
 			case "delete":
-				err = db.Delete(ctx, "servers", id)
+				if err = db.Delete(ctx, "routes", ruleID); err == nil {
+					err = db.Delete(ctx, "servers", id)
+				}
 			case "token":
 				rec.Detail = `{"token":"replacement"}`
 				_, err = db.Save(ctx, rec)

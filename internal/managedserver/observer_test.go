@@ -2,6 +2,7 @@ package managedserver
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,4 +50,66 @@ func TestProcessObserverReportsStartAndExit(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("process exit event not delivered")
 	}
+}
+
+func TestStopBroadcastsCompletionToAllWaiters(t *testing.T) {
+	m, _, _ := newModuleTestManager(t, "paper")
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	p := &managedProcess{state: "running", input: writer, done: make(chan struct{})}
+	m.process["srv"] = p
+	finished := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { finished <- m.Stop(context.Background(), "srv") }()
+	}
+	var command [5]byte
+	if _, err := io.ReadFull(reader, command[:]); err != nil || string(command[:]) != "stop\n" {
+		t.Fatalf("stop = %q, %v", command, err)
+	}
+	m.mu.Lock()
+	p.state = "stopped"
+	close(p.done)
+	m.mu.Unlock()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("stop waiter remained blocked")
+		}
+	}
+}
+
+func TestStartReservationIsPerServerAndReleasedOnFailure(t *testing.T) {
+	m, _, _ := newModuleTestManager(t, "paper")
+	ctx := context.Background()
+	release, err := m.reserve("srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, "srv"); err == nil {
+		t.Fatal("start entered an occupied lifecycle")
+	}
+	other, err := m.reserve("other")
+	if err != nil {
+		t.Fatal("unrelated instance blocked", err)
+	}
+	other()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := m.Stop(cancelled, "srv"); err != context.Canceled {
+		t.Fatalf("stop: %v", err)
+	}
+	release()
+	if err := m.Start(ctx, "srv"); err == nil {
+		t.Fatal("missing jar accepted")
+	}
+	again, err := m.reserve("srv")
+	if err != nil {
+		t.Fatal("failed start leaked reservation", err)
+	}
+	again()
 }

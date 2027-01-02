@@ -169,7 +169,15 @@ func (s *server) registerTopology(m *http.ServeMux) {
 	if g := s.managers.Gateway; g != nil {
 		ctx := context.Background()
 		if t, e := s.loadTopology(ctx); e == nil {
-			if e = g.Apply(t.players(), t.Policy, true, nil); e != nil {
+			var valid []gateway.Route
+			for _, route := range t.players() {
+				if _, err := s.store.Get(ctx, "servers", route.Server); err != nil {
+					s.logger.Warn("跳过无法确认所属服务器的网关路由", "route", route.ID, "error", err)
+					continue
+				}
+				valid = append(valid, route)
+			}
+			if e = g.Apply(valid, t.Policy, true, nil); e != nil {
 				s.logger.Error("网关恢复失败", "error", e)
 			}
 		} else {
@@ -257,7 +265,7 @@ func (s *server) routeRules(w http.ResponseWriter, r *http.Request) {
 	}
 	next.Revision++
 	s.present(ctx, &next)
-	s.publishRouteApplied(ctx, &next)
+	s.publishRouteApplied(ctx, &old, &next)
 	if bulk {
 		writeJSON(w, 200, next)
 	} else if r.Method == "DELETE" {
@@ -269,18 +277,21 @@ func (s *server) routeRules(w http.ResponseWriter, r *http.Request) {
 
 // publishRouteApplied 在拓扑成功应用后向受影响的服务器发布 route.applied 事件，
 // 供插件刷新缓存或按需重新读取 route.list()。只发送修订号与连接数量，不包含密钥。
-func (s *server) publishRouteApplied(ctx context.Context, result *topology) {
+func (s *server) publishRouteApplied(ctx context.Context, previous, result *topology) {
 	publisher, ok := s.plugins.(interface{ Events() *plugin.EventBus })
 	if !ok || publisher.Events() == nil {
 		return
 	}
+	// A removed endpoint must also invalidate its cached route list.
 	servers := map[string]bool{}
-	for _, c := range result.Routes {
-		if c.ServerID != "" {
-			servers[c.ServerID] = true
-		}
-		if c.Route.Target != "" {
-			servers[c.Route.Target] = true
+	for _, version := range []*topology{previous, result} {
+		for _, c := range version.Routes {
+			if c.ServerID != "" {
+				servers[c.ServerID] = true
+			}
+			if c.Route.Target != "" {
+				servers[c.Route.Target] = true
+			}
 		}
 	}
 	payload, err := json.Marshal(map[string]any{"revision": result.Revision, "connections": len(result.Routes)})

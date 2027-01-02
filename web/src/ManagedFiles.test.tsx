@@ -97,3 +97,23 @@ test('hosted server file panel opens a text config and saves it through the file
   await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/files?path=config'))).toBe(true))
   expect(await screen.findByText(/目录为空|Directory is empty/)).toBeTruthy()
 }, 15000)
+
+test.each(['failed', 'cancelled', 'missing'])('dismiss %s installation without removing files', async (state) => {
+  const key = 'easybot_managed_install_job'
+  localStorage.setItem(key, 'old-job')
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method !== 'GET') throw new Error('unexpected write')
+    if (url.endsWith('managed-jobs/old-job')) {
+      if (state === 'missing') return new Response('missing', { status: 404 })
+      return Response.json({ id: 'old-job', serverId: 'srvM', state, progress: 10, stage: 'download' })
+    }
+    return Response.json([])
+  })
+  vi.stubGlobal('fetch', fetcher)
+  render(<App><ServersPage servers={servers} /></App>)
+  fireEvent.click(await screen.findByText(/添加服务器$|^Add server$/))
+  fireEvent.click(await screen.findByText(/安装并托管|Install and manage/))
+  fireEvent.click(await screen.findByText(/结束查看并新建|Start a new installation/))
+  await waitFor(() => expect(localStorage.getItem(key)).toBeNull())
+  expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
