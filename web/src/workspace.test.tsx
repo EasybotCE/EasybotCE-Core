@@ -3,8 +3,10 @@ import { afterEach, beforeEach, test, vi, expect } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { App } from 'antd'
 import { Commands } from './ServerTools'
+import ServersPage from './Servers'
+import { legacyServerPath } from './serverRoutes'
 import Directory from './Directory'
-import Sync from './Sync'
+import Routes from './Routes'
 import { BindingForm } from './Policy'
 import Chats from './Chats'
 import Assets, { ScopedAssets } from './Assets'
@@ -46,11 +48,46 @@ beforeEach(() => {
     addListener: vi.fn(),
     removeListener: vi.fn(),
   }))
-  history.replaceState(null, '', '#/')
+  history.replaceState(null, '', '/#/')
 })
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+})
+test('the overview links to standalone pages and settings do not load the console or poll instances', async () => {
+  const requests = mock({
+    'servers/srvA/bridge': { connection: { state: 'offline' }, players: { summary: {} } },
+  })
+  const view = render(<ServersPage sid="srvA" servers={servers} />)
+  expect(screen.getByRole('log')).toBeTruthy()
+  expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(3)
+  const links = screen.getAllByRole('link').map((link) => link.getAttribute('href'))
+  for (const page of ['players', 'bindings', 'lists', 'plugins', 'templates', 'commands', 'links', 'token', 'settings']) {
+    expect(links).toContain('/servers/srvA/' + page)
+  }
+  expect(screen.queryByRole('tablist')).toBeNull()
+  view.unmount()
+  requests.mockClear()
+  render(<ServersPage sid="srvA" servers={servers} section="settings" />)
+  expect(screen.getByDisplayValue('Alpha')).toBeTruthy()
+  expect(screen.queryByRole('log')).toBeNull()
+  expect(screen.queryByRole('link', { name: /Players|玩家/ })).toBeNull()
+  expect(screen.getByRole('link', { name: 'Alpha' }).getAttribute('href')).toBe('/servers/srvA/overview')
+  expect(requests).not.toHaveBeenCalled()
+})
+test('old server bookmarks keep their target and player filters survive a direct page load', async () => {
+  const target = legacyServerPath('#/servers/srvA/players?q=Alex%20J')
+  expect(target).toBe('/servers/srvA/players?q=Alex%20J')
+  history.replaceState(null, '', target)
+  const requests = mock({
+    'servers/srvA/bridge': { connection: { state: 'offline' }, players: { summary: {} } },
+    'directory/players': { items: [], total: 0 },
+  })
+  render(<ServersPage sid="srvA" section="players" servers={servers} />)
+  const search = await screen.findByDisplayValue('Alex J')
+  expect(requests.mock.calls.some(([url]) => url === '/api/v1/directory/players?q=Alex+J&serverId=srvA')).toBe(true)
+  fireEvent.change(search, { target: { value: 'Steve' } })
+  expect(location.pathname + location.search + location.hash).toBe('/servers/srvA/players?q=Steve')
 })
 test.each(['players', 'people'] as const)(
   'bindings in %s point to the owning server and the precise binding',
@@ -73,7 +110,7 @@ test.each(['players', 'people'] as const)(
     })
     render(<Directory kind={kind} servers={servers} />)
     const target = await screen.findByRole('link')
-    expect(target.getAttribute('href')).toBe('#/servers/srvA/bindings?focus=b1')
+    expect(target.getAttribute('href')).toBe('/servers/srvA/bindings?focus=b1')
     expect(target.closest('tr')?.textContent).toContain('Alpha')
     expect(target.textContent).toContain(kind === 'people' ? 'alex' : '123')
     fireEvent.click(screen.getByRole('button', { name: /Details|详情/ }))
@@ -231,18 +268,21 @@ test('a second binding save uses the first PUT response while its refresh is pen
 test('chat relay renders the correct server and chat endpoints', async () => {
   mock({
     chats: [group],
-    sync: [
+    'routes/topology': {revision:0, policy:{}, routes: [
       {
-        id: 'relay',
+        type:'message',enabled:true,id: 'relay',
         serverId: 'srvA',
         adapterId: 'bot',
         groupId: '100',
         state: 'offline',
         direction: 'social2mc',
       },
-    ],
+    ]},
   })
-  const { container } = render(<Sync servers={servers} />)
+  // jsdom does not implement SVG text measurement used for edge labels.
+  Object.defineProperty(SVGElement.prototype,'getBBox',{configurable:true,value:()=>new DOMRect(0,0,60,16)})
+  history.replaceState(null,'','/#/routes?view=messages')
+  const { container } = render(<Routes servers={servers} />)
   await screen.findByText(/Alpha ← Main/)
   expect(container.querySelector('[marker-start]')).toBeTruthy()
   expect(container.querySelector('[marker-end]')).toBeNull()

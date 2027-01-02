@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"strings"
 	"time"
 )
 
@@ -93,8 +94,33 @@ func (s *Store) Observe(ctx context.Context, v model.Observation) error {
 		return nil
 	}
 	v.Seen = time.Now().UTC()
-	k := fmt.Sprintf("%x", sha256.Sum256([]byte(v.Platform+"\x00"+v.PeerType+"\x00"+v.PeerID+"\x00"+v.Identity)))
-	return s.WriteState(ctx, "observation", owner, k, v, false)
+	return s.WriteState(ctx, "observation", owner, observationKey(v), v, false)
+}
+
+func observationKey(v model.Observation) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(v.Platform+"\x00"+v.PeerType+"\x00"+v.PeerID+"\x00"+v.Identity)))
+}
+
+// BoundPlayerName uses the oldest binding, as for templates. The binding's
+// display_name is the social nickname, never a Minecraft player name.
+func (s *Store) BoundPlayerName(ctx context.Context, serverID, platform, accountID string) (string, bool, error) {
+	identity, _, bound, err := s.ServerPlayerBindingForAccount(ctx, serverID, platform, accountID)
+	if err != nil || !bound {
+		return "", bound, err
+	}
+	var player model.Observation
+	key := observationKey(model.Observation{Identity: identity})
+	if err := s.State(ctx, "observation", serverID, key, &player); err != nil {
+		return "", true, err
+	}
+	if player.ServerID == serverID && player.Identity == identity && player.Name != "" {
+		return player.Name, true, nil
+	}
+	name, ok := strings.CutPrefix(identity, "name:")
+	if !ok {
+		return "", true, nil
+	}
+	return name, true, nil
 }
 func (s *Store) Observations(ctx context.Context) ([]model.Observation, error) {
 	rows, e := s.db.QueryContext(ctx, `SELECT payload FROM workspace_state WHERE category='observation'`)
@@ -194,7 +220,7 @@ func (s *Store) LinkedServers(ctx context.Context, a, kind, peer string) ([]stri
 
 // SaveRelayWithLink never replaces permissions on a concurrently created link.
 func (s *Store) SaveRelayWithLink(ctx context.Context, sid, adapter, group string, item Record) (Record, error) {
-	if item.Kind != "sync-rules" || group == "" || len(group) > 128 {
+	if item.Kind != "routes" || group == "" || len(group) > 128 {
 		return item, errors.New("invalid relay")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

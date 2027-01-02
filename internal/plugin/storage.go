@@ -157,8 +157,89 @@ type Host struct {
 	Player       PlayerAPI
 	Binding      BindingAPI
 	Query        QueryAPI
+	Route        RouteAPI
+	Server       ServerAPI
+	Adapter      AdapterAPI
+	Logs         LogsAPI
 }
 type Logger interface{ Log(level, message string) }
+
+// RouteAPI 提供当前服务器相关的路由/连接配置只读视图。实现必须按服务器作用域过滤
+// 并移除凭据字段，脚本不能通过参数读取其他服务器的拓扑。
+type RouteAPI interface {
+	List(context.Context, string) ([]map[string]any, error)
+}
+
+// ServerAPI 暴露当前服务器的状态与受控生命周期操作。实现只能作用于传入的
+// serverID（由宿主注入），不能接受脚本指定的其他服务器。
+type ServerAPI interface {
+	Status(context.Context, string) (map[string]any, error)
+	Start(context.Context, string) (map[string]any, error)
+	Stop(context.Context, string) (map[string]any, error)
+	Restart(context.Context, string) (map[string]any, error)
+	Console(context.Context, string, string) (map[string]any, error)
+	SendChat(context.Context, string, string) error
+	RunCommand(context.Context, string, string, string) (map[string]any, error)
+	// Backup 异步创建停服备份；Backups 返回备份列表；Restore 异步恢复指定备份。
+	Backup(context.Context, string) (map[string]any, error)
+	Backups(context.Context, string) ([]map[string]any, error)
+	Restore(context.Context, string, string) (map[string]any, error)
+	// Config/UpdateConfig 读写托管服务器运行配置（内存、JVM 参数等）；
+	// Upgrade 按上游版本目录中的构建 ID 异步升级核心。
+	Config(context.Context, string) (map[string]any, error)
+	UpdateConfig(context.Context, string, int, int, []string) (map[string]any, error)
+	Upgrade(context.Context, string, string, string, string) (map[string]any, error)
+	// Delete 异步删除当前托管服务器（可选是否删除目录）；Install 按给定版本与
+	// 运行参数创建并安装新的托管服务器，返回后台任务 ID。
+	Delete(context.Context, string, bool) (map[string]any, error)
+	Install(context.Context, map[string]any) (map[string]any, error)
+	// Files/ReadFile/WriteFile 浏览与编辑当前托管服务器的文本文件；
+	// Modules/SetModuleEnabled/DeleteModule 管理 plugins 或 mods 目录；
+	// Bridge 返回只读 Bridge 聚合快照。
+	Files(context.Context, string, string) (map[string]any, error)
+	ReadFile(context.Context, string, string) (map[string]any, error)
+	WriteFile(context.Context, string, string, string) (map[string]any, error)
+	Modules(context.Context, string, string) ([]map[string]any, error)
+	SetModuleEnabled(context.Context, string, string, string, bool) (map[string]any, error)
+	DeleteModule(context.Context, string, string, string) error
+	Bridge(context.Context, string, bool) (map[string]any, error)
+	// LockBackup/DeleteBackup/SetBackupRetention 管理当前托管服务器的备份。
+	LockBackup(context.Context, string, string, bool) (map[string]any, error)
+	DeleteBackup(context.Context, string, string) error
+	SetBackupRetention(context.Context, string, int) (map[string]any, error)
+}
+
+// LogsAPI 提供当前服务器作用域的运行日志只读查询。实现必须固定使用宿主
+// 注入的 serverID，不允许脚本传入其他服务器 ID。
+type LogsAPI interface {
+	Query(context.Context, string, map[string]any) (map[string]any, error)
+}
+
+// AdapterAPI 暴露与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理能力。实现必须
+// 校验适配器或会话与当前服务器的关联，禁止读取或操作无关会话。
+type AdapterAPI interface {
+	List(context.Context, string) ([]map[string]any, error)
+	Groups(context.Context, string, string) ([]map[string]any, error)
+	Members(context.Context, string, string, string) ([]map[string]any, error)
+	Send(context.Context, string, string, string, string, string) (string, error)
+	Recall(context.Context, string, string, string, string, string) error
+	Info(context.Context, string, string, string, string) (map[string]any, error)
+	Friends(context.Context, string, string) ([]map[string]any, error)
+	OneBot(context.Context, string, string, string, map[string]any) (map[string]any, error)
+	// Start/Stop/Restart 异步控制已关联适配器的连接；Test 同步验证连接参数。
+	Start(context.Context, string, string) (map[string]any, error)
+	Stop(context.Context, string, string) (map[string]any, error)
+	Restart(context.Context, string, string) (map[string]any, error)
+	Test(context.Context, string, string) (map[string]any, error)
+	// QQ 官方 Bot 扩展消息：Markdown、富媒体、图文卡片与 URL 媒体上传。
+	SendMarkdown(context.Context, string, string, string, string, string, string) (string, error)
+	SendMedia(context.Context, string, string, string, string, string, string) (string, error)
+	SendCard(context.Context, string, string, string, string, map[string]any, string) (string, error)
+	UploadMedia(context.Context, string, string, string, string, int, string) (map[string]any, error)
+	// QQAction 执行 QQ 官方 Bot 高级管理动作（频道成员/权限/表情表态/私信/
+	// Embed/Ark/媒体上传等），动作白名单与参数校验在适配器层完成。
+	QQAction(context.Context, string, string, string, map[string]any) (any, error)
+}
 type ConfigAPI interface {
 	Get(context.Context, string) (json.RawMessage, error)
 	Set(context.Context, string, json.RawMessage) error

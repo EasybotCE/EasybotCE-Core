@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Input, Select, Tag, Pagination, Drawer, Button } from 'antd'
 import { useText, useData, Load, Blank, date, id, type Server, type Servers } from './common'
+import { serverHref } from './serverRoutes'
 type Profile = {
   key: string
   name: string
@@ -58,7 +59,7 @@ export default function Directory({
   const t = useText(),
     players = kind === 'players',
     people = kind === 'people',
-    params = new URLSearchParams(location.hash.split('?')[1]),
+    params = new URLSearchParams(server ? location.search : location.hash.split('?')[1]),
     selected = params.get('profile')
   const [, redraw] = useState(0)
   const filters = new URLSearchParams(params)
@@ -75,7 +76,8 @@ export default function Directory({
     }
     if (value) params.set(key, value)
     else params.delete(key)
-    history.replaceState(null, '', location.hash.split('?')[0] + '?' + params)
+    const path = server ? location.pathname : location.hash.split('?')[0]
+    history.replaceState(null, '', path + (params.size ? '?' + params : ''))
     redraw((v) => v + 1)
   }
   const profile = query.data?.items.find((p) => p.key === selected)
@@ -101,7 +103,7 @@ export default function Directory({
       : p.online[s]
         ? t('在线', 'Online')
         : t('离线', 'Offline')
-  const bindingLink = (b: Binding) => '#/servers/' + id(b.serverId) + '/bindings?focus=' + id(b.id)
+  const bindingLink = (b: Binding) => serverHref(b.serverId, 'bindings') + '?focus=' + id(b.id)
   const target = (b: Binding) =>
     players
       ? [b.platformType, b.displayName, b.accountId].filter(Boolean).join(' · ')
@@ -258,7 +260,7 @@ export default function Directory({
                     <span>
                       {label(s)} · {status(profile, s)}
                     </span>
-                    <a href={'#/servers/' + id(s) + '/lists?player=' + id(profile.identity)}>
+                    <a href={serverHref(s, 'lists') + '?player=' + id(profile.identity)}>
                       {t('访问控制', 'Access rules')}
                     </a>
                   </div>
@@ -271,13 +273,13 @@ export default function Directory({
                 profile.visits.map((v, i) => (
                   <div key={i} className="line">
                     {v.serverId ? (
-                      <a href={'#/servers/' + id(v.serverId) + '/players?q=' + id(profile.identity)}>
+                      <a href={serverHref(v.serverId, 'players') + '?q=' + id(profile.identity)}>
                         {label(v.serverId)} · {v.name}
                       </a>
                     ) : v.peerType === 'private' ? (
                       v.peerId
                     ) : (
-                      <a href={'#/groups/' + [v.adapterId, v.peerType, v.peerId].map(id).join('/')}>
+                      <a href={'/#/groups/' + [v.adapterId, v.peerType, v.peerId].map(id).join('/')}>
                         {v.peerType} · {v.peerId}
                       </a>
                     )}

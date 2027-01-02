@@ -20,6 +20,7 @@ import {
   type Servers,
   type Server,
 } from './common'
+import { serverHref } from './serverRoutes'
 
 type Usage = { used: number; total: number }
 type Sample = {
@@ -211,7 +212,7 @@ export default function Dashboard({ servers }: { servers: Servers }) {
               <Panel title={t('连接状态', 'Connections')}>
                 <div className="line">
                   <h3>{t('服务器', 'Servers')}</h3>
-                  <a href="#/servers">
+                  <a href="/servers">
                     {t('管理', 'Manage')} <RightOutlined />
                   </a>
                 </div>
@@ -220,7 +221,7 @@ export default function Dashboard({ servers }: { servers: Servers }) {
                     list.length ? (
                       list.map((v) => (
                         <div className="line" key={v.id}>
-                          <a href={'#/servers/' + id(v.id)}>{v.name}</a>
+                          <a href={serverHref(v.id)}>{v.name}</a>
                           <Status online={v.bridge?.state === 'online'} />
                         </div>
                       ))

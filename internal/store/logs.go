@@ -62,6 +62,13 @@ func (s *Store) ListLogs(ctx context.Context, filter LogFilter) ([]model.LogEntr
 		where = append(where, "level=?")
 		args = append(args, filter.Level)
 	}
+	if len(filter.Levels) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(filter.Levels)), ",")
+		where = append(where, "level IN ("+placeholders+")")
+		for _, level := range filter.Levels {
+			args = append(args, level)
+		}
+	}
 	if filter.Component != "" {
 		where = append(where, "component=?")
 		args = append(args, filter.Component)

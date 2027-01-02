@@ -199,7 +199,7 @@ func (s *server) serverGroups(w http.ResponseWriter, r *http.Request) {
 		Cleanup  bool     `json:"cleanupReferenced,omitempty"`
 	}
 	sid := r.PathValue("serverId")
-	rules, err := s.store.List(r.Context(), "sync-rules")
+	rules, err := s.store.List(r.Context(), "routes")
 	if err != nil {
 		writeStoreError(w, err)
 		return

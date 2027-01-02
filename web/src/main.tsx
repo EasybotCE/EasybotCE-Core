@@ -29,6 +29,7 @@ import {
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  MoonFilled,
   MoonOutlined,
   PictureOutlined,
   RobotOutlined,
@@ -42,13 +43,17 @@ import { useTranslation } from 'react-i18next'
 import icon from '../../assets/icon.svg'
 import { preference, api, go, id, Load, PagePath, PageBoundary, useData, useText, type Server } from './common'
 import Dashboard from './Dashboard'
+import { legacyServerPath, serverPageLabels } from './serverRoutes'
 import './style.css'
-const Sync = lazy(() => import('./Sync'))
+const Routes = lazy(() => import('./Routes'))
 const Directory = lazy(() => import('./Directory'))
 const Servers = lazy(() => import('./Servers'))
 const Assets = lazy(() => import('./Assets'))
 const Adapters = lazy(() => import('./Adapters'))
 const Logs = lazy(() => import('./Logs'))
+const AiModels = lazy(() => import('./AiModels'))
+const AiChats = lazy(() => import('./AiChats'))
+const AiSkills = lazy(() => import('./AiSkills'))
 
 function media(query: string) {
   return matchMedia(query).matches
@@ -81,7 +86,8 @@ function Preferences({ mode, setMode }: { mode: string; setMode: (mode: string) 
   const modes = [
     { key: 'system', label: t('跟随系统', 'System'), icon: <DesktopOutlined /> },
     { key: 'light', label: t('浅色', 'Light'), icon: <SunOutlined /> },
-    { key: 'dark', label: t('深色', 'Dark'), icon: <MoonOutlined /> },
+    { key: 'dark', label: t('暗黑', 'Dark'), icon: <MoonOutlined /> },
+    { key: 'oled', label: t('深色 OLED', 'OLED Dark'), icon: <MoonFilled /> },
   ]
   return (
     <div className="preferences">
@@ -202,7 +208,14 @@ function Login({ enter }: { enter: () => void }) {
   )
 }
 
-function Shell({ logout }: { logout: () => void }) {
+function route() {
+  if (location.pathname === '/servers' || location.pathname.startsWith('/servers/')) {
+    return location.pathname.slice(1).replace(/\/$/, '')
+  }
+  return location.hash.slice(2) || 'dashboard'
+}
+
+function Shell({ logout, dark }: { logout: () => void; dark: boolean }) {
   const t = useText(),
     { message } = App.useApp()
   const servers = useData<Server[]>('servers', 10000)
@@ -210,11 +223,12 @@ function Shell({ logout }: { logout: () => void }) {
   const [fold, collapse] = useState(false),
     [drawer, show] = useState(false)
   const reloadServers = servers.reload
-  const route = () => location.hash.slice(2) || 'dashboard'
   const [path, set] = useState(route)
   useEffect(() => {
     const change = () => {
-      if (['groups', 'sync'].includes(route().split(/[/?]/)[0])) reloadServers()
+      const legacy = legacyServerPath(location.hash)
+      if (legacy) return location.replace(legacy)
+      if (['groups', 'routes'].includes(route().split(/[/?]/)[0])) reloadServers()
       set(route())
       show(false)
       window.scrollTo(0, 0)
@@ -229,11 +243,19 @@ function Shell({ logout }: { logout: () => void }) {
     params.delete('page')
     location.replace('#/players?' + params)
   }, [path])
-  const [page, sid] = path.split('?')[0].split('/')
+  const [rawPage, sid, section = 'overview'] = path.split('?')[0].split('/')
+  // 旧的一级“AI 运维”入口指向二级菜单中的 AI 运维页。
+  const page = rawPage === 'ai' ? 'ai-ops' : rawPage
+  const serverDetail = page === 'servers' && !!sid
+  const drawerNavigation = mobile || serverDetail
   const selected = page === 'servers' && sid ? page + '/' + sid : page
   const labels: Record<string, string> = {
     dashboard: t('仪表盘', 'Dashboard'),
-    ai: t('AI 运维', 'AI operations'),
+    ai: t('AI', 'AI'),
+    'ai-models': t('AI 模型配置', 'AI model settings'),
+    'ai-chat': t('AI 对话', 'AI chat'),
+    'ai-ops': t('AI 运维', 'AI operations'),
+    'ai-skills': t('Skill 配置', 'Skills'),
     templates: t('图片模板', 'Image templates'),
     renderer: t('渲染器', 'Renderer'),
     market: t('模板市场', 'Template market'),
@@ -243,7 +265,7 @@ function Shell({ logout }: { logout: () => void }) {
     adapters: t('适配器', 'Adapters'),
     accounts: t('账号', 'Accounts'),
     groups: t('群聊管理', 'Group chats'),
-    sync: t('互通', 'Chat relay'),
+    routes: t('路由', 'Routing'),
     data: t('数据中心', 'Data center'),
     players: t('玩家档案', 'Player profiles'),
     people: t('社交账号', 'Social accounts'),
@@ -268,7 +290,7 @@ function Shell({ logout }: { logout: () => void }) {
   })
   const items: MenuProps['items'] = [
     item('dashboard', <DashboardOutlined />),
-    { ...soon('ai'), icon: <RobotOutlined /> },
+    item('ai', <RobotOutlined />, [item('ai-models'), item('ai-chat'), soon('ai-ops'), item('ai-skills')]),
     item('templates', <PictureOutlined />, [item('renderer'), soon('market')]),
     item('extensions', <AppstoreOutlined />, [item('plugins'), soon('store')]),
     item('adapters', <ApiOutlined />, [item('accounts'), item('groups')]),
@@ -280,7 +302,7 @@ function Shell({ logout }: { logout: () => void }) {
         icon: <i className={'dot ' + s.bridge?.state} />,
       })),
     ]),
-    item('sync', <ApartmentOutlined />),
+    item('routes', <ApartmentOutlined />),
     item('data', <DatabaseOutlined />, [item('players'), item('people')]),
     item('logs', <FileTextOutlined />),
   ]
@@ -290,7 +312,7 @@ function Shell({ logout }: { logout: () => void }) {
   )?.key
   const nav = (
     <div className="nav">
-      <Brand compact={!mobile && fold} />
+      <Brand compact={!drawerNavigation && fold} />
       <Menu
         key={page}
         items={items}
@@ -305,7 +327,7 @@ function Shell({ logout }: { logout: () => void }) {
                 .map((i) => String(i?.key))
         }
         onClick={(e) => {
-          go(e.key)
+          go(e.key.startsWith('servers/') ? e.key + '/overview' : e.key)
           show(false)
         }}
       />
@@ -323,17 +345,22 @@ function Shell({ logout }: { logout: () => void }) {
         }}
         icon={<LogoutOutlined />}
       >
-        {(mobile || !fold) && t('退出登录', 'Sign out')}
+        {(drawerNavigation || !fold) && t('退出登录', 'Sign out')}
       </Button>
     </div>
   )
-  const title = (current && current.name) || labels[page] || labels.dashboard
+  let title = (current && current.name) || labels[page] || labels.dashboard
+  if (current && section !== 'overview') {
+    const titles: Record<string, string> = serverPageLabels(t)
+    title = Object.hasOwn(titles, section) ? titles[section] : t('页面不存在', 'Page not found')
+  }
+  const documentTitle = current && section !== 'overview' ? title + ' · ' + current.name : title
   useEffect(() => {
-    document.title = title + ' · EasybotCE'
-  }, [title])
+    document.title = documentTitle + ' · EasybotCE'
+  }, [documentTitle])
   return (
     <Layout className="shell">
-      {mobile ? (
+      {drawerNavigation ? (
         <Drawer
           placement="left"
           styles={{ body: { padding: 0 } }}
@@ -345,7 +372,7 @@ function Shell({ logout }: { logout: () => void }) {
           {nav}
         </Drawer>
       ) : (
-        <Layout.Sider theme="light" width={225} collapsedWidth={70} collapsed={fold}>
+        <Layout.Sider theme={dark ? 'dark' : 'light'} width={225} collapsedWidth={70} collapsed={fold}>
           {nav}
         </Layout.Sider>
       )}
@@ -354,13 +381,13 @@ function Shell({ logout }: { logout: () => void }) {
           <Button
             type="text"
             aria-label={t('切换导航', 'Toggle navigation')}
-            icon={mobile || fold ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            onClick={() => (mobile ? show(true) : collapse(!fold))}
+            icon={drawerNavigation || fold ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={() => (drawerNavigation ? show(true) : collapse(!fold))}
           />
-          <b>{title}</b>
+          {serverDetail ? <h1>{title}</h1> : <b>{title}</b>}
         </Layout.Header>
         <Layout.Content>
-          <div className="workspace" key={page === 'servers' ? selected : path.split('?')[0]}>
+          <div className="workspace" key={path.split('?')[0]}>
             <PageBoundary>
               {!(current || (page === 'groups' && sid)) && (
                 <PagePath
@@ -372,14 +399,20 @@ function Shell({ logout }: { logout: () => void }) {
                 />
               )}
               <Suspense fallback={<Spin />}>
-                {page === 'bindings' ? (
+                {page === 'ai-models' ? (
+                  <AiModels />
+                ) : page === 'ai-chat' ? (
+                  <AiChats />
+                ) : page === 'ai-skills' ? (
+                  <AiSkills />
+                ) : page === 'bindings' ? (
                   <Spin />
-                ) : page === 'sync' ? (
-                  <Sync servers={servers} />
+                ) : page === 'routes' ? (
+                  <Routes servers={servers} />
                 ) : page === 'players' || page === 'people' ? (
                   <Directory kind={page} servers={servers} />
                 ) : page === 'servers' ? (
-                  <Servers servers={servers} sid={sid} />
+                  <Servers servers={servers} sid={sid} section={section} />
                 ) : page === 'logs' ? (
                   <Logs servers={servers} />
                 ) : page === 'accounts' || page === 'groups' ? (
@@ -404,7 +437,8 @@ function Root() {
   const { i18n } = useTranslation()
   const [mode, setMode] = useState(preference('mode') || 'system')
   const darkSystem = useMedia('(prefers-color-scheme: dark)')
-  const dark = mode === 'dark' || (mode === 'system' && darkSystem)
+  const oled = mode === 'oled'
+  const dark = oled || mode === 'dark' || (mode === 'system' && darkSystem)
   const [signed, set] = useState<boolean>()
   const session = useData<{ authenticated: boolean }>('auth/session')
   useEffect(() => {
@@ -414,8 +448,8 @@ function Root() {
   }, [])
   useEffect(() => {
     document.documentElement.lang = i18n.language
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-  }, [dark, i18n.language])
+    document.documentElement.dataset.theme = oled ? 'oled' : dark ? 'dark' : 'light'
+  }, [oled, dark, i18n.language])
   return (
     <ConfigProvider
       button={{ autoInsertSpace: false }}
@@ -426,14 +460,19 @@ function Root() {
           colorPrimary: '#6055e8',
           borderRadius: 8,
           fontFamily: '"Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif',
-          colorBgLayout: dark ? '#111520' : '#f5f7fc',
-          colorBgContainer: dark ? '#1b2030' : '#fff',
+          colorBgLayout: oled ? '#000' : dark ? '#0f0f0f' : '#f3f5fb',
+          colorBgContainer: oled ? '#0d0d0d' : dark ? '#1b1b1b' : '#fff',
+          colorBgElevated: oled ? '#141414' : dark ? '#232323' : '#fff',
+          colorFillAlter: oled ? '#141414' : dark ? '#232323' : '#f0f2f9',
+          colorFillTertiary: oled ? '#141414' : dark ? '#232323' : '#f0f2f9',
+          colorBorder: oled ? '#1c1c1c' : dark ? '#2a2a2a' : '#dfe3ef',
+          colorBorderSecondary: oled ? '#141414' : dark ? '#232323' : '#eef0f7',
           controlHeight: 35,
         },
         components: {
           Menu: {
             itemHeight: 44,
-            itemSelectedBg: dark ? '#343062' : '#eeedff',
+            itemSelectedBg: oled ? '#1a162e' : dark ? '#2b2742' : '#eceafe',
             itemSelectedColor: dark ? '#b9b3ff' : '#5042d7',
           },
           Button: { primaryShadow: 'none' },
@@ -445,7 +484,7 @@ function Root() {
         <Load query={session}>
           {(s) =>
             (signed ?? s.authenticated) ? (
-              <Shell logout={() => set(false)} />
+              <Shell logout={() => set(false)} dark={dark} />
             ) : (
               <Login enter={() => set(true)} />
             )
@@ -455,4 +494,6 @@ function Root() {
     </ConfigProvider>
   )
 }
-createRoot(document.getElementById('root')!).render(<Root />)
+const legacy = legacyServerPath(location.hash)
+if (legacy) location.replace(legacy)
+else createRoot(document.getElementById('root')!).render(<Root />)

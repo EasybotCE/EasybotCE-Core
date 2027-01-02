@@ -20,7 +20,7 @@
 | [DEVELOP_REVIEW_FIXES.md](DEVELOP_REVIEW_FIXES.md) | 历史记录 | 指定基线版本的代码审查修复对照 |
 | [ASSET_RUNTIME.md](ASSET_RUNTIME.md) | 当前契约 | 图片模板和脚本插件清单、权限表、运行环境与兼容验证矩阵 |
 | [TEMPLATE_DEVELOPMENT.md](TEMPLATE_DEVELOPMENT.md) | 当前指南 | 图片模板开发：包结构、渲染上下文、资源限制、发布与调试 |
-| [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) | 当前指南 | 插件开发：包结构、十项权限、宿主 API、事件命令页面与调试 |
+| [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) | 当前指南 | 插件开发：包结构、十四项权限、宿主 API、事件命令页面与调试 |
 | [术语表.md](术语表.md) | 当前 | 管理台命名、状态口径与服务/依赖术语 |
 | [管理台设计总览.md](管理台设计总览.md) | 当前 | 新管理台信息架构、技术选型与状态边界汇总 |
 | [SERVER_INTEGRATION.md](SERVER_INTEGRATION.md) | 设计契约 | Core 对接外部 `server` 服务的边界（仅 Core 视角） |

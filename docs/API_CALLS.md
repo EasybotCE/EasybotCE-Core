@@ -13,9 +13,9 @@
 
 管理 API 的 JSON 请求使用 `Content-Type: application/json`，请求体最大 1 MiB。除健康检查、登录和会话检查等明确公开的路径外，`/api/v1/*` 需要管理登录 cookie；Bridge 使用单独的服务器令牌，不使用管理 cookie。
 
-写请求（POST、PUT、PATCH、DELETE）携带 Origin 时须与当前请求的协议、主机名和有效端口匹配。HTTP 80 和 HTTPS 443 可省略端口。反代可配置 `EASYBOT_PUBLIC_ORIGIN`，详见[部署说明](开发说明.md#反向代理)。来源不符返回 403。非空请求体须声明 JSON 类型，只有插件导入、模板 ZIP 导入和模板草稿上传使用带 boundary 的 multipart/form-data。类型错误返回 415。
+写请求（POST、PUT、PATCH、DELETE）携带 Origin 时须与当前请求的协议、主机名和有效端口匹配。HTTP 80 和 HTTPS 443 可省略端口。反代可配置 `EASYBOT_PUBLIC_ORIGIN`，详见[部署说明](开发说明.md#反向代理)。来源不符返回 403。非空请求体须声明 JSON 类型；插件导入、模板 ZIP 导入、模板草稿上传、托管模块上传以及适配器媒体上传（`media-file`、`markdown-image`）使用带 boundary 的 multipart/form-data。类型错误返回 415。
 
-启动横幅、`GET /api/v1/health` 返回的 `version` 与 `GET /api/v1/app/info` 的 `data.app.version` 共用带 v 前缀的版本号，开发默认值为 `v0.1.0-dev`。
+启动横幅、`GET /api/v1/health` 返回的 `version` 与 `GET /api/v1/app/info` 的 `data.app.version` 共用带 v 前缀的版本号，开发默认值为 `v0.1.2-dev.0`。
 
 ## 2. 管理 API 登录
 
@@ -74,7 +74,17 @@ curl -b cookies.txt "$BASE/api/v1/servers/<server-record-id>/token"
 curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
 ```
 
-返回 `200 {"serverId":"...","token":"<新令牌>"}`。轮换成功后当前 Bridge 会话立即断开，插件必须改用新令牌重新连接。删除服务器记录使用 `DELETE /api/v1/records/servers/{id}`，同时关闭现有连接。
+返回 `200 {"serverId":"...","token":"<新令牌>"}`。轮换成功后当前 Bridge 会话立即断开，插件必须改用新令牌重新连接。删除服务器前需先移除引用它的路由，包括已停用的连接。删除远程服务器记录使用 `DELETE /api/v1/records/servers/{id}`，同时关闭现有连接。托管服务器必须通过 `DELETE /api/v1/managed-servers/{serverId}` 删除，请求体包含 `{"confirm":true,"deleteFiles":false}`。管理器先停服，只有显式传入 `deleteFiles: true` 才会移除文件。
+
+AI 模型配置拆分为供应商与模型两类记录，复用通用 records API。
+
+- 供应商：`ai-providers` 类型（路径写法 `records?kind=ai-providers`、`records/ai-providers/{id}`）。`detail` 为 JSON 字符串，包含 `provider`（预置 `openrouter` / `gemini` / `xai` / `groq` / `mistral` / `together` / `volcengine` / `minimax` / `qianfan` / `stepfun` / `baichuan` / `fireworks` / `deepinfra` / `perplexity` / `cerebras` 或 `custom`，也兼容 `openai` / `kimi` / `deepseek` / `glm` / `qwen` / `siliconflow` 等其余合法标识）、`baseUrl`、`apiKey`、`apiKeyConfigured`、`clearApiKey`。`baseUrl` 必须是合法的 http(s) 基础地址，不接受查询参数、片段或用户信息；`custom` 仅支持以 `/v1` 结尾的 OpenAI 兼容基础路径（否则返回 400 提示“API 地址仅支持 OpenAI 兼容接口的基础路径（以 /v1 结尾）”），预置供应商按其兼容端点路径校验（如 `/v1`、`/v4`、`/v1beta/openai`、`/v2`、`/v3` 或无路径，格式无效时返回“API 地址格式无效”）。`apiKey` 只写入不回显：列表与创建/更新响应返回 `apiKeyConfigured` 且 `apiKey` 为空；更新时省略或留空 `apiKey` 会保留已保存密钥，传 `clearApiKey: true` 清除密钥。
+- 模型：`ai-models` 类型（路径写法 `records?kind=ai-models`、`records/ai-models/{id}`）。`detail` 为 JSON 字符串，包含 `providerId`（引用 `ai-providers` 记录）、`model`、`systemPrompt`、`temperature`、`topP`、`topK`、`presencePenalty`、`frequencyPenalty`、`stream`、`timeoutSeconds`、`maxRetries`、`noRetryStatusCodes`、`maxTokens`。`providerId` 必须引用已存在的供应商，模型创建后不可修改所属供应商；五项采样参数逐项可选，值为 `null` 表示未启用（不随请求发送、使用提供商默认参数），启用项按各自范围校验；旧字段 `parametersEnabled` 不再使用并被忽略；`maxRetries` 为 `0` 时 `noRetryStatusCodes` 保存为空数组。供应商下仍有模型、或模型被 `ai-chats` 引用时，删除对应记录返回 400。仅保存配置，模型调用运行时尚未实现。
+- 获取可用模型：`GET /api/v1/ai/providers/{id}/models` 使用该供应商已保存的 `baseUrl` 与 `apiKey` 在 Core 后端请求 `{baseUrl}/models`，返回 `200 {"models":["..."]}`（去重、排序）；密钥不会出现在响应中。供应商不存在返回 404；上游请求失败、超时或返回格式无效返回 502 `{"code":"ai_provider_error","message":"..."}`。
+
+AI 对话按群聊配置复用通用 records API 的 `ai-chats` 类型（路径写法 `records?kind=ai-chats`、`records/ai-chats/{id}`）；启用的 Skill 使用 `ai-skills` 记录类型（`records?kind=ai-skills`）。`ai-chats` 的 `detail` 为 JSON 字符串，包含 `adapterId`、`peerType`（`group` / `channel`）、`peerId`、`modelId`（引用 `ai-models` 模型记录）、`systemPrompt`、`systemPromptMode`（`override` / `append`，默认 `append`）、`skills`（Skill 记录 ID 数组）、`messagePrefix`（不超过 30 字符且不含空白，可留空）、`maxContextRounds`（最大上下文轮数：`0` 表示每次对话都是新对话，`-1` 表示无上限，`1–100` 表示保留最近指定轮数，缺省保存为 `10`）以及可选的 `temperature`、`topP`、`topK`、`presencePenalty`、`frequencyPenalty`（仅覆盖项写入，缺失表示沿用模型配置）。同一适配器、会话类型与群号只允许一条 `ai-chats` 记录（并发保存也会被唯一约束拒绝）；`adapterId` 必须指向已存在的适配器，`modelId` 与 `skills` 必须引用已存在的记录，更新时不可修改所属群聊；删除适配器会同步清理该适配器下的 `ai-chats` 记录；被 `ai-chats` 引用的 `ai-models` / `ai-skills` 记录在解除引用前删除会返回 400（供应商下仍有模型时删除 `ai-providers` 同样返回 400）。该接口仅保存配置，模型调用与消息前缀触发运行时尚未实现。Skill 记录 `detail` 见下。
+
+Skill 配置复用通用 records API 的 `ai-skills` 类型（路径写法 `records?kind=ai-skills`、`records/ai-skills/{id}`）。`detail` 为 JSON 字符串，包含 `description`（可选，不超过 500 字符）、`content`（必填，Markdown 正文，1–200000 字符，保存时统一换行为 `\n`）、`source`（`text` 直接粘贴 / `md` 上传 Markdown / `zip` 上传 zip 提取，默认 `text`）与可选的 `fileName`（上传时的原始文件名，不超过 255 字符）；记录 `name` 为 Skill 名称（必填，不超过 80 字符）。上传 `.md` / `.zip` 由管理台在前端解析：`.md` 直接读取并解析可选 YAML frontmatter（`name` / `description`）；`.zip` 自动读取其中的 `SKILL.md` 或最浅层 Markdown 文件，再提交提取后的文本（服务端不保存压缩包二进制）。被 `ai-chats` 引用的 Skill 在解除引用前删除返回 400。仅保存配置，Skill 执行运行时尚未实现。
 
 服务器控制台可执行一条指令（以控制台身份，不经过宿主 shell）：
 
@@ -109,8 +119,18 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `POST /chats/{adapter}/{peer}/preview` | 按已保存策略返回 `{token,items,canRemove}`，同群新预览替换旧预览，五分钟有效 |
 | `POST /chats/{adapter}/{peer}/execute` | `{"token":"...","ids":["..."]}`。仅可提交预览候选人，一次性消费。逐人重读成员、机器人权限、策略、关联和绑定，返回 `removed`、`skipped` 或 `failed` 及原因 |
 | `GET /chats/{adapter}/{peer}/audit` | 最近 200 条策略变更、移除请求与执行结果 |
-| `GET/POST /sync`、`PUT/DELETE /sync/{id}` | 跨群服关系。状态 `ready`、`offline`、`invalid`、`paused`。`recent` 为进程内每条规则最近 20 次转发结果 |
+| `GET/POST /routes`、`PUT/DELETE /routes/{id}` | 消息连接记录。状态 `ready`、`offline`、`invalid`、`paused`。玩家连接及拓扑草稿使用下述 `/routes/topology` 契约 |
+| `GET /routes/topology`、`POST /routes/validate`、`POST /routes/apply` | 读取拓扑及修订号、校验草稿、原子应用草稿。并发修订不一致返回 409 |
+| `GET /routes/events` | 通过管理会话鉴权 WebSocket 每秒推送网关与消息投递状态。重连后客户端应重新读取拓扑快照 |
+| `/gateway/sessions`、`/gateway/history`、`/gateway/captures` | 查看当前会话、会话摘要及经鉴权下载捕获记录。捕获默认关闭，正文另受显式策略控制 |
 | `GET /directory/{players,accounts,bindings}` | 只读，`q`、`serverId`、`bound`、`online`（玩家）、`page`（从 1 开始），返回 `{items,total}`，每页 20 条。档案按服或会话保留最近观测，未知在线状态不计入离线 |
+| `GET /managed-servers/{serverId}/modules/{kind}` | 列出本机托管服务器 `plugins` 或 `mods` 目录中的 `.jar`/`.zip` 文件（含 `.disabled` 项），返回 `{name,directory,enabled,size,modifiedAt,meta?}` 数组；`meta` 为从 `plugin.yml`/`paper-plugin.yml`/`velocity-plugin.json`/`fabric.mod.json`/`quilt.mod.json`/`mods.toml` 解析的 `{id,name,version,description,authors,dependencies,source}`（解析失败时省略）。`kind` 仅接受 `plugins` 或 `mods`；远程接入服务器返回 409 |
+| `POST /managed-servers/{serverId}/modules/{kind}` | 上传插件/模组文件，`multipart/form-data` 字段 `file`。仅允许 `.jar`/`.zip` 及 `.disabled` 形式，单个文件上限 128 MiB；同名文件被原子替换，文件名的路径部分会被丢弃。返回 201 与文件信息。 |
+| `PUT /managed-servers/{serverId}/modules/{kind}/{name}/enabled` | 请求体 `{"enabled":true|false}`。启用/禁用通过增删 `.disabled` 后缀重命名实现，不修改文件内容；目标不存在返回 404，冲突返回 409 |
+| `DELETE /managed-servers/{serverId}/modules/{kind}/{name}` | 删除目录下的单个插件/模组文件，成功返回 204。拒绝目录、符号链接、路径穿越与未知扩展名。文件变更在服务端重启后生效 |
+| `GET /managed-servers/{serverId}/files?path=` | 列出托管服务器根目录或子目录（`path` 为相对路径，空为根）；返回 `{path,entries:[{name,path,isDir,size,modifiedAt}]}`，目录优先排序，跳过符号链接。远程接入服务器返回 409 |
+| `GET /managed-servers/{serverId}/files/content?path=` | 读取允许在线编辑的 UTF-8 文本配置，返回 `{path,size,content,modifiedAt}`；扩展名白名单与 512 KiB 限制，二进制/过大文件返回 409 |
+| `PUT /managed-servers/{serverId}/files/content` | 请求体 `{path,content}`，原子写入已有或新建文本文件（同目录临时文件后重命名）；仅允许白名单扩展名、合法 UTF-8 与不超过 512 KiB；运行中保存需重启生效 |
 
 保留条件示例。`any` 和 `all` 可以包含服务器及子条件，嵌套最多五层。`atLeast` 只计算所选服务器。任一被引用的关联失效时暂停清理。
 
@@ -131,6 +151,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 - [OneBot 11](https://github.com/botuniverse/onebot-11/blob/master/api/public.md) 使用数字 `group_id` 与 `user_id`。预览调用 `get_group_member_list`，执行前分别用 `get_group_member_info` 和 `no_cache:true` 复查机器人和成员。移除使用 `set_group_kick`，`reject_add_request:false`。标准没有通用机器人标记，保护本机已识别账号及协议端标记的机器人，其余请加入豁免。
 - [QQ 官方群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 使用 OpenID 和游标分页。列表及详情需白名单（11253）。[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) 必须明确授权 `remove_member`。[移除接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html) 每次提交一人，便于核对回执。40103011 表示管理端未启用，40103012 表示群主未授权。平台限流时不自动重试移除。
 - [Satori](https://satori.chat/zh-CN/introduction.html) 为后续协议参考，当前未接入。
+- 消息撤回、群/频道信息、OneBot 常用动作以及 QQ 官方 Bot Markdown/富媒体/图文卡片消息和 URL 媒体上传，既可通过管理 HTTP 接口调用（见路由索引中的 `/api/v1/adapter/{id}/recall`、`/info`、`/friends`、`/onebot`、`/group-ban`、`/group-kick`、`/send-markdown`、`/send-media`、`/send-card`、`/upload-media`），也可通过插件宿主 `adapter` 权限调用；细节和限制见 [社交接入说明](SOCIAL_STAGE.md#扩展管理与协议适配动作) 与 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理)。
 
 ### 旧命令迁移
 
@@ -142,20 +163,20 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `POST /api/v1/commands/unassigned/{id}/assign` | 请求包含 `serverId` 和可选的 JSON 字符串 `detail`。省略时校验原配置。成功返回同一 ID 的已停用记录及更新后的时间。服务器或待迁入记录不存在返回 404，校验失败返回 400。 |
 | `DELETE /api/v1/commands/unassigned/{id}` | 请求体为 `{"confirm":true}`。从全局待迁移列表移除并返回 204。迁入和放弃都在同一事务内将原定义记入 `workspace_audit` 的 `legacy-command` 分类。 |
 
-## 4. 配置 Minecraft 与社交群同步
+## 4. 配置 Minecraft 路由
 
 服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。服务器记录中的 `address` 是身份/备注字段，不是 Bridge 拨号目标；Bridge 监听地址、端口、TLS 和路径属于 Core 全局配置。
 
 服务器群/频道与私聊关联使用 `GET /api/v1/servers/{serverId}/groups` 和 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}`，关联上独立保存 linked、enabled、commandsEnabled、allowedCommands。同一会话可以关联多台服务器，各服务器设置互相独立。命令、身份、绑定接口及示例见[服务器作用域契约](SERVER_SCOPE.md)；管理界面在服务器详情中配置这些项目。
 
-聊天转发仍可使用 `sync-rules` 记录关联 Minecraft 服务器与社交群；服务器的命令功能、允许命令及会话开关则由服务器群组关联独立管理。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
+路由页面将玩家数据连接与消息连接分开。玩家连接可声明绕过网关的直连，或通过 Core 网关代理。拓扑只声明连接意图，不会自动配置外部 DNS、防火墙或远程服务器。消息连接使用 `serverId` 和 `targetServerId` 连接服务器，或使用 `serverId`、`adapterId`、`groupId` 连接社交群。服务器的命令功能、允许命令及会话开关仍由服务器群组关联独立管理。
 
 1. 创建并启动可用的社交适配器。
 2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。适配器侧目录只用于发现，不再保存启用或命令开关，群聊自身的保留策略通过独立接口写入。
-3. 使用强类型互通接口。既有 `sync-rules` 记录继续生效。
+3. 读取 `GET /api/v1/routes/topology`，在包含 `revision` 的草稿中编辑连接，再调用 `POST /api/v1/routes/validate` 校验并用 `POST /api/v1/routes/apply` 应用。消息连接默认包含全部已实现事件类别，命令、绑定和管理事件只发送脱敏通知。
 
 ```sh
-curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"serverId":"<server-id>","adapterId":"<adapter-id>","groupId":"<group-id>","enabled":true,"direction":"both","excludePrefixes":["!"]}'   "$BASE/api/v1/sync"
+curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"revision":0,"routes":[{"id":"<route-uuid>","type":"message","serverId":"<server-id>","adapterId":"<adapter-id>","groupId":"<group-id>","enabled":true,"link":true,"direction":"both","excludePrefixes":["!"]}],"layout":{},"policy":{"rate":60,"concurrent":20,"banSeconds":60,"historyDays":30,"hours":24,"mib":1024,"count":1000,"sessionMiB":64}}'   "$BASE/api/v1/routes/validate"
 ```
 
 | 字段 | 说明 |
@@ -163,11 +184,13 @@ curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"serverId":"<serv
 | `serverId` | Minecraft `servers` 记录 ID |
 | `adapterId` | 社交适配器记录 ID |
 | `groupId` | 社交群 ID |
-| `link` | 明确确认时传 true。只在缺少关联时与规则一起新建关联，命令权限关闭。已禁用的关联须回服务器启用 |
+| `link` | 仅在拓扑草稿缺少关联时明确确认建立关联，命令权限关闭。已禁用的关联须回服务器启用 |
 | `excludePrefixes` | 双向过滤的消息前缀数组，至多 32 项，每项至多 128 字节 |
 | `direction` | `both`、`mc2social`（Minecraft 到社交平台）或 `social2mc`（社交平台到 Minecraft）；缺省按 `both` 处理 |
 | `mcFormat` | Minecraft 消息转出模板，支持 `{server}`、`{player}`、`{content}` |
 | `socialFormat` | 社交消息转入模板，支持 `{group}`、`{sender}`、`{content}` |
+
+拓扑成功应用后，Core 向涉及的服务器发布插件事件 `route.applied`（负载含 `revision`、`connections`）；插件可订阅该事件并按需重新调用 `route.list()`。插件当前只读路由配置，不提供插件侧拓扑写入入口。
 
 命令类 Minecraft 聊天事件若标记 `use_command: true`，不会转发到社交平台。双向转发会抑制短时间内的自身回声；社交事件 ID 的去重状态在当前进程内保留，最长 10 分钟。转发依赖对应 Bridge 在线、同步规则启用以及该服务器的会话关联已启用；相关配置 CRUD 成功不等于消息已由真实 Minecraft 插件收发。
 
@@ -341,6 +364,10 @@ Core 回 `platform`、`name`、`uuid` 与 ISO-8601 `time`；未找到绑定时�
 
 管理员通过 `POST /api/v1/servers/{serverId}/console` 请求执行。Core 发出 `player_name`、`command`、`enable_papi`，空 `player_name` 表示游戏控制台。Java 客户端用相同的 `callback_id` 回复 `op:5`、`exec_op:"RUN_COMMAND"`、`success` 和 `text`。回执仅反映插件处理情况，游戏内效果需单独确认。此通道没有命令白名单或独立沙箱。
 
+### `PLACEHOLDER_API_QUERY` 查询
+
+群聊命令的 PAPI 动作通过已鉴权的本服 Bridge 发出 `player_name`、`query_text`、`callback_id`，接收同一 callback 的 `op:5`、`success`、`text`。它不会调用 `RUN_COMMAND`。先执行本服会话与命令权限校验，仅查询管理员在模板中定义的占位符。超时、玩家来源、限额与失败行为见 [命令文档](COMMANDS.md)。
+
 ### 在线黑名单处理
 
 保存访问策略后，Core 仅对新生效的黑名单调用 `PLAYER_LIST`，按 UUID 或 `name:玩家名`精确匹配，复核策略后通过同一连接发送 `UN_BIND_NOTIFY`（`player_name` 和 `kick_message`）。原版 Java Bridge 对此调用 `KickPlayer`，Core 保留绑定记录。切换白名单和重复保存有效黑名单不会批量踢人。
@@ -415,6 +442,19 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `POST /api/v1/adapter/{id}/start`、`stop`、`restart`、`test` | 适配器运行控制与连通测试 |
 | `GET /api/v1/adapter/{id}/status`、`capabilities`、`groups` | 适配器状态、能力和群列表 |
 | `POST /api/v1/adapter/{id}/send` | 发社交消息，body 字段 `messageType`、`peerId`、`message`，可选 `messageId` |
+| `POST /api/v1/adapter/{id}/recall` | 撤回消息，body `{peerType:"group"|"private"|"channel", peerId, messageId}`；OneBot 使用 `delete_msg`，QQ 官方 Bot 按会话类型调用 v2 撤回接口 |
+| `GET /api/v1/adapter/{id}/info?targetType=&targetId=` | 查询信息：`targetType=group`（OneBot `get_group_info` / QQ 群信息）、`guild`（QQ 频道服务器）、`channel`（QQ 子频道详情） |
+| `GET /api/v1/adapter/{id}/friends` | OneBot 11 好友列表（`get_friend_list`） |
+| `POST /api/v1/adapter/{id}/onebot` | 执行 OneBot 11 白名单动作，body `{action, params}`；拒绝白名单外动作（400/409） |
+| `POST /api/v1/adapter/{id}/group-ban` | OneBot 11 群禁言，body `{groupId, userId, duration}`，`duration` 为秒（0–2592000） |
+| `POST /api/v1/adapter/{id}/group-kick` | OneBot 11 移除群成员，body `{groupId, userId, rejectAddRequest?}` |
+| `POST /api/v1/adapter/{id}/send-markdown` | QQ 官方 Bot Markdown 消息，body `{peerType, peerId, content, messageId?}`；`peerType` 为 group/private/channel，`messageId` 为被回复消息 ID |
+| `POST /api/v1/adapter/{id}/send-media` | QQ 官方 Bot 富媒体消息，body `{peerType, peerId, fileInfo, messageId?}`；`fileInfo` 来自上传接口，`peerType` 为 group/private |
+| `POST /api/v1/adapter/{id}/send-card` | QQ 官方 Bot 图文卡片消息，body `{peerType, peerId, card, messageId?}`；`card.type` 为 `tuwen`，`content` 需含 `title`/`description`/`url`/`pic_url`（后两者为 https） |
+| `POST /api/v1/adapter/{id}/upload-media` | QQ 官方 Bot URL 上传媒体，body `{peerType, peerId, fileType, url}`；`fileType` 为 1 图片/2 视频/3 语音/4 文件，返回 `{fileUuid, fileInfo, ttl}` |
+| `POST /api/v1/adapter/{id}/qq` | QQ 官方 Bot 高级管理动作统一入口，body `{action, params}`，返回 `{"result":...}`。支持 QQ 群管理动作：`groupBotState`、`groupAnnounces`、`groupJoinRequests`、`approveGroupJoinRequest`、`joinApprovalStrategies`、`createJoinApprovalStrategy`、`updateJoinApprovalStrategy`、`deleteJoinApprovalStrategy`、`executeJoinApprovalStrategy`、`updateJoinApprovalWhitelist`、`groupBlacklist`、`modifyGroupBlacklist`、`getGroupRestrictChatSetting`、`setGroupRestrictChatSetting`；Markdown 素材：`uploadMarkdownImage`、`markdownImages`、`deleteMarkdownImage`；频道/私信/媒体：`guildMembers`、`guildMember`、`getChannelPermissions`、`setChannelPermissions`、`addReaction`、`removeReaction`、`reactionUsers`、`createDM`、`sendDM`、`deleteDM`、`sendEmbed`、`sendArk`、`sendMediaUrl`、`uploadMediaUrl`、`uploadMediaBinary`、`uploadMediaChunked`；未知动作返回 403。群管理参数：`groupId`，列表支持 `cursor`/`limit`；审批支持 `memberOpenid`、`op`（`approve`/`decline`）、`joinRequestId`、`rejectReason`、`addToMemberBlacklist`；自动审批策略支持 `groupOpenids` 与 `groupIds` 二选一、`isEnable`（on/off）、`expireAt`（RFC3339）、`remark`、`groupAction:{op:add/del,groupOpenids|groupIds}`；策略操作使用 `strategyId`；白名单支持 `op`（add/del）与 `whitelistUsers`；黑名单支持 `op`（`add`/`del`）与 `memberOpenids`；禁言支持 `members:[{op:add/update/del,memberOpenId,muteExpireAt}]`。`uploadMarkdownImage` 支持 `fileName` + `dataBase64`；大图片请使用 `/markdown-image` |
+| `POST /api/v1/adapter/{id}/media-file` | multipart/form-data 上传本地媒体文件并走 QQ 媒体上传：字段 `peerType`、`peerId`、`fileType`、`fileName`、`mode`（`chunked` 默认或 `binary`）、`file`；返回 `{fileUuid, fileInfo, ttl}`。`binary` 限 5 MiB，`chunked` 限 200 MiB |
+| `POST /api/v1/adapter/{id}/markdown-image` | multipart/form-data 上传 QQ 官方 Bot Markdown 素材图片：字段 `file`、可选 `fileName`；仅支持 png/jpeg/gif/webp，单张 ≤10 MiB；返回 `{imageId, url, ttl, previewUrl}`，其中 `url` 为 `qqbot-media://image/v1/<token>`，可直接写入 Markdown 内容。素材列表/删除使用 `/qq` 的 `markdownImages`/`deleteMarkdownImage` |
 | `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道；仅含适配器侧的发现与会话基本资料，不含启用或命令开关 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
@@ -425,7 +465,10 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `/api/v1/servers/{serverId}/groups/*`、`/private-accounts/*` | 服务器独立会话关联、开关与命令范围，详见服务器作用域契约 |
 | `/api/v1/servers/{serverId}/bindings/*` | 服务器绑定管理，详见第 9 节 |
 | `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
-| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`、`component`、`requestId`、`q`、`from`、`to` 分页筛选 |
+| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`（可逗号分隔多个级别，如 `warn,error`）、`component`、`requestId`、`q`、`from`、`to` 分页筛选。非法级别或时间返回 400 |
+| `GET /api/v1/logs/export` | 按与 `/logs` 相同的筛选参数返回 CSV 附件（UTF-8 BOM，表头 `time,level,source,requestId,message`），最多 10000 条，超出时响应头 `X-Easybot-Truncated: true`；合并持久化与内存缓冲记录 |
+| `GET /api/v1/logs/stream` | 实时日志 SSE（`text/event-stream`），按与 `/logs` 相同的筛选参数推送内存缓冲中新增的 `LogEntry` JSON。事件 ID 为日志 ID，重连时通过 `Last-Event-ID` 续传。游标已移出内存时最多重放最近 500 条中的匹配项。每 15 秒发送注释保活，客户端断开后结束。日志页“实时流”开关与筛选预设（浏览器 localStorage）基于本接口与 `/logs` 实现 |
+| `/api/v1/managed-servers/*`、`/api/v1/managed-jobs/*` | 本机托管服务器的安装任务、核心目录、进程启停、控制台、备份、升级与插件/模组文件，详见 [本机托管服务器](MANAGED_SERVERS.md)；模块文件接口见本地工作台接口 |
 | `/api/v1/templates/*` | 图片模板导入、详情、删除、重载、预览、草稿与版本，详见第 11 节 |
 | `/api/v1/render-jobs/{renderId}`、`/image` | 渲染任务诊断与受控 PNG 读取 |
 | `/api/v1/plugins/*`、`/api/v1/plugin-pages/*` | 插件安装、生命周期、详情、日志、事件、权限与页面，详见第 12 节 |
@@ -555,6 +598,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 
 - `grantedPermissions` 必须是插件声明权限的子集，否则返回错误。
 - 未授予的宿主 API 以惰性桩安装，调用无效果。
+- 除 `log/events/config/storage/http/ui/command/player/binding/query` 外，`logs` 权限开放当前服务器的只读日志查询 `logs.query(options)`（按级别/组件/关键词/请求 ID/时间范围/分页，强制使用注入的服务器作用域）；`route`、`server`、`adapter` 权限分别开放只读路由、当前服务器状态与受控生命周期/托管文件与备份管理、与当前服务器关联的 QQ 官方 Bot / OneBot 11 管理接口；接口与限制见 [插件开发指南](PLUGIN_DEVELOPMENT.md#路由服务器生命周期与-qqonebot-管理) 与[日志查询](PLUGIN_DEVELOPMENT.md#日志查询)。插件侧 `server.start/stop/restart/backup/restore/upgrade/delete` 与 `adapter.start/stop/restart` 异步受理，不返回操作完成结果；`server.backups/backups` 可查看备份，`server.lockBackup/deleteBackup/setBackupRetention` 管理备份，`server.config/updateConfig` 读写托管运行配置，`server.files/readFile/writeFile` 与 `server.modules/setModuleEnabled/deleteModule` 管理托管文件与模块，`server.bridge` 返回只读 Bridge 聚合快照，`server.install` 创建并启动托管安装任务并返回 `jobId/serverId`，`adapter.test` 同步返回测试结果；`adapter` 另开放 `sendMarkdown`、`sendMedia`、`sendCard`、`uploadMedia` 及高级动作分发 `qq(adapterId, action, params)`（仅 QQ 官方 Bot，含 QQ 群管理与 Markdown 素材动作，动作见管理 API 的 `/adapter/{id}/qq`）。插件事件新增 `adapter.notice.received`、`adapter.request.received`、`route.applied`、`server.process.started/stopped/failed`，其中 QQ 群通知/入群申请也会按服务器关联投递。托管文件/模块/备份写操作仅限本机托管服务器并受原有路径、扩展名与大小校验约束。
 - `allowedHosts` 归一化为小写并按字母排序；空白名单等于禁止全部网络访问。
 - 服务器必须存在且启用，否则拒绝绑定。
 
@@ -575,6 +619,7 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 - `go test ./internal/bridge` 覆盖鉴权、重复令牌、连接撤销、双向转发、状态与绑定回调。另以原版 Java Bridge 1.7.1、1.7.5、1.7.6 和模拟游戏端在本机验证了协议互通。
 - 尚未由此文档或自动化测试证明：指定 Minecraft 插件成功加载、真实游戏内聊天双向收发、Paper/Spigot/Folia 兼容、公网 WSS、真实命令执行效果及插件侧权限行为。部署后应先用测试服验证，并把 `online` 状态、游戏内消息和服务器日志作为端到端证据。
 - 模板与插件（第 11、12 节）：本机 Edge 已验证入口像素、上下文和进程退出后恢复。插件通过内联 JavaScript 夹具模拟验证，真实包待验收，覆盖命令、事件、页面、存储、两服隔离与禁用后失效。仍未验证：真实平台图片送达（缺 OneBot/QQ 凭据）、渲染并发压测与最低配置、恶意外链/超大文件/死循环的完整对抗测试集。插件为 Goja 同进程运行，不是操作系统级沙箱。
+- 插件宿主的路由/服务器/适配器权限通过 Go 单元测试覆盖服务器作用域、未授权惰性桩、密钥不泄漏、托管与远程生命周期差异、备份/恢复、适配器连接控制以及 QQ/OneBot 管理动作；OneBot 通知/请求事件解析与插件事件投递由 events/adapter 测试覆盖；真实 Minecraft 插件在游戏内调用、托管进程事件联调与真实 QQ/OneBot 账号送达仍需环境验收。
 
 ## 12. 实现位置
 

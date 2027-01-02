@@ -18,6 +18,8 @@ import (
 	"easybot/internal/application/events"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/gateway"
+	"easybot/internal/managedserver"
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
 	"easybot/internal/runtime"
@@ -166,7 +168,7 @@ func Run() (code int) {
 		if err != nil {
 			return plugin.Host{InitError: err}
 		}
-		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New(runtime.PluginLogSource(pluginID, serverID))}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
+		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New(runtime.PluginLogSource(pluginID, serverID))}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query(), Route: pluginBackend.Route(), Server: pluginBackend.Server(), Adapter: pluginBackend.Adapter(), Logs: pluginBackend.Logs()}
 	}
 	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), hostFactory, db)
 	if err != nil {
@@ -185,6 +187,32 @@ func Run() (code int) {
 		logs.New(runtime.PluginLogSource(pluginID, serverID)).Error("插件实例运行失败", "error", err)
 	})
 	defer pluginManager.Close()
+	managedServers, err := managedserver.New(filepath.Join(assetDir, "servers"), db, logs.New("managed-server"))
+	if err != nil {
+		logger.Error("托管服务器管理器初始化失败", "error", err)
+		return 1
+	}
+	// 托管进程状态变化以服务器作用域事件通知插件；订阅与授权仍由插件事件总线控制。
+	managedServers.SetProcessObserver(func(event managedserver.ProcessEvent) {
+		eventType := "server.process." + event.State
+		payload, marshalErr := json.Marshal(map[string]any{"state": event.State, "pid": event.PID, "error": event.Error, "at": event.At})
+		if marshalErr != nil {
+			return
+		}
+		_, _ = pluginManager.Events().Publish(ctx, plugin.EventEnvelope{
+			ID:         fmt.Sprintf("%s-%d", eventType, time.Now().UnixNano()),
+			Type:       eventType,
+			ServerID:   event.ServerID,
+			OccurredAt: event.At,
+			Source:     "managed",
+			Payload:    json.RawMessage(payload),
+		})
+	})
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		managedServers.Shutdown(shutdownCtx)
+	}()
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
 	handlers.SetExtensionPublisher(pluginManager.Events())
@@ -198,25 +226,30 @@ func Run() (code int) {
 	// the online player list. The player list comes from a bridge snapshot and is
 	// best-effort, so a disconnected server still renders a template.
 	snapshots := application.NewBridgeSnapshots(db, bridges, bridgeInfo)
+	pluginLogService := application.NewLogs(db, logs, writer)
 	renderContext := application.StoreRenderContextProvider{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}}
-	pluginBackend = application.PluginHostBackend{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}}
+	pluginBackend = application.PluginHostBackend{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}, Routes: db, ServerRecords: db, Bridges: bridges, Managed: managedServers, Adapters: adapters, Snapshots: snapshots, LogQuery: pluginLogService, Logger: logs.New("plugin")}
 	if err := pluginManager.StartEnabled(ctx); err != nil {
 		logger.Error("插件恢复启动失败", "error", err)
 	}
 	commands := application.NewCommands(db, adapters, logs.New("commands"))
+	commands.SetPlaceholderResolver(bridges)
 	commands.SetExtensionPublisher(pluginManager.Events())
 	commands.SetPluginCommands(pluginManager)
 	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter")), renderContext))
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)
 	router := bridge.NewRouter(db, bridges, adapters, bridgeLogger)
+	commands.SetGameExecutor(application.ServerGame{DB: db, Bridge: bridges, Local: managedServers}, router.CommandEvent)
 	handlers.Connect(adapters, router)
 	if err := adapters.StartEnabled(ctx); err != nil {
 		logger.Error("适配器初始化失败", "error", err)
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
+	gw := gateway.New(db.SaveGatewaySession, assetDir)
+	defer gw.Close()
+	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Gateway: gw, Router: router, Host: monitor, Download: download, Templates: templateService, Renderer: renderer, Plugins: pluginManager, ManagedServers: managedServers}, writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),

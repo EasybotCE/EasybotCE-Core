@@ -23,6 +23,8 @@ type LogFilter struct {
 	ServerID  string
 	AdapterID string
 	Level     string
+	// Levels 支持一次筛选多个级别（OR）；Level 保留单值兼容。
+	Levels    []string
 	Component string
 	RequestID string
 	Query     string

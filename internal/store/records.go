@@ -5,6 +5,7 @@ import (
 
 	"database/sql"
 	"easybot/internal/model"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -241,6 +242,9 @@ func (s *Store) ServerRevision() uint64 { return s.serverRevision.Load() }
 func (s *Store) ConfigRevision() uint64 { return s.configRevision.Load() }
 
 func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
+	if item.Kind == "ai-chats" {
+		return s.saveAIChat(ctx, item)
+	}
 	saved, err := s.saveRecord(ctx, s.db, item)
 	if err == nil {
 		s.configRevision.Add(1)
@@ -249,6 +253,63 @@ func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 		}
 	}
 	return saved, err
+}
+
+type aiChatTarget struct {
+	AdapterID string `json:"adapterId"`
+	PeerType  string `json:"peerType"`
+	PeerID    string `json:"peerId"`
+}
+
+func parseAIChatTarget(detail string) (aiChatTarget, bool) {
+	var target aiChatTarget
+	if json.Unmarshal([]byte(detail), &target) != nil {
+		return target, false
+	}
+	if target.AdapterID == "" || target.PeerType == "" || target.PeerID == "" {
+		return target, false
+	}
+	return target, true
+}
+
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "unique constraint") ||
+		strings.Contains(message, "duplicate entry") ||
+		strings.Contains(message, "duplicate key")
+}
+
+// saveAIChat 在同一事务中写入配置与群聊唯一目标表，数据库唯一约束保证
+// 多实例并发下同一群聊也只能存在一条 AI 对话配置。
+func (s *Store) saveAIChat(ctx context.Context, item Record) (Record, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Record{}, err
+	}
+	defer tx.Rollback()
+	saved, err := s.saveRecord(ctx, tx, item)
+	if err != nil {
+		return Record{}, err
+	}
+	if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), saved.ID); err != nil {
+		return Record{}, err
+	}
+	if target, ok := parseAIChatTarget(saved.Detail); ok {
+		if _, err := tx.ExecContext(ctx, s.query(`INSERT INTO ai_chat_targets(record_id,adapter_id,peer_type,peer_id) VALUES(?,?,?,?)`), saved.ID, target.AdapterID, target.PeerType, target.PeerID); err != nil {
+			if isUniqueViolation(err) {
+				return Record{}, model.ErrDuplicateAIChat
+			}
+			return Record{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Record{}, err
+	}
+	s.configRevision.Add(1)
+	return saved, nil
 }
 
 func (s *Store) saveRecord(ctx context.Context, db executor, item Record) (Record, error) {
@@ -297,6 +358,15 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 			return err
 		}
 		defer tx.Rollback()
+		if kind == "servers" {
+			// Serialize with ApplyRoutes without changing the topology revision.
+			if _, err := tx.ExecContext(ctx, "UPDATE route_config SET revision=revision WHERE id=1"); err != nil {
+				return err
+			}
+			if err := checkServerRoutes(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		result, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
 		if err != nil {
 			return err
@@ -330,6 +400,40 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 				return err
 			}
 		}
+		if kind == "adapters" {
+			// 适配器删除后，其群聊配置在控制台不可访问；同步清理以释放模型/Skill 引用。
+			rows, err := tx.QueryContext(ctx, `SELECT id, detail FROM records WHERE kind='ai-chats'`)
+			if err != nil {
+				return err
+			}
+			var chatIDs []string
+			for rows.Next() {
+				var chatID, detail string
+				if err := rows.Scan(&chatID, &detail); err != nil {
+					rows.Close()
+					return err
+				}
+				if target, ok := parseAIChatTarget(detail); ok && strings.EqualFold(target.AdapterID, id) {
+					chatIDs = append(chatIDs, chatID)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+			for _, chatID := range chatIDs {
+				if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind='ai-chats' AND id=?`), chatID); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), chatID); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE adapter_id=?`), id); err != nil {
+				return err
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -337,6 +441,32 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 		if kind == "servers" {
 			s.serverRevision.Add(1)
 		}
+		return nil
+	}
+	if kind == "ai-chats" {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ai_chat_targets WHERE record_id=?`), id); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		s.configRevision.Add(1)
 		return nil
 	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
@@ -368,4 +498,34 @@ func (s *Store) ServerName(ctx context.Context, serverID string) (string, error)
 		return "", err
 	}
 	return record.Name, nil
+}
+
+// UpdateServerDetail serializes read-modify-write with binding policy changes.
+func (s *Store) UpdateServerDetail(ctx context.Context, id string, update func(string) (string, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	query := "SELECT detail FROM records WHERE kind='servers' AND id=?"
+	if s.dialect != "sqlite" {
+		query += " FOR UPDATE"
+	}
+	var raw string
+	if err := tx.QueryRowContext(ctx, s.query(query), id).Scan(&raw); err != nil {
+		return err
+	}
+	next, err := update(raw)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.query("UPDATE records SET detail=?,updated_at=? WHERE kind='servers' AND id=?"), next, time.Now().UTC(), id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.configRevision.Add(1)
+	s.serverRevision.Add(1)
+	return nil
 }

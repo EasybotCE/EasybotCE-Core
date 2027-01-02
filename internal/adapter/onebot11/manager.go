@@ -85,8 +85,22 @@ func (m *Manager) emit(id string, event Event) {
 	_ = m.enqueue(id, event)
 }
 
+// acceptedSocialEvent 决定哪些平台事件进入持久化收件箱与业务处理：消息事件，
+// QQ 官方群通知与入群申请，以及 OneBot 11 的群/私聊通知与请求事件。
+func acceptedSocialEvent(event Event) bool {
+	if event.Type == "message" {
+		return true
+	}
+	if event.Platform == "qqbot" && event.MessageType == "group" {
+		return event.Type == "notice" || (event.Type == "request" &&
+			event.NoticeType == "group_join_request" && event.PeerID != "" && event.SenderID != "")
+	}
+	return (event.Type == "notice" || event.Type == "request") && event.Platform == "qq" &&
+		(event.MessageType == "group" || event.MessageType == "private") && event.PeerID != "" && event.SenderID != ""
+}
+
 func (m *Manager) enqueue(id string, event Event) error {
-	if event.Type != "message" && !(event.Type == "notice" && event.Platform == "qqbot" && event.MessageType == "group") {
+	if !acceptedSocialEvent(event) {
 		return nil
 	}
 	if m.onEvent == nil || m.ctx.Err() != nil {

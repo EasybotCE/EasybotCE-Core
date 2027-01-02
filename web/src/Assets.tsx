@@ -676,7 +676,7 @@ export function ScopedAssets({ server, plugins }: { server: Server; plugins: boo
     <>
       <Panel
         title={plugins ? t('本服插件', 'Server plugins') : t('本服图片模板', 'Server templates')}
-        extra={<a href={plugins ? '#/plugins' : '#/renderer'}>{t('管理本地资源', 'Manage local files')}</a>}
+        extra={<a href={plugins ? '/#/plugins' : '/#/renderer'}>{t('管理本地资源', 'Manage local files')}</a>}
       >
         <Load query={resources}>
           {(list) => (

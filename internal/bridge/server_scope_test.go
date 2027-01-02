@@ -18,7 +18,7 @@ func TestSharedGroupChatUsesEachServersAssociation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.Save(ctx, model.Record{Kind: "sync-rules", Name: "second route", Detail: `{"serverId":"` + two.ID + `","adapterId":"` + adapterID + `","groupId":"999","direction":"both"}`, Enabled: true}); err != nil {
+			if _, err = db.Save(ctx, model.Record{Kind: "routes", Name: "second route", Detail: `{"serverId":"` + two.ID + `","adapterId":"` + adapterID + `","groupId":"999","direction":"both"}`, Enabled: true}); err != nil {
 				t.Fatal(err)
 			}
 			// Both sockets are authenticated before a policy change, just as a live
@@ -69,7 +69,7 @@ func TestRelayFiltersAndDeliveryState(t *testing.T) {
 	db, manager, r, social, sid, id := newTestStack(t)
 	ctx := context.Background()
 	adapter := adapterOf(t, manager)
-	row, err := db.Get(ctx, "sync-rules", id)
+	row, err := db.Get(ctx, "routes", id)
 	if err != nil {
 		t.Fatal(err)
 	}

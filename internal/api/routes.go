@@ -13,6 +13,7 @@ func (s *server) registerRoutes(mux *http.ServeMux) {
 	s.registerBridgeRoutes(mux)
 	s.registerBindingRoutes(mux)
 	s.registerExtensionRoutes(mux)
+	s.registerManagedServerRoutes(mux)
 }
 
 func (s *server) registerSystemRoutes(mux *http.ServeMux) {
@@ -63,6 +64,7 @@ func (s *server) registerRecordRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/records", s.createRecord)
 	mux.HandleFunc("PUT /api/v1/records/{kind}/{id}", s.updateRecord)
 	mux.HandleFunc("DELETE /api/v1/records/{kind}/{id}", s.deleteRecord)
+	mux.HandleFunc("GET /api/v1/ai/providers/{id}/models", s.aiProviderModels)
 }
 
 func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
@@ -81,10 +83,25 @@ func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/adapter/{id}/capabilities", s.adapterCapabilities)
 	mux.HandleFunc("POST /api/v1/adapter/{id}/send", s.adapterSend)
 	mux.HandleFunc("GET /api/v1/adapter/{id}/groups", s.adapterGroups)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/recall", s.adapterRecall)
+	mux.HandleFunc("GET /api/v1/adapter/{id}/info", s.adapterInfo)
+	mux.HandleFunc("GET /api/v1/adapter/{id}/friends", s.adapterFriends)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/onebot", s.adapterOneBotAction)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/group-ban", s.adapterGroupBan)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/group-kick", s.adapterGroupKick)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/send-markdown", s.adapterSendMarkdown)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/send-media", s.adapterSendMedia)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/send-card", s.adapterSendCard)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/upload-media", s.adapterUploadMedia)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/qq", s.adapterQQAction)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/media-file", s.adapterMediaFile)
+	mux.HandleFunc("POST /api/v1/adapter/{id}/markdown-image", s.adapterMarkdownImage)
 }
 
 func (s *server) registerLogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/logs", s.recentLogs)
+	mux.HandleFunc("GET /api/v1/logs/export", s.exportLogs)
+	mux.HandleFunc("GET /api/v1/logs/stream", s.streamLogs)
 	mux.HandleFunc("GET /api/v1/logs/status", s.logStatus)
 	mux.HandleFunc("PUT /api/v1/logs/settings", s.updateLogSettings)
 }

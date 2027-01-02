@@ -63,8 +63,15 @@ export function bytes(n?: number) {
   return (n / 1024 ** p).toFixed(p === 0 ? 0 : 1) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][p]
 }
 export function go(path: string) {
-  location.hash = '/' + path
+  if (path === 'servers' || path.startsWith('servers/')) location.assign('/' + path)
+  else location.assign('/#/' + path)
 }
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
 export async function api<T = unknown>(
   path: string,
   method = 'GET',
@@ -108,12 +115,12 @@ export async function api<T = unknown>(
             : '尝试次数过多，请稍后重试',
       )
     }
-    throw new Error((data?.message || data?.error || raw || r.statusText) + ' (' + r.status + ')')
+    throw new HttpError(r.status, (data?.message || data?.error || raw || r.statusText) + ' (' + r.status + ')')
   }
   return data as T
 }
 export function useData<T>(path: string, interval = 0) {
-  const [state, set] = useState<{ path: string; data?: T; error?: string }>({ path })
+  const [state, set] = useState<{ path: string; data?: T; error?: string; errorStatus?: number }>({ path })
   const [rev, bump] = useState(0)
   const requestVersion = useRef(0)
   const reload = useCallback(() => {
@@ -135,12 +142,26 @@ export function useData<T>(path: string, interval = 0) {
     const controller = new AbortController()
     const version = ++requestVersion.current
     let timer: number
+    let timeout: number
     const load = async () => {
+      const requestController = new AbortController()
+      const abortRequest = () => requestController.abort()
+      controller.signal.addEventListener('abort', abortRequest, { once: true })
+      timeout = window.setTimeout(() => requestController.abort(), 20000)
       try {
-        const data = await api<T>(path, 'GET', undefined, controller.signal)
+        const data = await api<T>(path, 'GET', undefined, requestController.signal)
         if (!controller.signal.aborted && requestVersion.current === version) set({ path, data })
       } catch (e) {
-        if (!controller.signal.aborted && requestVersion.current === version) set({ path, error: e instanceof Error ? e.message : String(e) })
+        if (!controller.signal.aborted && requestVersion.current === version) {
+          set({
+            path,
+            errorStatus: e instanceof HttpError ? e.status : undefined,
+            error: requestController.signal.aborted ? '请求超时，请重试' : e instanceof Error ? e.message : String(e),
+          })
+        }
+      } finally {
+        clearTimeout(timeout)
+        controller.signal.removeEventListener('abort', abortRequest)
       }
       if (interval && !controller.signal.aborted && requestVersion.current === version)
         timer = window.setTimeout(load, interval)
@@ -149,6 +170,7 @@ export function useData<T>(path: string, interval = 0) {
     return () => {
       controller.abort()
       clearTimeout(timer)
+      clearTimeout(timeout)
     }
   }, [path, interval, rev])
   return { ...(state.path === path ? state : {}), reload, setData }
@@ -229,10 +251,7 @@ export function Panel({
 type Crumb = { title: string; href?: string }
 export function PagePath({ items }: { items: Crumb[] }) {
   const t = useText()
-  const trail: Crumb[] = [
-    { title: t('仪表盘', 'Dashboard'), href: items.length ? '#/dashboard' : undefined },
-    ...items,
-  ]
+  const trail: Crumb[] = items.length ? items : [{ title: t('仪表盘', 'Dashboard') }]
   const parent = trail
     .slice(0, -1)
     .reverse()

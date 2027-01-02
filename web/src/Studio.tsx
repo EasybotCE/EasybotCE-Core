@@ -1,7 +1,14 @@
-import { useState } from 'react'
-import { Input, InputNumber, Select, Button, Switch, Alert, Tag } from 'antd'
+import { useId, useState } from 'react'
+import { Input, InputNumber, Select, Button, Switch, Alert, Tag, Segmented } from 'antd'
 import { api, id, pretty, useData, useText, useAction, type Server } from './common'
-export type Decision = { allowed: boolean; matched: boolean; reason: string; reply?: string }
+import { ReplyEditor } from './ReplyEditor'
+
+export type Decision = {
+  allowed: boolean
+  matched: boolean
+  reason: string
+  reply?: string
+}
 type SimulationReport =
   | { result: Decision }
   | {
@@ -22,6 +29,26 @@ export function DecisionView({ decision: d }: { decision: Decision }) {
     group_command_not_allowed: t('不在会话允许列表中', 'Outside the conversation allowlist'),
     scope_denied: t('账号、会话或用户不在作用范围内', 'Account, conversation or user outside scope'),
     permission_denied: t('身份或权限条件不满足', 'Role or identity did not qualify'),
+    game_unsafe: t('参数或模板不安全', 'Unsafe template or arguments'),
+    player_unsupported: t('插件不支持玩家身份执行', 'Plugin cannot execute as player'),
+    player_offline: t('本服绑定玩家不在线', 'Bound player offline'),
+    game_unknown: t('指令结果未确认', 'Command result unconfirmed'),
+    game_submitted: t('已提交至服务器', 'Submitted to server'),
+    game_accepted: t('插件已接受', 'Accepted by plugin'),
+    game_result: t('插件返回执行结果', 'Plugin returned a result'),
+    papi_offline: t('本服 Bridge 未连接', 'Server Bridge is offline'),
+    game_offline: 'Bridge 离线',
+    game_rejected: '插件拒绝了指令',
+    game_unavailable: '本服控制台不可用',
+    papi_timeout: t('PAPI 查询超时', 'PAPI query timed out'),
+    papi_unavailable: t('PAPI 查询服务不可用', 'PAPI query is unavailable'),
+    papi_query_failed: t(
+      '插件拒绝 PAPI 查询或缺少 PlaceholderAPI',
+      'Plugin rejected the query or PlaceholderAPI is missing',
+    ),
+    papi_unresolved: t('变量未解析，请检查所需扩展', 'Token unresolved. Check installed expansions'),
+    papi_invalid_result: t('PAPI 返回格式无效', 'Invalid PAPI response'),
+    papi_player_unknown: t('本服尚未上报绑定玩家名称', 'Bound player name not reported by this server'),
     binding_required: t('用户尚未在本服绑定', 'User not bound on this server'),
     binding_check_unavailable: t('绑定服务不可用', 'Binding service unavailable'),
     binding_check_failed: t('查询绑定失败', 'Binding lookup failed'),
@@ -31,9 +58,7 @@ export function DecisionView({ decision: d }: { decision: Decision }) {
   return (
     <div>
       <Tag>{d.matched ? t('已命中', 'Matched') : t('未命中', 'No match')}</Tag>
-      <Tag color={d.allowed ? 'success' : 'warning'}>
-        {d.allowed ? t('允许', 'Allowed') : t('拒绝', 'Denied')}
-      </Tag>
+      <Tag color={d.allowed ? 'success' : 'warning'}>{d.allowed ? t('允许', 'Allowed') : t('拒绝', 'Denied')}</Tag>
       {!d.allowed && (reasons[d.reason] || d.reason)}
       {d.reply && <pre>{d.reply}</pre>}
     </div>
@@ -41,23 +66,17 @@ export function DecisionView({ decision: d }: { decision: Decision }) {
 }
 type Peer = { adapterId: string; peerId: string; peerType: string }
 type Chat = Peer & { linked: boolean; name: string }
-type Rule = Partial<Peer> & {
-  type: string
-  children?: Rule[]
-  platform?: string
-  role?: string
-  userId?: string
-}
 type Action = {
+  command?: string
+  executor?: string
   type: string
+  papiPlayer?: string
   templateId?: string
   itemKey?: string
   fallbackOnFailure?: boolean
   textFallback?: string
 }
 type Config = {
-  rule?: Rule
-  members?: Rule[]
   action?: Action
   keyword: string
   permission: string
@@ -81,118 +100,24 @@ type Config = {
 type Draft = { id?: string; name: string; detail: string; enabled: boolean }
 const peer = ({ adapterId, peerType, peerId }: Peer) => JSON.stringify({ adapterId, peerType, peerId })
 const options = (xs: string[]) => xs.map((value) => ({ value, label: value }))
-function Rules({
-  r,
-  change,
-  links,
-  accounts,
-  depth = 1,
-}: {
-  r: Rule
-  change: (v: Rule) => void
-  links: Chat[]
-  accounts: Server[]
-  depth?: number
-}) {
-  const t = useText(),
-    children = r.children || []
-  const types = [
-    ['all', t('全部', 'All')],
-    ['any', t('任意', 'Any')],
-    ['none', t('均不满足', 'None')],
-    ['bound', t('已绑定本服', 'Bound')],
-    ['conversation', t('会话', 'Chat')],
-    ['member', t('指定成员或角色', 'Member or role')],
-  ]
-  return (
-    <div className="tree">
-      <div className="row">
-        <Select
-          value={r.type}
-          options={types.slice(depth >= 5 ? 3 : 0).map(([value, label]) => ({ value, label }))}
-          onChange={(type) => change({ type })}
-        />
-        {r.type === 'member' && (
-          <>
-            <Select
-              placeholder={t('账号', 'Account')}
-              value={r.adapterId}
-              options={accounts.map((a) => ({ label: a.name, value: a.id }))}
-              onChange={(adapterId) =>
-                change({
-                  ...r,
-                  adapterId,
-                  platform:
-                    JSON.parse(accounts.find((a) => a.id === adapterId)!.detail).adapterType === 'QQBot'
-                      ? 'qqbot'
-                      : 'qq',
-                })
-              }
-            />
-            <Input
-              style={{ width: 150 }}
-              placeholder={t('用户 ID', 'User ID')}
-              value={r.userId}
-              onChange={(e) => change({ ...r, userId: e.target.value })}
-            />
-            <Select
-              allowClear
-              placeholder={t('角色', 'Role')}
-              value={r.role}
-              options={options(['admin', 'owner'])}
-              onChange={(role) => change({ ...r, role })}
-            />
-          </>
-        )}
-        {r.type === 'conversation' && (
-          <Select
-            value={r.peerId ? peer(r as Peer) : undefined}
-            options={links.map((g) => ({ value: peer(g), label: g.name + ' · ' + g.peerId }))}
-            onChange={(v) => change({ ...r, ...JSON.parse(v) })}
-          />
-        )}
-        {['all', 'any', 'none'].includes(r.type) && (
-          <Button onClick={() => change({ ...r, children: [...children, { type: 'bound' }] })}>
-            + {t('条件', 'Condition')}
-          </Button>
-        )}
-      </div>
-      {children.map((v, i) => (
-        <div key={i}>
-          <Rules
-            r={v}
-            depth={depth + 1}
-            links={links}
-            accounts={accounts}
-            change={(node) => change({ ...r, children: children.map((c, j) => (j === i ? node : c)) })}
-          />
-          <Button
-            size="small"
-            type="link"
-            onClick={() => change({ ...r, children: children.filter((_, j) => i !== j) })}
-          >
-            {t('移除条件', 'Remove')}
-          </Button>
-        </div>
-      ))}
-    </div>
-  )
-}
+export type EditorMode = 'text' | 'command' | 'papi'
+
 export function Studio({
+  mode,
   draft,
   base,
-  identity,
   change,
   copy,
   target,
 }: {
+  mode: EditorMode
   draft: Draft
   base: string
-  identity: boolean
   change: (d: Draft) => void
   copy?: (sid: string, d: Draft) => void
   target: string
 }) {
+  const editorId = useId()
   const t = useText(),
     accounts = useData<Server[]>('adapter/list'),
     groups = useData<Chat[]>(base + 'groups'),
@@ -200,6 +125,7 @@ export function Studio({
     roles = useData<Server[]>(base + 'records/command-identities'),
     templates = useData<{ templateId: string; enabled: boolean }[]>(base + 'templates'),
     resources = useData<Server[]>('templates')
+  const [previousImage, keepImage] = useState<Action>()
   const [chat, pick] = useState<string>(),
     [senderId, who] = useState(''),
     [content, type] = useState(''),
@@ -224,15 +150,12 @@ export function Studio({
     change({ ...draft, detail: pretty({ ...c, ...values }) })
     result(undefined)
   }
-  if (identity)
-    return (
-      <Rules
-        r={c.rule || { type: 'any', children: c.members?.map((v) => ({ ...v, type: 'member' })) }}
-        links={chatList}
-        accounts={accountList}
-        change={(rule) => save({ rule, members: undefined })}
-      />
-    )
+  const switchMode = (next: EditorMode) => {
+    if (next === 'command' && action.type !== 'minecraft')
+      save({ action: { type: 'minecraft', executor: 'player', command: '' } })
+    if (next === 'papi' && !image && action.type !== 'papi') save({ action: { type: 'papi', papiPlayer: 'auto' } })
+    if (next === 'text' && ['papi', 'minecraft'].includes(action.type || '')) save({ action: { type: 'text' } })
+  }
   const chats = chatList.map((v) => ({
     value: peer(v),
     label: [accountList.find((a) => a.id === v.adapterId)?.name, v.peerType, v.name, v.peerId].join(' · '),
@@ -259,37 +182,18 @@ export function Studio({
         base + 'commands/' + op,
         'POST',
         op === 'simulate'
-          ? { event, draftId: draft.id, detail: draft.detail, enabled: draft.enabled }
+          ? {
+              event,
+              draftId: draft.id,
+              detail: draft.detail,
+              enabled: draft.enabled,
+            }
           : { event },
       )
       result(response)
     })
   return (
     <div className="studio-editor">
-      {copy && (
-        <Select
-          placeholder={t('复制到其他服务器…', 'Copy to another server…')}
-          options={servers.data
-            ?.filter((s) => base !== 'servers/' + s.id + '/')
-            .map((s) => ({ value: s.id, label: s.name }))}
-          onChange={(sid) =>
-            copy(sid, {
-              ...draft,
-              id: undefined,
-              enabled: false,
-              detail: pretty({
-                ...c,
-                adapterIds: [],
-                peerIds: [],
-                peerTypes: [],
-                conversations: [],
-                identityId: '',
-                action: image ? { ...action, templateId: '', itemKey: '' } : action,
-              }),
-            })
-          }
-        />
-      )}
       {target && (
         <Alert
           type="warning"
@@ -303,179 +207,306 @@ export function Studio({
           }
         />
       )}
-      <section className="studio-section">
-        <div className="studio-section-title">{t('权限与触发器', 'Permissions and triggers')}</div>
-      <div className="fields">
-        <label>
-          {t('前缀', 'Prefix')}
-          <Input value={c.prefix} onChange={(e) => save({ prefix: e.target.value })} />
-        </label>
-        <label>
-          {t('关键词', 'Keyword')}
-          <Input value={c.keyword} onChange={(e) => save({ keyword: e.target.value })} />
-        </label>
-        <label>
-          {t('匹配方式', 'Match')}
-          <Select
-            value={c.match}
-            options={options(['exact', 'regex'])}
-            onChange={(match) => save({ match, aliases: match === 'regex' ? [] : c.aliases })}
-          />
-        </label>
-        {c.match !== 'regex' && (
+      <Segmented
+        name={editorId + '-mode'}
+        aria-label={t('动作类型', 'Action type')}
+        block
+        value={mode}
+        options={[
+          { value: 'text', label: t('文本', 'Text') },
+          { value: 'command', disabled: image, label: t('指令', 'Command') },
+          { value: 'papi', label: 'PAPI', disabled: image },
+        ]}
+        onChange={switchMode}
+      />
+      {mode === 'command' ? (
+        <div className="stack">
           <label>
-            {t('别名', 'Aliases')}
-            <Select mode="tags" value={c.aliases || []} onChange={(aliases) => save({ aliases })} />
-          </label>
-        )}
-        <label>
-          {t('权限', 'Permissions')}
-          <Select
-            value={c.permission}
-            options={['all', 'admin', 'owner', 'custom'].map((value, i) => ({
-              value,
-              label: t(['所有人', '管理员', '群主', '自定义身份'][i], value),
-            }))}
-            onChange={(permission) => save({ permission, identityId: '' })}
-          />
-        </label>
-        {c.permission === 'custom' && (
-          <label>
-            {t('身份', 'Identity')}
+            {t('执行身份', 'Execute as')}
             <Select
-              value={c.identityId || undefined}
-              options={roles.data?.map((r) => ({ value: r.id, label: r.name }))}
-              onChange={(identityId) => save({ identityId })}
+              value={action.executor}
+              options={[
+                {
+                  value: 'player',
+                  label: t('本服已绑定的在线玩家', 'Bound online player'),
+                },
+                {
+                  value: 'console',
+                  label: t('服务器控制台', 'Server console'),
+                },
+              ]}
+              onChange={(executor) => save({ action: { ...action, executor } })}
             />
           </label>
-        )}
-        <label>
-          <Switch checked={c.requireBinding} onChange={(requireBinding) => save({ requireBinding })} />{' '}
-          {t('必须绑定', 'Require binding')}
-        </label>
-      </div>
-      </section>
-      <section className="studio-section">
-        <div className="studio-section-title">{t('作用范围', 'Scope')}</div>
-      <label>
-        {t('作用范围 · 留空允许全部已授权会话', 'Scope · Empty allows all authorized chats')}
-        <Select
-          mode="multiple"
-          showSearch={{ optionFilterProp: 'label' }}
-          value={(c.conversations || []).map(peer)}
-          options={chats}
-          onChange={(vs) => save({ conversations: vs.map((v) => JSON.parse(v)) })}
-        />
-      </label>
-      </section>
-      <details>
-        <summary>{t('账号、会话与用户限制', 'Account, chat and user filters')}</summary>
-        <div className="fields">
-          {(['adapterIds', 'peerTypes', 'peerIds', 'userIds'] as const).map((key, i) => (
-            <label key={key}>
-              {t(['账号', '会话类型', '会话 ID', '用户 ID'][i], key)}
+          <label>
+            {t('指令模板', 'Command template')}
+            <Input
+              value={action.command}
+              maxLength={1024}
+              placeholder="say {arg1}"
+              onChange={(e) => save({ action: { ...action, command: e.target.value } })}
+            />
+          </label>
+          <small>
+            {t(
+              '参数使用 {arg1} 至 {arg32}，只接受字母、数字、下划线和短横线。请配置参数数量。',
+              'Use {arg1} through {arg32}. Set argument limits. Only letters, digits, underscores and hyphens are accepted.',
+            )}
+          </small>
+          <Alert
+            type="warning"
+            title={
+              action.executor === 'console'
+                ? t(
+                    '控制台拥有最高权限，请限制触发身份和会话。',
+                    'Console privileges. Restrict roles and conversations.',
+                  )
+                : t(
+                    '需要插件支持以玩家身份执行，玩家离线时拒绝。',
+                    'Requires player execution support and an online player.',
+                  )
+            }
+          />
+        </div>
+      ) : (
+        <>
+          {mode === 'papi' && (
+            <label>
+              {t('PAPI 玩家来源', 'PAPI player context')}
               <Select
-                mode={i === 3 ? 'tags' : 'multiple'}
-                options={
-                  i === 0
-                    ? accountList.map((a) => ({ value: a.id, label: a.name }))
-                    : i === 1
-                      ? options(['group', 'channel', 'private'])
-                      : i === 2
-                        ? options([...new Set(chatList.map((v) => v.peerId))])
-                        : []
-                }
-                value={c[key] || []}
-                onChange={(v) => save({ [key]: v })}
+                value={action.papiPlayer || 'auto'}
+                options={[
+                  {
+                    value: 'auto',
+                    label: t('自动 · %player_…% 使用绑定玩家', 'Auto · use bound player for %player_…%'),
+                  },
+                  {
+                    value: 'bound',
+                    label: t('本服最早绑定的玩家', 'First player bound on this server'),
+                  },
+                  {
+                    value: 'server',
+                    label: t('仅服务器 · 不传玩家', 'Server only · no player'),
+                  },
+                ]}
+                onChange={(papiPlayer) => save({ action: { ...action, papiPlayer } })}
+              />
+            </label>
+          )}
+          {image && (
+            <>
+              <div className="fields">
+                <Select
+                  placeholder={t('本服模板', 'Server template')}
+                  value={action.templateId || undefined}
+                  options={templates.data
+                    ?.filter((b) => b.enabled)
+                    .map((b) => ({
+                      value: b.templateId,
+                      label: resources.data?.find((r) => r.id === b.templateId)?.name || b.templateId,
+                    }))}
+                  onChange={(templateId) => save({ action: { ...action, templateId, itemKey: '' } })}
+                />
+                <Select
+                  placeholder={t('子模板', 'Item')}
+                  value={action.itemKey || undefined}
+                  options={items.data?.items?.map((i) => ({
+                    label: i.name || i.key,
+                    value: i.key,
+                  }))}
+                  onChange={(itemKey) => save({ action: { ...action, itemKey } })}
+                />
+              </div>
+              <label>
+                <Switch
+                  checked={action.fallbackOnFailure}
+                  onChange={(fallbackOnFailure) => save({ action: { ...action, fallbackOnFailure } })}
+                />{' '}
+                {t('失败时发送文本', 'Text fallback')}
+              </label>
+            </>
+          )}
+          {(!image || action.fallbackOnFailure) && (
+            <ReplyEditor papi={mode === 'papi'} value={text} change={edit} fallback={image} />
+          )}
+        </>
+      )}
+      <details open={!draft.id}>
+        <summary>{t('权限与触发器', 'Permissions and triggers')}</summary>
+        <div className="stack">
+          <div className="studio-permission">
+            <small>{t('权限', 'Permissions')}</small>
+            <Segmented
+              name={editorId + '-permissions'}
+              aria-label={t('命令权限', 'Command permissions')}
+              block
+              size="small"
+              value={c.permission === 'all' && c.requireBinding ? 'bound' : c.permission}
+              options={['all', 'admin', 'bound', 'owner', 'custom'].map((value, i) => ({
+                value,
+                label: t(
+                  ['全员', '管理', '绑定', '群主', '自定义'][i],
+                  ['All', 'Admin', 'Bound', 'Owner', 'Custom'][i],
+                ),
+              }))}
+              onChange={(permission) =>
+                save({
+                  permission: permission === 'bound' ? 'all' : permission,
+                  requireBinding: permission === 'bound' || (permission !== 'all' && !!c.requireBinding),
+                  identityId: '',
+                })
+              }
+            />
+            {c.permission === 'custom' && (
+              <Select
+                onOpenChange={(open) => {
+                  if (open) roles.reload()
+                }}
+                placeholder={t('选择角色', 'Select role')}
+                value={c.identityId || undefined}
+                options={roles.data?.map((r) => ({
+                  value: r.id,
+                  label: r.name,
+                  disabled: !r.enabled,
+                }))}
+                onChange={(identityId) => save({ identityId })}
+              />
+            )}
+            {c.permission !== 'all' && (
+              <label className="between">
+                {t('同时要求绑定', 'Also require binding')}
+                <Switch
+                  size="small"
+                  checked={c.requireBinding}
+                  onChange={(requireBinding) => save({ requireBinding })}
+                />
+              </label>
+            )}
+          </div>
+          <div className="studio-permission">
+            <label className="between">
+              {t('图片模式', 'Image mode')}
+              <Switch
+                size="small"
+                disabled={mode !== 'text'}
+                aria-label={t('图片模式', 'Image mode')}
+                checked={image}
+                onChange={(enabled) => {
+                  if (image) keepImage(action)
+                  save({
+                    action: enabled ? previousImage || { type: 'image-template' } : { type: 'text' },
+                  })
+                }}
+              />
+            </label>
+            <label className="between">
+              {t('PAPI 解析', 'Resolve PAPI')}
+              <Switch
+                aria-label={t('PAPI 解析', 'Resolve PAPI')}
+                size="small"
+                disabled={image || mode === 'command'}
+                checked={action.type === 'papi'}
+                onChange={(v) => switchMode(v ? 'papi' : 'text')}
+              />
+            </label>
+          </div>
+          <div className="studio-section-title">{t('触发关键词', 'Triggers')}</div>
+          <div className="studio-trigger">
+            <label>
+              {t('前缀', 'Prefix')}
+              <Input placeholder="/" value={c.prefix ?? ''} onChange={(e) => save({ prefix: e.target.value })} />
+            </label>
+            <label>
+              {t('关键词', 'Keyword')}
+              <Input
+                aria-label={t('关键词', 'Keyword')}
+                value={c.keyword}
+                onChange={(e) => save({ keyword: e.target.value })}
+              />
+            </label>
+            <label>
+              {t('匹配方式', 'Match')}
+              <Select
+                value={c.match}
+                options={[
+                  { value: 'exact', label: t('精确匹配', 'Exact') },
+                  {
+                    value: 'regex',
+                    label: t('正则表达式', 'Regular expression'),
+                  },
+                ]}
+                onChange={(match) => save({ match, aliases: match === 'regex' ? [] : c.aliases })}
+              />
+            </label>
+            {c.match !== 'regex' && (
+              <label>
+                {t('别名', 'Aliases')}
+                <Select mode="tags" value={c.aliases || []} onChange={(aliases) => save({ aliases })} />
+              </label>
+            )}
+          </div>
+        </div>
+      </details>
+      <details open={!!target}>
+        <summary>{t('作用范围', 'Scope')}</summary>
+        <div className="stack">
+          <label>
+            {t('作用范围 · 留空允许全部已授权会话', 'Scope · Empty allows all authorized chats')}
+            <Select
+              mode="multiple"
+              showSearch={{ optionFilterProp: 'label' }}
+              value={(c.conversations || []).map(peer)}
+              options={chats}
+              onChange={(vs) => save({ conversations: vs.map((v) => JSON.parse(v)) })}
+            />
+          </label>
+
+          <details>
+            <summary>{t('账号、会话与用户限制', 'Account, chat and user filters')}</summary>
+            <div className="fields">
+              {(['adapterIds', 'peerTypes', 'peerIds', 'userIds'] as const).map((key, i) => (
+                <label key={key}>
+                  {t(['账号', '会话类型', '会话 ID', '用户 ID'][i], key)}
+                  <Select
+                    mode={i === 3 ? 'tags' : 'multiple'}
+                    options={
+                      i === 0
+                        ? accountList.map((a) => ({
+                            value: a.id,
+                            label: a.name,
+                          }))
+                        : i === 1
+                          ? options(['group', 'channel', 'private'])
+                          : i === 2
+                            ? options([...new Set(chatList.map((v) => v.peerId))])
+                            : []
+                    }
+                    value={c[key] || []}
+                    onChange={(v) => save({ [key]: v })}
+                  />
+                </label>
+              ))}
+            </div>
+          </details>
+        </div>
+      </details>
+      <details>
+        <summary>{t('参数与限制', 'Parameters and limits')}</summary>
+        <div className="fields">
+          {(['minArgs', 'maxArgs', 'userCooldown', 'peerCooldown', 'perMinute'] as const).map((key, i) => (
+            <label key={key}>
+              {t(['最少参数', '最多参数', '用户冷却（秒）', '会话冷却（秒）', '每分钟上限'][i], key)}
+              <InputNumber
+                precision={0}
+                min={i === 4 ? 1 : 0}
+                max={i < 2 ? 32 : i === 4 ? 600 : 86400}
+                value={c[key] || 0}
+                onChange={(v) => save({ [key]: v || 0 })}
               />
             </label>
           ))}
         </div>
       </details>
-      <div className="studio-section-title">{t('参数与限制', 'Parameters and limits')}</div>
-      <div className="fields">
-        {(['minArgs', 'maxArgs', 'userCooldown', 'peerCooldown', 'perMinute'] as const).map((key, i) => (
-          <label key={key}>
-            {t(['最少参数', '最多参数', '用户冷却（秒）', '会话冷却（秒）', '每分钟上限'][i], key)}
-            <InputNumber
-              precision={0}
-              min={i === 4 ? 1 : 0}
-              max={i < 2 ? 32 : i === 4 ? 600 : 86400}
-              value={c[key] || 0}
-              onChange={(v) => save({ [key]: v || 0 })}
-            />
-          </label>
-        ))}
-      </div>
-      <section className="studio-section">
-      <div className="studio-section-title">{t('回复与图片', 'Replies and images')}</div>
-      <Select
-        value={action.type}
-        options={[
-          { value: 'text', label: t('文本回复', 'Text reply') },
-          { value: 'image-template', label: t('图片模板', 'Image template') },
-        ]}
-        onChange={(type) => save({ action: { type } })}
-      />
-      {image && (
-        <>
-          <div className="fields">
-            <Select
-              placeholder={t('本服模板', 'Server template')}
-              value={action.templateId || undefined}
-              options={templates.data
-                ?.filter((b) => b.enabled)
-                .map((b) => ({
-                  value: b.templateId,
-                  label: resources.data?.find((r) => r.id === b.templateId)?.name || b.templateId,
-                }))}
-              onChange={(templateId) => save({ action: { ...action, templateId, itemKey: '' } })}
-            />
-            <Select
-              placeholder={t('子模板', 'Item')}
-              value={action.itemKey || undefined}
-              options={items.data?.items?.map((i) => ({ label: i.name || i.key, value: i.key }))}
-              onChange={(itemKey) => save({ action: { ...action, itemKey } })}
-            />
-          </div>
-          <label>
-            <Switch
-              checked={action.fallbackOnFailure}
-              onChange={(fallbackOnFailure) => save({ action: { ...action, fallbackOnFailure } })}
-            />{' '}
-            {t('失败时发送文本', 'Text fallback')}
-          </label>
-        </>
-      )}
-      {(!image || action.fallbackOnFailure) && (
-        <>
-          <Input.TextArea value={text} rows={3} onChange={(e) => edit(e.target.value)} />
-          <Select
-            showSearch
-            value={undefined}
-            placeholder={t('搜索并插入变量', 'Find and insert variables')}
-            options={options(
-              [
-                'sender',
-                'senderId',
-                'peerId',
-                'args',
-                ...Array.from({ length: 32 }, (_, i) => 'arg' + (i + 1)),
-              ].map((v) => '{' + v + '}'),
-            )}
-            onChange={(v: string) => edit(text + v)}
-          />
-          <p>
-            {t('示例预览', 'Example')} ·{' '}
-            {text
-              .replaceAll('{sender}', 'Steve')
-              .replaceAll('{senderId}', '123')
-              .replaceAll('{peerId}', '456')
-              .replace(/\{arg\w*\}/g, '…')}
-          </p>
-        </>
-      )}
-      </section>
       <details>
         <summary>{t('草稿模拟与冲突诊断', 'Simulate draft and diagnose conflicts')}</summary>
         <div className="stack">
@@ -528,8 +559,8 @@ export function Studio({
           </div>
           <small>
             {t(
-              '仅校验静态规则，不消耗实时冷却与配额。',
-              'Checks static rules without consuming cooldowns or quotas.',
+              '只检查规则，不调用 PAPI，不消耗冷却与配额。',
+              'Checks rules without querying PAPI or consuming quotas.',
             )}
           </small>
           {output &&
@@ -555,6 +586,30 @@ export function Studio({
             ))}
         </div>
       </details>
+      {copy && (
+        <Select
+          placeholder={t('复制到其他服务器…', 'Copy to another server…')}
+          options={servers.data
+            ?.filter((s) => base !== 'servers/' + s.id + '/')
+            .map((s) => ({ value: s.id, label: s.name }))}
+          onChange={(sid) =>
+            copy(sid, {
+              ...draft,
+              id: undefined,
+              enabled: false,
+              detail: pretty({
+                ...c,
+                adapterIds: [],
+                peerIds: [],
+                peerTypes: [],
+                conversations: [],
+                identityId: '',
+                action: image ? { ...action, templateId: '', itemKey: '' } : action,
+              }),
+            })
+          }
+        />
+      )}
     </div>
   )
 }

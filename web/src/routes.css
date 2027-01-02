@@ -1,0 +1,172 @@
+.rt-page {
+  min-width: 0;
+}
+.rt-page .rt-panel {
+  padding: 0;
+  overflow: hidden;
+}
+.rt-actions {
+  padding: 14px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rt-actions > .ant-input-affix-wrapper {
+  max-width: 205px;
+}
+.rt-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(260px, 24vw, 355px);
+  height: clamp(470px, 57vh, 780px);
+}
+.rt-main aside {
+  background: var(--subtle);
+  padding: 18px;
+  overflow: auto;
+}
+.rt-fields,
+.rt-fields label:not(.ant-checkbox-wrapper) {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+.rt-fields label:not(.ant-checkbox-wrapper) {
+  gap: 5px;
+}
+.rt-fields .ant-select {
+  width: 100%;
+}
+.rt-canvas {
+  position: relative;
+  background: var(--canvas);
+  min-width: 0;
+  min-height: 0;
+}
+.rt-canvas .rt-node {
+  --tone: #237abf;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  width: 205px;
+  height: 76px;
+  padding: 13px;
+  gap: 12px;
+  background: var(--paper);
+  color: var(--text);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--rule) 55%, transparent);
+  border-radius: 13px;
+}
+.rt-node.hub {
+  --tone: #129989;
+}
+.rt-node.group {
+  --tone: var(--accent);
+}
+.rt-node.world {
+  --tone: #52708e;
+}
+.rt-canvas .rt-node.focused,
+.rt-canvas .rt-node:hover {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tone) 35%, transparent), 0 2px 10px color-mix(in srgb, var(--tone) 14%, transparent);
+}
+.rt-node i {
+  display: grid;
+  place-items: center;
+  min-width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  color: var(--tone);
+  font-size: 23px;
+}
+.rt-node > span {
+  min-width: 0;
+}
+.rt-node b,
+.rt-node small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rt-node b {
+  font-size: 15px;
+}
+.rt-node .react-flow__handle {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--paper);
+  background: var(--tone);
+}
+.rt-canvas .react-flow {
+  --xy-minimap-background-color: var(--paper);
+  --xy-controls-button-background-color: var(--paper);
+  --xy-controls-button-color: var(--text);
+  --xy-controls-button-border-color: var(--rule);
+}
+.rt-key {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  font-size: 12px;
+  padding: 5px 10px;
+  background: var(--paper);
+  color: var(--dim);
+  border-radius: 8px;
+  pointer-events: none;
+}
+.rt-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.rt-details .ant-segmented {
+  margin: 12px 0;
+  max-width: 100%;
+  overflow: auto;
+}
+.rt-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  padding: 12px 8px;
+  border: 0;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.rt-item:nth-child(even) {
+  background: var(--stripe);
+}
+.rt-item > :last-child {
+  margin-left: auto;
+}
+button.rt-item {
+  cursor: pointer;
+}
+button.rt-item:hover {
+  background: var(--tint);
+}
+.route-hidden .rt-canvas .react-flow__edge.animated path {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rt-canvas .react-flow__edge.animated path {
+    animation: none;
+  }
+}
+@media (max-width: 860px) {
+  .rt-item > :last-child {
+    margin-left: 0;
+  }
+  .rt-actions > .ant-input-affix-wrapper {
+    max-width: 100%;
+  }
+  .rt-page > .between {
+    flex-wrap: wrap;
+  }
+}

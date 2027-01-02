@@ -34,6 +34,7 @@ Core 原生清单使用 UTF-8 JSON，文件名为 `manifest.json`。`schemaVersi
 | 权限 | 宿主接口 | 说明 |
 | --- | --- | --- |
 | `log` | `logger.debug/info/warn/error` | 每分钟最多 100 条、每条最多 8192 字节 |
+| `logs` | `logs.query(options)` | 只读查询当前服务器日志（持久化与内存缓冲合并）；`serverId` 强制使用当前服务器，支持级别/组件/关键词/请求 ID/RFC3339 时间范围/分页 |
 | `events` | `on(event, cb, priority)`, `off(id)` | 订阅服务器事件，必须有服务器身份 |
 | `config` | `config.get/set` | 绑定配置命名空间，含 `configSchema` 默认值 |
 | `storage` | `storage.get/set/delete` | 插件+服务器私有存储，原子写入、配额受限 |
@@ -43,6 +44,9 @@ Core 原生清单使用 UTF-8 JSON，文件名为 `manifest.json`。`schemaVersi
 | `player` | `player.online()`, `player.trigger(platform, account)` | 只读在线玩家与绑定玩家 |
 | `binding` | `binding.isBound(platform, account)` | 只读绑定状态 |
 | `query` | `query.server(key)` | 只读 `serverName`/`onlineCount`/`onlinePlayers`，未知键拒绝 |
+| `route` | `route.list()` | 只读当前服务器作为来源或目标的连接配置；移除网关密钥 |
+| `server` | `server.status()`、`start()`、`stop()`、`restart()`、`console(cmd)`、`sendChat(text)`、`runCommand(player, cmd)`、`backup()`、`backups()`、`restore(file)`、`config()`、`updateConfig(options)`、`upgrade(core, version, versionId)`、`delete(options)`、`install(options)`、`files(path?)`、`readFile(path)`、`writeFile(path, content)`、`modules(kind)`、`setModuleEnabled(kind, name, enabled)`、`deleteModule(kind, name)`、`bridge(refresh?)`、`lockBackup(name, locked)`、`deleteBackup(name)`、`setBackupRetention(days)` | 仅作用于当前服务器（`install` 创建新托管服务器）；本机进程启停/备份/恢复/升级/删除异步受理，配置读写与安装任务创建同步返回；托管文件/模块/备份管理仅限托管服务器，`bridge` 为只读 Bridge 聚合快照；进程事件见 `server.process.*` |
+| `adapter` | `adapter.list()`、`groups()`、`members()`、`send()`、`sendMarkdown()`、`sendMedia()`、`sendCard()`、`uploadMedia()`、`qq()`、`recall()`、`info()`、`friends()`、`onebot()`、`start()`、`stop()`、`restart()`、`test()` | 仅限与当前服务器关联的 QQ 官方 Bot / OneBot 11 适配器与会话；OneBot 动作有白名单、QQ 高级动作见 `qq`；扩展消息、媒体上传及频道管理仅 QQ 官方 Bot |
 
 ## 运行环境与所有权
 
@@ -61,12 +65,12 @@ Core 原生清单使用 UTF-8 JSON，文件名为 `manifest.json`。`schemaVersi
 | 模板资源校验（字体/图片/SVG/格式） | 已实现 |
 | 模板版本归档、草稿、发布、回滚 | 已实现 |
 | 模板可视化编辑器（图层/属性/变量/画布预览） | 已实现，仅受控图层类型与白名单变量 |
-| Chromium 渲染 | **真实环境验证**已通过本机 Edge 和 Linux CI Chrome 集成测试，覆盖入口像素、上下文与进程退出后恢复。独立 CI 任务启用 `continue-on-error`，失败不阻断整体工作流。缺少 Chrome 时告警并跳过，需查看该步骤确认实际运行结果 |
+| Chromium 渲染 | **真实环境验证**已通过本机 Edge 和 Linux CI Chrome 集成测试，覆盖入口像素、上下文与进程退出后恢复。集成测试在 Linux 构建任务中以 `continue-on-error` 步骤执行，失败不阻断整体工作流。缺少 Chrome 时告警并跳过，需查看该步骤确认实际运行结果 |
 | 渲染诊断（任务 ID、失败请求、控制台日志、熔断） | 已实现 |
 | 插件目录/ZIP/单文件安装、依赖校验、显式升级 | 已实现 |
 | 插件生命周期与逐服务器授权 | 已实现；绑定授予权限、网络白名单与配置 |
 | 插件事件总线与命令注册 | 已实现；命令系统在数据库命令前匹配执行插件命令 |
-| 插件宿主 API（十项权限） | 已实现，见上表 |
+| 插件宿主 API（十四项权限，含日志查询、路由、服务器生命周期/托管文件与 QQ/OneBot 管理） | 已实现，见上表；`server`/`adapter` 连接控制异步受理，远程接入服务器仅支持状态/聊天/指令/只读 Bridge 快照；托管进程事件与路由应用事件会发布给插件 |
 | 插件 schema 页面与动作 | 已实现，按服务器隔离 |
 | 插件运行时 | **模拟验证**：内联 JavaScript 夹具覆盖安装、授权、命令、事件、页面、存储和服务器隔离；真实插件包待验收 |
 | 适配器图片投递 | 已实现结构化 OneBot 图片段；真实平台送达未验证 |

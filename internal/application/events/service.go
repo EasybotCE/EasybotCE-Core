@@ -88,23 +88,55 @@ func (h *Service) OnSocialEvent(id string, event onebot11.Event) {
 func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	event.AdapterID, event.ServerID = id, ""
 	h.adapterLogger.Debug("处理社交事件", "adapter", id, "event", event.SubType, "peerType", event.MessageType, "group", event.PeerID)
+	admission := Admission{Admitted: true, ServerLinked: true, ServerEnabled: true}
 	if h.socialPipeline != nil {
-		admitted, err := h.socialPipeline.Admit(h.ctx, id, event)
+		var err error
+		admission, err = h.socialPipeline.Admit(h.ctx, id, event)
 		if err != nil {
-			h.adapterLogger.Warn("社交事件准入失败", "adapter", id)
+			h.adapterLogger.Warn("社交事件基础过滤失败", "adapter", id)
 			return err
 		}
-		if !admitted {
-			h.adapterLogger.Debug("社交事件未准入（会话未关联启用服务器、自身消息或重复事件）", "adapter", id, "group", event.PeerID)
+		if !admission.Admitted {
+			h.adapterLogger.Debug("社交事件未通过基础过滤（自身消息、无效类型或重复事件）", "adapter", id, "group", event.PeerID)
 			return nil
 		}
 	}
+	// 基础功能（AI 对话、身份观察、绑定命令等）不依赖会话的服务器关联；
+	// 服务器绑定只约束命令、转发、插件与运维等服务器功能。
 	if event.Type == "message" && !event.IsBot && event.SenderID != event.SelfID {
 		h.observe(model.Observation{AdapterID: id, PeerID: event.PeerID, PeerType: event.MessageType, Platform: model.Platform(event.Platform), Identity: event.SenderID, Name: event.SenderName})
 	}
 	if h.handleBindingCommand(id, event) {
 		return nil
 	}
+	// OneBot 11 与 QQ 官方 Bot 群的通知/请求事件只投递为插件事件，不进入命令、
+	// 转发或 AI 对话。
+	if event.Type == "notice" || event.Type == "request" {
+		if h.extensions != nil && admission.ServerEnabled {
+			if scoped, ok := h.records.(interface {
+				ServerIDsForConversation(context.Context, string, string, string) ([]string, error)
+			}); ok {
+				serverIDs, scopeErr := scoped.ServerIDsForConversation(h.ctx, id, event.MessageType, event.PeerID)
+				if scopeErr == nil {
+					payload, _ := json.Marshal(event)
+					eventType := "adapter." + event.Type + ".received"
+					for _, serverID := range serverIDs {
+						envelope := plugin.EventEnvelope{ID: event.ID, Type: eventType, ServerID: serverID, OccurredAt: event.OccurredAt, Source: id, Actor: event.SenderID, Payload: payload, RequestID: event.ID}
+						_, _ = h.extensions.Publish(h.ctx, envelope)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if !admission.ServerEnabled {
+		if h.socialConsumer != nil {
+			h.socialConsumer(event)
+		}
+		h.adapterLogger.Debug("会话未关联启用服务器，跳过服务器功能", "adapter", id, "group", event.PeerID)
+		return nil
+	}
+	// 以下服务器/运维功能仅在会话关联了至少一个启用中的服务器时执行。
 	if h.extensions != nil && event.Type == "message" {
 		if scoped, ok := h.records.(interface {
 			ServerIDsForConversation(context.Context, string, string, string) ([]string, error)
@@ -127,6 +159,8 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 			return err
 		}
 	}
+	// 基础消费者在服务器功能成功（或无需服务器功能）后执行一次；
+	// 处理器失败重试时不会重复触发基础功能。
 	if h.socialConsumer != nil {
 		h.socialConsumer(event)
 	}
@@ -195,6 +229,9 @@ func (h *Service) handleBindingCommand(id string, event onebot11.Event) bool {
 		sid := db.ChallengeServer(h.ctx, strings.ToUpper(fields[1]))
 		if link, e := db.ServerSocialGroup(h.ctx, sid, id, event.MessageType, event.PeerID); e == nil && link.Enabled {
 			if p, e := db.BindingPolicy(h.ctx, sid); e == nil {
+				if bindErr == nil {
+					h.notify(sid, "binding", "")
+				}
 				custom := ""
 				switch {
 				case bindErr == nil:
@@ -220,6 +257,13 @@ func (h *Service) handleBindingCommand(id string, event onebot11.Event) bool {
 	return true
 }
 
+func (h *Service) notify(sid, k, name string) {
+	if n, ok := h.router.(interface {
+		Notify(string, string, string, string)
+	}); ok {
+		n.Notify(sid, "", k, name)
+	}
+}
 func (h *Service) BridgeCallbacks() bridge.Callbacks {
 	return bridge.Callbacks{
 		OnStartBind: func(serverID, playerName string) (model.BindingChallenge, error) {
@@ -255,6 +299,7 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 			}
 		},
 		OnReportPlayer: func(serverID string, player bridge.PlayerInfo) {
+			h.notify(serverID, "player", player.PlayerName)
 			h.observe(model.Observation{ServerID: serverID, Identity: player.PlayerUUID, Name: player.PlayerName})
 		},
 		OnEnterExit: func(serverID string, packet bridge.SyncEnterExitMessagePacket) {
@@ -270,14 +315,17 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 			}
 			h.observe(model.Observation{ServerID: serverID, Identity: identity, Name: packet.Player.PlayerName, Joined: packet.IsEnter})
 			h.bridgeLogger.Info("玩家状态变化", "player", packet.Player.PlayerName, "state", state, "server", serverID)
+			h.notify(serverID, strings.TrimPrefix(eventType, "server.player."), packet.Player.PlayerName)
 			h.publish(serverID, eventType, "bridge", packet.Player.PlayerUUID, map[string]any{
 				"playerName": packet.Player.PlayerName, "playerUuid": packet.Player.PlayerUUID,
 			})
 		},
 		OnDeath: func(serverID string, packet bridge.SyncDeathMessagePacket) {
+			h.notify(serverID, "death", packet.Player.PlayerName)
 			h.bridgeLogger.Info("玩家死亡", "server", serverID, "detail", packet.Raw)
 		},
 		OnState: func(serverID string, online bool) {
+			h.notify(serverID, "status", "")
 			if online {
 				h.bridgeLogger.Info("Minecraft 服务器已连接", "server", serverID)
 				h.publish(serverID, "bridge.connected", "bridge", "", map[string]any{})

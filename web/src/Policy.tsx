@@ -182,7 +182,7 @@ export function Access({ base }: { base: string }) {
     path = base + 'access',
     q = useData<{ policy: AccessPolicy; audit: { at: string; detail: AccessPolicy }[] }>(path)
   const [draft, set] = useState<AccessPolicy>(),
-    [identity, type] = useState(new URLSearchParams(location.hash.split('?')[1]).get('player') || ''),
+    [identity, type] = useState(new URLSearchParams(location.search).get('player') || ''),
     [allow, toggle] = useState(false),
     [reason, edit] = useState(''),
     [until, setUntil] = useState('')
